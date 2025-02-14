@@ -6,13 +6,44 @@ api_hash = "4b868b82401c39739dae1cde1f0a2066"  # Replace with your API hash
 
 client = TelegramClient('anon', api_id, api_hash)
 
+
+
+
+async def loopEndlesslyAllChannels(chatId:int):
+
+    #These lists hold id's of chats, id's are of type int
+    seen_chats = [chatId]
+    visited_chats_queue = seen_chats.copy()
+
+    while visited_chats_queue:
+
+        current_chat_id = visited_chats_queue.pop(0)
+        chatObjects = await client(functions.channels.GetChannelRecommendationsRequest(current_chat_id))
+
+        chatsList = chatObjects.chats
+
+        for chat in chatsList:
+            if chat.id in seen_chats:
+                continue
+
+            else:
+                seen_chats.append(chat.id)
+                visited_chats_queue.append(chat.id)
+
+                print(chat.id)
+
+        if len(seen_chats) > 500:
+            break
+
+
 async def main():
     await client.start()
     await client.connect()
+    await loopEndlesslyAllChannels(1459893400)
 
-    result = await client(functions.channels.GetChannelRecommendationsRequest(1399396050))
-    for chat in result.chats:
-        print(chat.title, chat.participants_count,chat.id)
+
+
+
 
     # Getting information about yourself
     ## me = await client.get_me()
