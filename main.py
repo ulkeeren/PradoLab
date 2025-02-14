@@ -1,4 +1,5 @@
 from telethon import TelegramClient
+from telethon import functions, types
 
 api_id = 25014959  # Replace with your API ID
 api_hash = "4b868b82401c39739dae1cde1f0a2066"  # Replace with your API hash
@@ -8,6 +9,10 @@ client = TelegramClient('anon', api_id, api_hash)
 async def main():
     await client.start()
     await client.connect()
+
+    result = await client(functions.channels.GetChannelRecommendationsRequest('@inancsalmann'))
+    print(result.stringify())
+
     # Getting information about yourself
     ## me = await client.get_me()
 
@@ -52,8 +57,8 @@ async def main():
     ## await client.send_file('me', '/home/me/Pictures/holidays.jpg')
 
     # You can print the message history of any chat:
-    async for message in client.iter_messages('@mha_haber'):
-        print(message.id, message.text)
+    ## async for message in client.iter_messages('@mha_haber'):
+    ##     print(message.id, message.text)
 
 with client:
     client.loop.run_until_complete(main())
