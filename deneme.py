@@ -53,7 +53,8 @@ async def main():
 
     # You can print the message history of any chat:
     async for message in client.iter_messages('@inancsalmann'):
-        print(message.id, message.text)
+
+        print(message.date, message.text)
         break
 
 with client:
