@@ -52,7 +52,7 @@ async def main():
     ## await client.send_file('me', '/home/me/Pictures/holidays.jpg')
 
     # You can print the message history of any chat:
-    async for message in client.iter_messages('@mha_haber'):
+    async for message in client.iter_messages('@inancsalmann'):
         print(message.id, message.text)
 
 with client:
