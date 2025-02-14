@@ -10,8 +10,9 @@ async def main():
     await client.start()
     await client.connect()
 
-    result = await client(functions.channels.GetChannelRecommendationsRequest('@inancsalmann'))
-    print(result.stringify())
+    result = await client(functions.channels.GetChannelRecommendationsRequest(1399396050))
+    for chat in result.chats:
+        print(chat.title, chat.participants_count,chat.id)
 
     # Getting information about yourself
     ## me = await client.get_me()
