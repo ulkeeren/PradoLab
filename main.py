@@ -1,12 +1,23 @@
 from telethon import TelegramClient
 from telethon import functions, types
+import psycopg2 
+
+conn = psycopg2.connect(
+   database="Deneme",
+    user='postgres',
+    password='postgres',
+    host='5.tcp.eu.ngrok.io',
+    port= '13764'
+)
+
+cur = conn.cursor()
+
+cur.execute("Select * From channels")
 
 api_id = 25014959  # Replace with your API ID
 api_hash = "4b868b82401c39739dae1cde1f0a2066"  # Replace with your API hash
 
 client = TelegramClient('anon', api_id, api_hash)
-
-
 
 
 async def loopEndlesslyAllChannels(chatId:int):
@@ -24,15 +35,23 @@ async def loopEndlesslyAllChannels(chatId:int):
 
         for chat in chatsList:
             if chat.id in seen_chats:
+                #TODO:add neo4j relation
                 continue
 
             else:
                 seen_chats.append(chat.id)
                 visited_chats_queue.append(chat.id)
+                cur.execute("""
+                INSERT INTO deneme_table.channels (id, title, parcount)
+                VALUES (%s, %s, %s);
+                """,
+                (chat.id,chat.title, chat.participants_count))
+
+                conn.commit()
 
                 print(chat.id)
 
-        if len(seen_chats) > 500:
+        if len(seen_chats) > 499:
             break
 
 
@@ -40,8 +59,6 @@ async def main():
     await client.start()
     await client.connect()
     await loopEndlesslyAllChannels(1459893400)
-
-
 
 
 
