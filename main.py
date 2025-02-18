@@ -6,19 +6,19 @@ conn = psycopg2.connect(
    database="Deneme",
     user='postgres',
     password='postgres',
-    host='5.tcp.eu.ngrok.io',
-    port= '13764'
+    host='0.tcp.eu.ngrok.io',
+    port= '12276'
 )
 
 cur = conn.cursor()
-
-cur.execute("Select * From channels")
 
 api_id = 25014959  # Replace with your API ID
 api_hash = "4b868b82401c39739dae1cde1f0a2066"  # Replace with your API hash
 
 client = TelegramClient('anon', api_id, api_hash)
 
+async def createChannelTable():
+    pass
 
 async def loopEndlesslyAllChannels(chatId:int):
 
@@ -35,7 +35,6 @@ async def loopEndlesslyAllChannels(chatId:int):
 
         for chat in chatsList:
             if chat.id in seen_chats:
-                #TODO:add neo4j relation
                 continue
 
             else:
