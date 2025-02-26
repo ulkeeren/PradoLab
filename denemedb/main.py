@@ -6,8 +6,8 @@ conn = psycopg2.connect(
    database="Deneme",
     user='postgres',
     password='postgres',
-    host='0.tcp.eu.ngrok.io',
-    port= '12276'
+    host='localhost',
+    port= '5432'
 )
 
 cur = conn.cursor()
@@ -41,10 +41,10 @@ async def loopEndlesslyAllChannels(chatId:int):
                 seen_chats.append(chat.id)
                 visited_chats_queue.append(chat.id)
                 cur.execute("""
-                INSERT INTO deneme_table.channels (id, title, parcount)
+                INSERT INTO peer_info.channels (username, parcount, title)
                 VALUES (%s, %s, %s);
                 """,
-                (chat.id,chat.title, chat.participants_count))
+                (chat.username,chat.participants_count, chat.title))
 
                 conn.commit()
 
