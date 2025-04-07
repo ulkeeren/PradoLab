@@ -1,9 +1,11 @@
 import asyncio
 import pandas as pd
+from pathlib import Path
 
 class ProcessorBase:
     # These will consume websocket stream messages in themselves
     def __init__(self):
+        self.parent_path_ = Path(__file__).resolve().parent
         self.queue = asyncio.Queue()
         self.running = False
         self.ticks_df = pd.DataFrame(columns=['e', 'E', 'a', 's', 'p', 'q', 'f', 'l', 'T', 'm'])

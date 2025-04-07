@@ -1,3 +1,4 @@
+
 from data_sources.Processors.ProcessorBase import  ProcessorBase
 import pandas as pd
 class TickSampler(ProcessorBase):
@@ -7,35 +8,43 @@ class TickSampler(ProcessorBase):
         self.ticks = ticks
         self.first_agg_trade_ = None
 
+
     async def process(self,data):
+        print("Tick Process...")
         self.ticks_df = pd.concat([self.ticks_df,pd.DataFrame([data])],ignore_index=True)
 
         if self.first_agg_trade_ is None:
             self.first_agg_trade_ = data["f"]
 
         if data["l"]-self.first_agg_trade_ >= 500:
-            self.sample_bar()
+            await self.sample_bar()
             self.first_agg_trade_ = None
-            del self.ticks_df
+            self.ticks_df = self.ticks_df[0:0]
 
-    def sample_bar(self):
+    async def sample_bar(self):
+
         open = self.ticks_df.iloc[0]["p"]
         close = self.ticks_df.iloc[-1]["p"]
         high = self.ticks_df["p"].max()
         low = self.ticks_df["p"].min()
-        volume = self.ticks_df["q"].sum()
+        #volume = self.ticks_df["q"].sum()
 
-        #TODO: add q*p (margin) too
+        last_trade = self.ticks_df.iloc[-1]
 
-        self.bars = pd.concat([self.bars, pd.DataFrame({
+        #TODO: add q*p (margin) and volume too
+
+        self.bars = pd.concat([self.bars, pd.DataFrame([{
             "Open" : open,
             "High" : high,
             "Low" : low,
             "Close": close,
-            "Volume" : volume,
-            "Num_Tick" : self.ticks,
-        })], ignore_index=True)
+            "Num_Tick" : last_trade["l"] - self.first_agg_trade_,
+        }])], ignore_index=True)
 
-    def export_bars(self):
-        self.bars.to_csv("bars.csv")
+        print("Sampled a bar")
+
+    #TODO: düzgün çalışmasını sağla
+    async def export_bars(self,path):
+        self.bars.to_csv(path)
+        print(f"Bar csv file exported to Path: {path}")
 
