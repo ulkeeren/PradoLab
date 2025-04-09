@@ -48,8 +48,11 @@ class AggTradeStreamerBase:
 
     def _make_on_error(self):
         def on_error(ws, error):
-            if error is not KeyboardInterrupt:
+            if type(error) is KeyboardInterrupt:
+                print("Keyboard Interrupt, closing websocket connection.")
+            else:
                 print("Error ", type(error), error)
+
         return on_error
 
 

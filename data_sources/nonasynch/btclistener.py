@@ -11,7 +11,6 @@ consuming_thread = threading.Thread(target=consumer.consume)
 consuming_thread.start()
 
 try:
-
     streamer.listen()
     consuming_thread.join()
 

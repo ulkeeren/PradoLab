@@ -35,9 +35,12 @@ class BarSampler:
 
         while True:
             try:
-                records = self.consumer.poll(timeout_ms=1000)
+                messages = self.receive_message()
 
-                for msg in records[self.partition]:
+                if messages is None:
+                    break
+
+                for msg in messages:
                     data = msg.value
                     one_bar_df = pd.concat([one_bar_df,pd.DataFrame([data])],ignore_index=True)
 
@@ -52,7 +55,16 @@ class BarSampler:
                 print("Keyboard Interrupt, Exiting Consumer")
                 self.consumer.close()
 
+    def receive_message(self):
+        try:
+            records = self.consumer.poll(timeout_ms=1000)
+            return records[self.partition]
 
+        except Exception as e:
+            if type(e) is KeyError:
+                print("Key Error in consumer.")
+                self.close()
+                return None
 
 
     def sample_bar(self,ticks_df):
@@ -76,5 +88,8 @@ class BarSampler:
 
     def export_bars(self):
         self.bars.to_csv("bars.csv")
+
+    def close(self):
+        self.consumer.close()
 
 
