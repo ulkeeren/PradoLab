@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-import rel
+from threading import Event
 import pandas as pd
 import websocket
 from kafka import KafkaProducer
@@ -14,6 +14,8 @@ class AggTradeStreamerBase:
         self.websocket = websocket.WebSocketApp(self.endpoint_,on_open=self._make_on_open(),on_message=self._make_on_message(),on_error=self._make_on_error(),on_close=self._make_on_close())
         self.kafka_producer_ = KafkaProducer(bootstrap_servers='localhost:9092',value_serializer=lambda v: json.dumps(v).encode('utf-8'))
         self.num_partitions_ = 9
+
+        self.stop_event = Event()
 
     ##########################################################################
     # Websocket Methods
@@ -46,7 +48,8 @@ class AggTradeStreamerBase:
 
     def _make_on_error(self):
         def on_error(ws, error):
-            print("Error ", type(error), error)
+            if error is not KeyboardInterrupt:
+                print("Error ", type(error), error)
         return on_error
 
 
@@ -64,15 +67,16 @@ class AggTradeStreamerBase:
 
     def listen(self):
         try:
-            print("🌀 run_forever() başlıyor")
-            self.websocket.run_forever(dispatcher=rel)
-            print("❌ run_forever() bitti")  # Bu satır asla çalışmamalı, socket kapanmadıkça
+            self.websocket.run_forever()
 
         except Exception as e:
             print("Exception in Producer. Flushing and Closing Producer.")
-            self.kafka_producer_.flush()
-            self.kafka_producer_.close()
             print("Producer thread exception:", type(e).__name__, e)
+
+        finally:
+            print("Producer thread shutting down.")
+
+
 
     ##########################################################################
     # Tick/Dollar/Volume Bars

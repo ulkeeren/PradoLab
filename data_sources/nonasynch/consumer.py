@@ -37,7 +37,7 @@ class BarSampler:
             try:
                 records = self.consumer.poll(timeout_ms=1000)
 
-                for msg in records:
+                for msg in records[self.partition]:
                     data = msg.value
                     one_bar_df = pd.concat([one_bar_df,pd.DataFrame([data])],ignore_index=True)
 
