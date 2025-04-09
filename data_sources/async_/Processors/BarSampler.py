@@ -1,5 +1,5 @@
 
-from data_sources.Processors.ProcessorBase import  ProcessorBase
+from data_sources.async_.Processors import  ProcessorBase
 import pandas as pd
 class TickSampler(ProcessorBase):
     def __init__(self,ticks):

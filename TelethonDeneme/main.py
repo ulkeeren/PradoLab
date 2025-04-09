@@ -76,7 +76,7 @@ async def main():
     ## print(me.phone)
 
     # You can print all the dialogs/conversations that you are part of:
-    ## async for dialog in client.iter_dialogs():
+    ## async_ for dialog in client.iter_dialogs():
     ##     print(dialog.name, 'has ID', dialog.id)
 
     # You can send messages to yourself...
@@ -105,7 +105,7 @@ async def main():
     ## await client.send_file('me', '/home/me/Pictures/holidays.jpg')
 
     # You can print the message history of any chat:
-    ## async for message in client.iter_messages('@mha_haber'):
+    ## async_ for message in client.iter_messages('@mha_haber'):
     ##     print(message.id, message.text)
 
 with client:

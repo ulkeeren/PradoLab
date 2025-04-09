@@ -1,10 +1,9 @@
-import asyncio
 import json
 from pathlib import Path
 import pandas as pd
 import websocket
 
-from data_sources.Processors.BarSampler import TickSampler
+from data_sources.async_.Processors.BarSampler import TickSampler
 
 
 # noinspection PyUnusedLocal,PyMethodMayBeStatic
