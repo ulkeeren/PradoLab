@@ -1,0 +1,17 @@
+{
+  "name": "timescaledb-sink-connector",
+  "config": {
+    "connector.class": "io.confluent.connect.jdbc.JdbcSinkConnector",
+    "tasks.max": "1",
+    "topics": "manual-input",
+    "connection.url": "jdbc:postgresql://timescaledb:5432/postgres?user=postgres&password=postgres",
+    "auto.create": "true",
+    "insert.mode": "insert",
+    "table.name.format": "manual-input",
+    "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter.schemas.enable": "false",
+    "pk.mode": "record_value",
+    "pk.field": "timestamp"
+  }
+}
