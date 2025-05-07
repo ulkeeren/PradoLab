@@ -1,23 +1,23 @@
 from websockets.asyncio.client import connect
-
 from confluent_kafka import Producer
+import asyncio
+
+"""
 from confluent_kafka import SerializingProducer
 from confluent_kafka.schema_registry import SchemaRegistryClient
 from confluent_kafka.schema_registry.avro import AvroSerializer
 from confluent_kafka.schema_registry import Schema
-
-import asyncio
+"""
 
 def signal_handler():
     for task in asyncio.all_tasks():
         task.cancel()
 
-
+#TODO: Adjust this function according to the guide in listening multiple streams
 def define_endpoints(symbol):
     return f"wss://fstream.binance.com/ws/{symbol}@aggTrade"
-    #return WebSocketURI(secure = True, host=f"wss://fstream.binance.com/ws/{symbol}@aggTrade",port=9443,path="",query="")
 
-
+#adjust producer configuration further when needed, this
 def createProducer():
     conf = {
         'bootstrap.servers': 'localhost:9092'

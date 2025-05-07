@@ -1,0 +1,62 @@
+from confluent_kafka import Consumer, KafkaError, KafkaException
+import asyncio
+import sys
+
+
+
+class FundamentalBarSampler:
+    """"
+    topic: Kafka topic to subsribe
+    consumer_config: Kafka consumer config
+
+    """
+    def __init__(self, topic: list ,consumer_config: dict):
+        self.consumer = Consumer(consumer_config)
+        self.topic_ = topic
+        self.consumer.subscribe(self.topic_)
+        self.queue = asyncio.Queue()
+        self.msg_counter = 0
+        self.running = True
+
+    def run(self):
+        try:
+            asyncio.run(self.sampleCycle())
+
+        except KeyboardInterrupt:
+            print("Keyboard Interrupted")
+            self.stop()
+            self.consumer.close()
+
+    def stop(self):
+        self.running = False
+
+    async def sampleCycle(self):
+        while self.running:
+            await self.consume_trades()
+            await self.work()
+
+    #Override this
+    async def work(self, threshold: int = 50):
+        msg = await self.queue.get()
+        self.msg_counter += 1
+        print(msg)
+        if self.msg_counter > threshold:
+            print("Threshold triggered")
+            self.msg_counter = 0
+
+
+    async def consume_trades(self):
+        msg = self.consumer.poll(timeout=1.0)
+        await self.queue.put(msg)
+
+
+conf = {
+    'bootstrap.servers': 'localhost:9092',
+    'group.id': 'foo',
+    'enable.auto.commit': 'true',
+    'auto.offset.reset': 'earliest'
+}
+
+processor = FundamentalBarSampler(topic=["binance_btcusdt_aggTrades"], consumer_config=conf)
+processor.run()
+
