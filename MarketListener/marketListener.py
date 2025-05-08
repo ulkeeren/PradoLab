@@ -20,7 +20,7 @@ def define_endpoints(symbol):
 #adjust producer configuration further when needed, this
 def createProducer():
     conf = {
-        'bootstrap.servers': 'localhost:9092'
+        'bootstrap.servers': 'broker:29092'
     }
 
     return Producer(conf)

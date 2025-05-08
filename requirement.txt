@@ -1,7 +1,0 @@
-numpy
-pandas
-telethon
-asyncio
-binance-futures-connector
-websocket-client
-json

@@ -1,6 +1,7 @@
 from confluent_kafka import Consumer, KafkaError, KafkaException
+import pandas as pd
+import numpy as np
 import asyncio
-import sys
 
 
 
@@ -39,7 +40,7 @@ class FundamentalBarSampler:
     async def work(self, threshold: int = 50):
         msg = await self.queue.get()
         self.msg_counter += 1
-        print(msg)
+        print(msg.value())
         if self.msg_counter > threshold:
             print("Threshold triggered")
             self.msg_counter = 0
@@ -47,6 +48,9 @@ class FundamentalBarSampler:
 
     async def consume_trades(self):
         msg = self.consumer.poll(timeout=1.0)
+        if msg is None:
+            print("Consumed None")
+            return
         await self.queue.put(msg)
 
 

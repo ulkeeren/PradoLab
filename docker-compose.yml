@@ -198,4 +198,12 @@ services:
     depends_on:
       - timescaledb
 
+  market-listener:
+    container_name: "market-listener"
+    build: "./MarketListener"
+    depends_on:
+      broker:
+        condition: service_healthy
+
+
 
