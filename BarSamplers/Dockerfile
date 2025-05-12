@@ -4,7 +4,7 @@ WORKDIR /usr/src/app
 
 COPY requirements.txt ./
 
-ENTRYPOINT ["python","marketListener.py"]
+ENTRYPOINT ["python","messageHandler.py"]
 
 COPY . .
 

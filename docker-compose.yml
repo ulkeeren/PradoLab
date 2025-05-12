@@ -204,6 +204,18 @@ services:
     depends_on:
       broker:
         condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "pip list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
-
+  market-consumer:
+    container_name: "market-consumer"
+    build: "./BarSamplers"
+    depends_on:
+      broker:
+        condition: service_healthy
+      market-listener:
+        condition: service_healthy
 

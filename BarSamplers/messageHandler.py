@@ -49,14 +49,16 @@ class FundamentalBarSampler:
     async def consume_trades(self):
         msg = self.consumer.poll(timeout=1.0)
         if msg is None:
-            print("Consumed None")
+            pass
+
+        else:
+            await self.queue.put(msg)
             return
-        await self.queue.put(msg)
 
 
 conf = {
-    'bootstrap.servers': 'localhost:9092',
-    'group.id': 'foo',
+    'bootstrap.servers': 'broker:29092',
+    'group.id': 'marketConsumer',
     'enable.auto.commit': 'true',
     'auto.offset.reset': 'earliest'
 }
