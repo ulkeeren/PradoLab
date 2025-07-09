@@ -2,12 +2,6 @@ from websockets.asyncio.client import connect
 from confluent_kafka import Producer
 import asyncio
 
-"""
-from confluent_kafka import SerializingProducer
-from confluent_kafka.schema_registry import SchemaRegistryClient
-from confluent_kafka.schema_registry.avro import AvroSerializer
-from confluent_kafka.schema_registry import Schema
-"""
 
 def signal_handler():
     for task in asyncio.all_tasks():

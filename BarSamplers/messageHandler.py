@@ -1,9 +1,5 @@
-from confluent_kafka import Consumer, KafkaError, KafkaException
-import pandas as pd
-import numpy as np
+from confluent_kafka import Consumer
 import asyncio
-
-
 
 class FundamentalBarSampler:
     """"
