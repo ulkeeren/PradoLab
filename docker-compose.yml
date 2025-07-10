@@ -5,7 +5,11 @@ services:
     ports:
       - "5432:5432"
     environment:
-      POSTGRES_PASSWORD: "postgres"
+      POSTGRES_PASSWORD: postgres
+
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
@@ -23,17 +27,23 @@ services:
       PGADMIN_DEFAULT_PASSWORD: "intern"
     depends_on:
       - timescaledb
+    volumes:
+      - ./pgadmin/servers.json:/pgadmin4/servers.json
+  
+volumes:
+  timescaledb_data:
+    name: Crypto_Data
 
-  market-listener:
-    container_name: "market-listener"
-    build: "./MarketListener"
-    depends_on:
-      broker:
-        condition: service_healthy
-    healthcheck:
-      test: [ "CMD", "pip list"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+  # market-listener:
+  #   container_name: "market-listener"
+  #   build: "./MarketListener"
+  #   depends_on:
+  #     broker:
+  #       condition: service_healthy
+  #   healthcheck:
+  #     test: [ "CMD", "pip list"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 10
 
 
