@@ -15,8 +15,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-
-
   pgadmin:
     container_name: pgadmin
     image: dpage/pgadmin4:latest
@@ -29,21 +27,19 @@ services:
       - timescaledb
     volumes:
       - ./pgadmin/servers.json:/pgadmin4/servers.json
-  
-volumes:
-  timescaledb_data:
-    name: Crypto_Data
-
   # market-listener:
   #   container_name: "market-listener"
   #   build: "./MarketListener"
-  #   depends_on:
-  #     broker:
-  #       condition: service_healthy
   #   healthcheck:
   #     test: [ "CMD", "pip list"]
   #     interval: 10s
   #     timeout: 5s
   #     retries: 10
+
+volumes:
+  timescaledb_data:
+    name: Crypto_Data
+
+
 
 

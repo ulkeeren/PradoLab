@@ -1,64 +1,56 @@
-from confluent_kafka import Consumer
-import asyncio
+import multiprocessing as mp
+import queue
+import threading
 
-class FundamentalBarSampler:
-    """"
-    topic: Kafka topic to subsribe
-    consumer_config: Kafka consumer config
+#TODO: Make all samplers a publisher, 
 
-    """
-    def __init__(self, topic: list ,consumer_config: dict):
-        self.consumer = Consumer(consumer_config)
-        self.topic_ = topic
-        self.consumer.subscribe(self.topic_)
-        self.queue = asyncio.Queue()
+class SamplerManager:
+    def __init__(self,queue:mp.Queue):
+        self.queue = queue
+        # active_samplers dictionary is of "symbol":{"sampler":{"threadObject":threadObject,"queue":Queue,"sampler_object":BarSampler}} pairs
+        self.active_samplers = dict({}) 
+        
+
+
+    def generate_samplers(self,symbol:str,sampler_type:str,*args,**kwargs):
+        # sampler_symbol is the symbol which the sampler will generate bars
+        # sampler_type is the type of the bar which the sampler will generate
+
+        try:
+            self.active_samplers[f"{symbol}"][f"{sampler_type}"]    
+
+        except KeyError:
+            # new_Sampler is the newly created bar sampler which we will use its work method while multithreading
+            new_sampler = eval(sampler_type)(**kwargs)
+            new_thread = threading.Thread(target=new_sampler.work)
+            self.active_samplers[{f"{symbol}"}][f"{sampler_type}"] = {"threadObject":new_thread,"queue":queue.Queue(8**128),"sampler_object":new_sampler}
+
+        
+
+#TODO: SamplerFactory yaz 
+
+class BaseSampler:
+    def __init__(self, queue:queue.Queue,threshold=50):
+        self.queue = queue
         self.msg_counter = 0
         self.running = True
 
-    def run(self):
-        try:
-            asyncio.run(self.sampleCycle())
-
-        except KeyboardInterrupt:
-            print("Keyboard Interrupted")
-            self.stop()
-            self.consumer.close()
-
-    def stop(self):
-        self.running = False
-
-    async def sampleCycle(self):
+    # Override this
+    def work(self):
+        pass
+    
+    # Override this 
+    def sample(self):
+        pass
+    
+class TickBarSampler(BaseSampler):
+    def work(self):
         while self.running:
-            await self.consume_trades()
-            await self.work()
-
-    #Override this
-    async def work(self, threshold: int = 50):
-        msg = await self.queue.get()
-        self.msg_counter += 1
-        print(msg.value())
-        if self.msg_counter > threshold:
-            print("Threshold triggered")
-            self.msg_counter = 0
+            try:
+                self.queue.get_nowait()
+                   
+            except:
+                pass
 
 
-    async def consume_trades(self):
-        msg = self.consumer.poll(timeout=1.0)
-        if msg is None:
-            pass
-
-        else:
-            await self.queue.put(msg)
-            return
-
-
-conf = {
-    'bootstrap.servers': 'broker:29092',
-    'group.id': 'marketConsumer',
-    'enable.auto.commit': 'true',
-    'auto.offset.reset': 'earliest'
-}
-
-processor = FundamentalBarSampler(topic=["binance_btcusdt_aggTrades"], consumer_config=conf)
-processor.run()
 

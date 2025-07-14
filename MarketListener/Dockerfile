@@ -1,4 +1,4 @@
-FROM python:3.11
+FROM python:3.13
 
 WORKDIR /usr/src/app
 
@@ -8,4 +8,4 @@ ENTRYPOINT ["python","marketListener.py"]
 
 COPY . .
 
-RUN pip install -r requirements.txt
+RUN python -m pip install -r requirements.txt
