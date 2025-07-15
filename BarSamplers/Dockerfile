@@ -4,7 +4,7 @@ WORKDIR /usr/src/app
 
 COPY requirements.txt ./
 
-ENTRYPOINT ["python","messageHandler.py"]
+ENTRYPOINT ["python","barSamplers.py"]
 
 COPY . .
 
