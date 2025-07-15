@@ -3,28 +3,47 @@ import queue
 import threading
 
 class BaseSampler: #BaseSampler is implemented as TickBarSampler
-    # All the samplers are designed to launch a new thread to process upon a new subscribers arrival (AggregateTradeData)  
-    def __init__(self,connection_dict = {}):
-        self.connection_dict = connection_dict 
-        self.bar_sampling_dict = connection_dict # self.bar_sampling_dict is of for {"symbol_name" : [threadObject,mp.Queue,output_queue]}
-        self.register_new_connections()
+    # All the samplers are designed to launch a new thread to process upon a new subscribers arrival (AggregateTradeData)
+    # 
+    # Impelement a queue.Queue for all processes to signal if they are alive or not to determine whether to join that thread or not  
+    def __init__(self, symbols:list):
+        self.symbols = symbols
+        self.thread_dict = {} # {symbol:{threadName: symbolThread,threshold:int}}
+        self.alive_threads = []
 
-    # Override this sampleBars method in each class inheriting BaseSampler 
-    def sample_bars(self,conn_queue:mp.Queue,output_queue:queue.Queue,threshold:int):
-        while True:
-            print(conn_queue.get_nowait())
+
+    def run(self,conn_dict:dict,sampling_dict:dict,process_stop = mp.Event):
+        for s in self.symbols:
+            thread_stopper = threading.Event()
+            sampling_thread = threading.Thread(target=self.work,name=s,args=[conn_dict[s],sampling_dict[s],process_stop,thread_stopper])
+            self.thread_dict[s] = sampling_thread
+            sampling_thread.start()
+            self.alive_threads.append(thread_stopper)
         
+        kill_threads = False
+        try:
+            while not kill_threads:
+                for signal in self.alive_threads:
+                    if signal.is_set():
+                        kill_threads = True
+        
+            for thread in self.thread_dict.values():
+                thread.join()
 
-    def register_new_connections(self):
-        for symbol,mpQueue in self.connection_dict.items():
-            output_queue = queue.Queue()
-            new_conn_thread = threading.Thread(target=self.sample_bars,kwargs={"conn_queue":mpQueue,"output_queue":output_queue,"threshold":50},name=f"{symbol}Thread")
-            self.bar_sampling_dict[symbol] = [new_conn_thread,mpQueue,output_queue]
+        except KeyboardInterrupt:
+            for thread in self.thread_dict.values():
+                thread.join()
 
-    def start_all_threads(self):
-        for barThread,_,_ in self.bar_sampling_dict.values():
-            barThread.start()
 
-    def terminate_all_threads(self):
-        for barThread,_,_ in self.bar_sampling_dict.values():
-            barThread.join()     
+    # Override this function without changing parameters in order to implement other sampling methods
+    def work(self,conn_queue:mp.Queue,sampling_queue:mp.Queue,process_stop:mp.Event,thread_stopper:threading.Event):
+        while not process_stop.is_set():
+            if not conn_queue.empty():
+                print(conn_queue.get_nowait(), threading.current_thread().name)
+            
+        thread_stopper.set()
+        
+        
+        
+        
+        
