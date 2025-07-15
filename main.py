@@ -17,7 +17,7 @@ def declare_queues(symbols:list):
 
 
 if __name__ == "__main__":
-    symbols = ["btcusdt", "ethusdt", "bnbusdt"]
+    symbols = ["btcusdt", "ethusdt", "bnbusdt","ltcusdt"]
     conn_dict,sampling_dict = declare_queues(symbols)
     
     market_listener = MarketListener(symbols=symbols)

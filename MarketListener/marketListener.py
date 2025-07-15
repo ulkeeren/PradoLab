@@ -40,8 +40,12 @@ class MarketListener:
                 await market_stream.close()
 
     def run(self,connection_dict:dict):
-        asyncio.run(self.listen(connection_dict))
-
+        try:
+            asyncio.run(self.listen(connection_dict))
+        except KeyboardInterrupt:
+            print("KeyboardInterrupt caught in Listener Process...")
+        finally:
+            exit()
 
 
 
