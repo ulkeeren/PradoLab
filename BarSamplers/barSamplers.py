@@ -26,25 +26,6 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
             for thread in self.thread_dict.values():
                 thread.join()
     
-        
-        
-        # kill_threads = False
-        # try:
-        #     while not kill_threads:
-        #         for signal in self.alive_threads:
-        #             if signal.is_set():
-        #                 kill_threads = True
-        
-        #     for thread in self.thread_dict.values():
-        #         thread.join()
-
-        # except KeyboardInterrupt:
-        #     for thread in self.thread_dict.values():
-        #         thread.join()
-
-
-
-
     # Override this function without changing parameters in order to implement other sampling methods
     def work(self,conn_queue:mp.Queue,sampling_queue:mp.Queue,process_stop:mp.Event):
         while not process_stop.is_set():
