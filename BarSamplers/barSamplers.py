@@ -32,128 +32,96 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
                 thread.join()
     
     # Override this function without changing parameters in order to implement other sampling methods
-    def work(self,conn_queue:mp.Queue,sampling_queue:mp.Queue,process_stop:mp.Event,threshold=500): # type: ignore
+    def work(self,conn_queue:mp.Queue,sampling_queue:mp.Queue,process_stop:mp.Event,threshold=1000): # type: ignore
         #TODO: Change here to fork another thread with target as sample()
 
-        o = 0
-        h = -np.inf
-        l = np.inf
-        c = 0
-
+        trades = []
         counter = 0
+        barQty = 0
 
         while not process_stop.is_set():
 
             if not conn_queue.empty():
                 data = conn_queue.get_nowait()
                 c = data[0]
-
-                if o == 0:
-                    o = c
-
-                elif l>=c:
-                    l = c
-
-                elif h <= c:
-                    h = c
-
+                qty = data[1]
+                trades.append(c)
+                barQty+=qty
                 counter+= 1 + data[3] - data[2] # last trade id - first trade id
 
             if counter>=threshold:
                 #TODO: when Timescale side is complete, uncomment this line and use the sampled bar on that side
                 #sampling_queue.put_nowait([o,h,l,c])
-                print(f"\n{threading.current_thread().name} sampled a bar: \nOpen: {o}\nHigh: {h}\nLow: {l}\nClose: {c}")
+                trades_np = np.asarray(trades)
+                #sampling_queue.put_nowait([o,h,l,c])
+                print(f"\n{threading.current_thread().name} TickBar sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
+                print(f"Num of aggTrades: {trades_np.size}\nVolume of trades: {barQty}\nMean price of trades: {trades_np.sum()/trades_np.size}")
+                barQty=0
                 counter=0
-                o = 0
-                h = 0
-                l = np.inf
-                c = 0
+                trades = []
 
         
         conn_queue.close()
 
 class DollarSampler(BaseSampler):
-    def work(self, conn_queue, sampling_queue, process_stop, threshold=50000):
+    def work(self, conn_queue, sampling_queue, process_stop, threshold=1000000):
         #TODO: Change here to fork another thread with target as sample()
 
-        o = 0
-        h = -np.inf
-        l = np.inf
-        c = 0
-
+        barQty = 0
         counter = 0
+        trades = []
 
         while not process_stop.is_set():
-
             if not conn_queue.empty():
                 data = conn_queue.get_nowait()
+
                 c = data[0]
                 qty = data[1]
-
-                if o == 0:
-                    o = c
-
-                elif l>=c:
-                    l = c
-
-                elif h <= c:
-                    h = c
-
+                trades.append(c)
+                
+                barQty+=qty
                 counter+= c*qty # last trade id - first trade id
 
             if counter>=threshold:
                 #TODO: when Timescale side is complete, uncomment this line and use the sampled bar on that side
+                trades_np = np.asarray(trades)
                 #sampling_queue.put_nowait([o,h,l,c])
-                print(f"\n{threading.current_thread().name} dollar sampler sampled a bar: \nOpen: {o}\nHigh: {h}\nLow: {l}\nClose: {c}")
+                print(f"\n{threading.current_thread().name} dollar sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
+                print(f"Num of aggTrades: {trades_np.size}\nVolume of trades: {barQty}\nMean price of trades: {trades_np.sum()/trades_np.size}\nTotal Dollar Trade: {trades_np.sum()*barQty}")
+                barQty=0
                 counter=0
-                o = 0
-                h = 0
-                l = np.inf
-                c = 0
+                trades = []
 
-        
         conn_queue.close()
 
 class VolumeSampler(BaseSampler):
-    def work(self, conn_queue, sampling_queue, process_stop, threshold=50):
+    def work(self, conn_queue, sampling_queue, process_stop, threshold=500):
         #TODO: Change here to fork another thread with target as sample()
 
-        o = 0
-        h = -np.inf
-        l = np.inf
-        c = 0
-
         counter = 0
+        trades = []
 
         while not process_stop.is_set():
-
             if not conn_queue.empty():
                 data = conn_queue.get_nowait()
+
                 c = data[0]
                 qty = data[1]
-
-                if o == 0:
-                    o = c
-
-                elif l>=c:
-                    l = c
-
-                elif h <= c:
-                    h = c
+                
+                trades.append(c)
 
                 counter+= qty # last trade id - first trade id
 
             if counter>=threshold:
                 #TODO: when Timescale side is complete, uncomment this line and use the sampled bar on that side
+                trades_np = np.asarray(trades)
                 #sampling_queue.put_nowait([o,h,l,c])
-                print(f"\n{threading.current_thread().name} sampled a bar: \nOpen: {o}\nHigh: {h}\nLow: {l}\nClose: {c}")
+                print(f"\n{threading.current_thread().name} volume sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
+                print(f"Num of aggTrades: {trades_np.size}\nVolume of trades: {counter}\nMean price of trades: {trades_np.sum()/trades_np.size}")
                 counter=0
-                o = 0
-                h = 0
-                l = np.inf
-                c = 0
+                trades = []
 
-        
+
         conn_queue.close()
 
 
