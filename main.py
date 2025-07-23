@@ -1,6 +1,6 @@
 import multiprocessing as mp
 from MarketListener.marketListener import MarketListener
-from BarSamplers.barSamplers import BaseSampler
+from BarSamplers.barSamplers import BaseSampler, DollarSampler
 
 def declare_queues(symbols:list):
     connection_dict = {}
@@ -23,7 +23,7 @@ if __name__ == "__main__":
     market_listener = MarketListener(symbols=symbols)
 
     samplerStopper = mp.Event()
-    sampler = BaseSampler(symbols=symbols)
+    sampler = DollarSampler(symbols=symbols)
 
     listenProcess = mp.Process(target=market_listener.run,args=[conn_dict])
     samplerProcess = mp.Process(target=sampler.run,args=[conn_dict,sampling_dict,samplerStopper])

@@ -57,7 +57,7 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
                 elif h <= c:
                     h = c
 
-                counter+= 1 + data[3] - data[2]
+                counter+= 1 + data[3] - data[2] # last trade id - first trade id
 
             if counter>=threshold:
                 #TODO: when Timescale side is complete, uncomment this line and use the sampled bar on that side
@@ -71,6 +71,94 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
 
         
         conn_queue.close()
+
+class DollarSampler(BaseSampler):
+    def work(self, conn_queue, sampling_queue, process_stop, threshold=50000):
+        #TODO: Change here to fork another thread with target as sample()
+
+        o = 0
+        h = -np.inf
+        l = np.inf
+        c = 0
+
+        counter = 0
+
+        while not process_stop.is_set():
+
+            if not conn_queue.empty():
+                data = conn_queue.get_nowait()
+                c = data[0]
+                qty = data[1]
+
+                if o == 0:
+                    o = c
+
+                elif l>=c:
+                    l = c
+
+                elif h <= c:
+                    h = c
+
+                counter+= c*qty # last trade id - first trade id
+
+            if counter>=threshold:
+                #TODO: when Timescale side is complete, uncomment this line and use the sampled bar on that side
+                #sampling_queue.put_nowait([o,h,l,c])
+                print(f"\n{threading.current_thread().name} dollar sampler sampled a bar: \nOpen: {o}\nHigh: {h}\nLow: {l}\nClose: {c}")
+                counter=0
+                o = 0
+                h = 0
+                l = np.inf
+                c = 0
+
+        
+        conn_queue.close()
+
+class VolumeSampler(BaseSampler):
+    def work(self, conn_queue, sampling_queue, process_stop, threshold=50):
+        #TODO: Change here to fork another thread with target as sample()
+
+        o = 0
+        h = -np.inf
+        l = np.inf
+        c = 0
+
+        counter = 0
+
+        while not process_stop.is_set():
+
+            if not conn_queue.empty():
+                data = conn_queue.get_nowait()
+                c = data[0]
+                qty = data[1]
+
+                if o == 0:
+                    o = c
+
+                elif l>=c:
+                    l = c
+
+                elif h <= c:
+                    h = c
+
+                counter+= qty # last trade id - first trade id
+
+            if counter>=threshold:
+                #TODO: when Timescale side is complete, uncomment this line and use the sampled bar on that side
+                #sampling_queue.put_nowait([o,h,l,c])
+                print(f"\n{threading.current_thread().name} sampled a bar: \nOpen: {o}\nHigh: {h}\nLow: {l}\nClose: {c}")
+                counter=0
+                o = 0
+                h = 0
+                l = np.inf
+                c = 0
+
+        
+        conn_queue.close()
+
+
+    
+
     
 
         
