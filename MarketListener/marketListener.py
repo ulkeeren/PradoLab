@@ -6,7 +6,7 @@ import numpy as np
 
 def process_message(incoming_msg):
     loaded_msg = np.array(list(json.loads(incoming_msg)["data"].values())[3:], dtype=object)
-    loaded_msg[1:6].astype(np.float32)
+    loaded_msg[1:6] = loaded_msg[1:6].astype(np.float32)
     return loaded_msg
 
 
