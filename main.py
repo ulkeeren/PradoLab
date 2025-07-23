@@ -23,7 +23,7 @@ if __name__ == "__main__":
     market_listener = MarketListener(symbols=symbols)
 
     samplerStopper = mp.Event()
-    sampler = DollarSampler(symbols=symbols)
+    sampler = BaseSampler(symbols=symbols)
 
     listenProcess = mp.Process(target=market_listener.run,args=[conn_dict])
     samplerProcess = mp.Process(target=sampler.run,args=[conn_dict,sampling_dict,samplerStopper])

@@ -55,7 +55,7 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
                 trades_np = np.asarray(trades)
                 #sampling_queue.put_nowait([o,h,l,c])
                 print(f"\n{threading.current_thread().name} TickBar sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
-                print(f"Num of aggTrades: {trades_np.size}\nVolume of trades: {barQty}\nMean price of trades: {trades_np.sum()/trades_np.size}")
+                print(f"Num of aggTrades: {trades_np.size}\nNum of actual trades: {counter}\nVolume of trades: {barQty}\nMean price of trades: {trades_np.sum()/trades_np.size}")
                 barQty=0
                 counter=0
                 trades = []
