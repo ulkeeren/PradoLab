@@ -3,6 +3,8 @@ import queue
 import threading
 import numpy as np
 
+#TODO: Write a substitute function for each work()
+
 class BaseSampler: #BaseSampler is implemented as TickBarSampler
 
     #TODO: Make all queues thread-local
@@ -14,6 +16,7 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
     def __init__(self, symbols:list):
         self.symbols = symbols
         self.thread_dict = {} # {symbol:{threadName: symbolThread,threshold:int}}
+        self.indexing_queue = mp.Queue()
 
     def run(self,conn_dict:dict,sampling_dict:dict,process_stop = mp.Event):
         for s in self.symbols:
@@ -56,12 +59,15 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
                 #sampling_queue.put_nowait([o,h,l,c])
                 print(f"\n{threading.current_thread().name} TickBar sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
                 print(f"Num of aggTrades: {trades_np.size}\nNum of actual trades: {counter}\nVolume of trades: {barQty}\nMean price of trades: {trades_np.sum()/trades_np.size}")
+                
                 barQty=0
                 counter=0
                 trades = []
 
         
         conn_queue.close()
+    
+
 
 class DollarSampler(BaseSampler):
     def work(self, conn_queue, sampling_queue, process_stop, threshold=50000):

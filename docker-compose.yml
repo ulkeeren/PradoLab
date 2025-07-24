@@ -15,6 +15,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    networks:
+      - aggTrade
   pgadmin:
     container_name: pgadmin
     image: dpage/pgadmin4:latest
@@ -23,22 +25,26 @@ services:
     environment:
       PGADMIN_DEFAULT_EMAIL: "intern@kartaca.com"
       PGADMIN_DEFAULT_PASSWORD: "intern"
+
     depends_on:
       - timescaledb
+      
     volumes:
       - ./pgadmin/servers.json:/pgadmin4/servers.json
-  # market-listener:
-  #   container_name: "market-listener"
-  #   build: "./MarketListener"
-  #   healthcheck:
-  #     test: [ "CMD", "pip list"]
-  #     interval: 10s
-  #     timeout: 5s
-  #     retries: 10
+
+    networks:
+      - aggTrade
 
 volumes:
   timescaledb_data:
     name: Crypto_Data
+
+networks:
+  aggTrade:
+    name: aggTradeNetwork
+    external: True
+      
+
 
 
 
