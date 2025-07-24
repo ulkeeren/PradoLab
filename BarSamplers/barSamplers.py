@@ -64,11 +64,15 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
         conn_queue.close()
 
 class DollarSampler(BaseSampler):
-    def work(self, conn_queue, sampling_queue, process_stop, threshold=1000000):
+    def work(self, conn_queue, sampling_queue, process_stop, threshold=50000):
         #TODO: Change here to fork another thread with target as sample()
 
-        barQty = 0
-        counter = 0
+        bar_negative_quantity = 0
+        bar_positive_quantity = 0
+
+        bar_negative_counter = 0
+        bar_positive_counter = 0
+        
         trades = []
 
         while not process_stop.is_set():
@@ -77,20 +81,29 @@ class DollarSampler(BaseSampler):
 
                 c = data[0]
                 qty = data[1]
-                trades.append(c)
-                
-                barQty+=qty
-                counter+= c*qty # last trade id - first trade id
+                is_market_maker = data[5]
 
-            if counter>=threshold:
+                trades.append(c)
+
+                if is_market_maker:
+                    bar_negative_quantity+=qty
+                    bar_negative_counter += c*qty
+                else:
+                    bar_positive_quantity+=qty
+                    bar_positive_counter += c*qty
+
+            if bar_positive_counter>=threshold or bar_negative_quantity>=threshold:
                 #TODO: when Timescale side is complete, uncomment this line and use the sampled bar on that side
                 trades_np = np.asarray(trades)
                 #sampling_queue.put_nowait([o,h,l,c])
                 print(f"\n{threading.current_thread().name} dollar sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
-                print(f"Num of aggTrades: {trades_np.size}\nVolume of trades: {barQty}\nMean price of trades: {trades_np.sum()/trades_np.size}\nTotal Dollar Trade: {trades_np.sum()*barQty}")
-                barQty=0
-                counter=0
+                print(f"\nNum of aggTrades: {trades_np.size}\n-------Volume--------\nVolume of sellside trades: {bar_negative_quantity}\nVolume of buyside trades: {bar_positive_quantity}\nNet Volume: {abs(bar_positive_quantity-bar_negative_quantity)}\n------Dollar--------\nMean price of trades: {trades_np.sum()/trades_np.size}\nTotal Dollar Trade: {trades_np.sum()*(bar_positive_quantity+bar_negative_quantity)}\nBuyside Dollars: {bar_positive_counter}\nSellside Dollars: {bar_negative_counter}\n\n\n")
                 trades = []
+                bar_negative_counter = 0
+                bar_positive_counter = 0
+
+                bar_negative_quantity= 0
+                bar_positive_quantity= 0
 
         conn_queue.close()
 
