@@ -1,4 +1,5 @@
 import multiprocessing as mp
+from multiprocessing.shared_memory import SharedMemory
 from MarketListener.marketListener import MarketListener
 from BarSamplers.barSamplers import BaseSampler, DollarSampler, VolumeSampler
 
@@ -30,27 +31,22 @@ def stopSamplers(timeout=0):
 if __name__ == "__main__":
     symbols = ["btcusdt", "ethusdt", "bnbusdt","ltcusdt"]
     conn_dict,sampling_dict = declareQueues(symbols)
+
+
+    shm = SharedMemory()
     
     market_listener = MarketListener(symbols=symbols)
 
     samplerStopper = mp.Event()
 
-    dollarSampler = DollarSampler(symbols=symbols)
     volumeSampler = VolumeSampler(symbols=symbols)
-    baseSampler = BaseSampler(symbols=symbols)
-
-
     listenProcess = mp.Process(target=market_listener.run,args=[conn_dict])
 
-    samplers.append(mp.Process(target=dollarSampler.run,args=[conn_dict,sampling_dict,samplerStopper],name="DollarSampler"))
     samplers.append(mp.Process(target=volumeSampler.run,args=[conn_dict,sampling_dict,samplerStopper],name="VolumeSampler"))
-    #samplers.append(mp.Process(target=baseSampler.run,args=[conn_dict,sampling_dict,samplerStopper],name="BaseSampler"))
-
 
     listenProcess.start()
     startSamplers()
     
-
     try:
         while listenProcess.is_alive():
             listenProcess.join(timeout=1)
