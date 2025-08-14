@@ -59,4 +59,3 @@ if __name__ == "__main__":
         print("KeyboardInterrupt handled in Main Process, joining sampler processes")
         samplerStopper.set()
         stopSamplers()
-        stopSamplers()
