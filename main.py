@@ -1,32 +1,21 @@
 import multiprocessing as mp
-import numpy as np
-from multiprocessing.managers import SyncManager
-from multiprocessing.shared_memory import SharedMemory
-
 from MarketListener.marketListener import MarketListener
 from BarSamplers.barSamplers import BaseSampler, DollarSampler, VolumeSampler
 
 samplers = []
 
-
-def declareShms(symbols:list,size:int,manager: SyncManager):
-
+def declareQueues(symbols:list):
     connection_dict = {}
-    shm_dict = {}
-
+    sampling_dict = {}
 
     for s in symbols:
+        all_conn_queue = mp.Queue()
+        all_sampling_queue = mp.Queue()
 
-        lock = manager.Lock()
-        write_index = manager.Value("I",0)
-        condition = manager.Condition(lock=lock)
-        shm = SharedMemory(create=True,size=size)
+        connection_dict[s] = all_conn_queue
+        sampling_dict[s] = all_sampling_queue
 
-        all_conn_shm = [shm.name,write_index,condition]
-        connection_dict[s] = all_conn_shm
-        shm_dict[s] = shm
-        
-    return connection_dict, shm_dict
+    return connection_dict,sampling_dict
 
 def startSamplers():
     for sampler in samplers:
@@ -38,40 +27,35 @@ def stopSamplers(timeout=0):
 
 
 if __name__ == "__main__":
-
     symbols = ["btcusdt", "ethusdt", "bnbusdt","ltcusdt"]
+    conn_dict,sampling_dict = declareQueues(symbols)
     
-    arr_size = 500
-    arr = np.ndarray(shape=(arr_size,7),dtype=np.float64)
+    market_listener = MarketListener(symbols=symbols)
 
-    manager = mp.Manager()
-    conn_dict,shm_dict = declareShms(symbols=symbols,size=arr.nbytes,manager=manager)
-    
-    market_listener = MarketListener(symbols=symbols,shared_arr_size=500)
-    #samplerStopper = mp.Event()
+    samplerStopper = mp.Event()
 
-    #baseSampler = BaseSampler(symbols=symbols,shared_array_size=arr_size)
+    dollarSampler = DollarSampler(symbols=symbols)
+    volumeSampler = VolumeSampler(symbols=symbols)
+    baseSampler = BaseSampler(symbols=symbols)
+
     listenProcess = mp.Process(target=market_listener.run,args=[conn_dict])
 
-    #samplers.append(mp.Process(target=baseSampler.run,args=[conn_dict,samplerStopper],name="BaseSampler"))
+    samplers.append(mp.Process(target=dollarSampler.run,args=[conn_dict,sampling_dict,samplerStopper],name="DollarSampler"))
+    #samplers.append(mp.Process(target=volumeSampler.run,args=[conn_dict,sampling_dict,samplerStopper],name="VolumeSampler"))
+    #samplers.append(mp.Process(target=baseSampler.run,args=[conn_dict,sampling_dict,samplerStopper],name="BaseSampler"))
 
     listenProcess.start()
-    #startSamplers()
+    startSamplers()
     
     try:
         while listenProcess.is_alive():
-            # listenProcess.join(timeout=1)
-            # stopSamplers(timeout=1)
-            pass
+            listenProcess.join(timeout=1)
+            stopSamplers(timeout=1)
 
     except KeyboardInterrupt:
         print("KeyboardInterrupt handled in Main Process, joining listenProcess")
         listenProcess.join()
 
         print("KeyboardInterrupt handled in Main Process, joining sampler processes")
-        #samplerStopper.set()
-        #stopSamplers()
-    finally:
-        for shm in shm_dict.values():
-            shm.close()
-            shm.unlink()
+        samplerStopper.set()
+        stopSamplers()
