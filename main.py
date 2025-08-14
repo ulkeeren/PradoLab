@@ -43,7 +43,7 @@ if __name__ == "__main__":
     listenProcess = mp.Process(target=market_listener.run,args=[conn_dict])
 
     samplers.append(mp.Process(target=dollarSampler.run,args=[conn_dict,sampling_dict,samplerStopper],name="DollarSampler"))
-    samplers.append(mp.Process(target=volumeSampler.run,args=[conn_dict,sampling_dict,samplerStopper],name="VolumeSampler"))
+    #samplers.append(mp.Process(target=volumeSampler.run,args=[conn_dict,sampling_dict,samplerStopper],name="VolumeSampler"))
     #samplers.append(mp.Process(target=baseSampler.run,args=[conn_dict,sampling_dict,samplerStopper],name="BaseSampler"))
 
 
