@@ -11,6 +11,4 @@ class TimescaleConnection:
 
         pass
     
-        
-
 tsCon = TimescaleConnection().cursor
