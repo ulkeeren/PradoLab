@@ -57,8 +57,6 @@ class MarketListener:
                     constructed_msg = process_message(msg)
                     self.indexMessage(constructed_msg)
 
-                    print(f"Message received\n{constructed_msg}")
-
             except asyncio.CancelledError:
                 print("Listener Cancelled, Closing Websocket Connection",flush=True)
             except Exception as e:

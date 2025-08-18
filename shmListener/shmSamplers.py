@@ -14,12 +14,14 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
         self.symbols = symbols
         self.thread_dict = {} # {symbol:{threadName: symbolThread,threshold:int}}
         self.indexing_queue = mp.Queue()
+        self.shm_handles = []
 
     def _createShmArrays(self,shm_dict:dict):
         temp_dict = {}
         for symbol in self.symbols:
             temp_shm = SharedMemory(create=False,name=shm_dict[symbol][0].name)
             temp_dict[symbol] = [np.ndarray((500,6),dtype=np.float64,buffer=temp_shm.buf),shm_dict[symbol][1]]
+            self.shm_handles.append(temp_shm)
         print("Shared symbol arrays created successfully in sampler")
 
         return temp_dict
@@ -36,10 +38,10 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
 
         except KeyboardInterrupt:
             print("KeyboardInterrupt caught in Sampler Process...")
-        
-        finally:
-            for thread in self.thread_dict.values():
-                thread.join()
+
+        for thread in self.thread_dict.values():
+            thread.join()
+
     
     # Override this function without changing parameters in order to implement other sampling methods
     def work(self,shm_list:list,process_stop:mp.Event,threshold=1000): # type: ignore
@@ -54,7 +56,11 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
         while not process_stop.is_set():
 
             if local_index < shm_list[1].value:
-                data = shm_list[0][local_index]
+                #TODO: Data received:  [0. 0. 0. 0. 0. 0.], listener is not writing properly
+                #print("Data received: ",shm_list[0][local_index % 500])
+
+                
+                data = shm_list[0][local_index % 500]
                 c = data[0]
                 qty = data[1]
                 trades.append(c)

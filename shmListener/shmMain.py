@@ -44,17 +44,18 @@ if __name__ == "__main__":
     listenProcess = mp.Process(target=market_listener.run,args=[shm_dict])
     listenProcess.start()
 
-    # baseSamplerProcess = mp.Process(target=baseSampler.run,args=[shm_dict,samplerStopper])
-    # baseSamplerProcess.start()
+    baseSamplerProcess = mp.Process(target=baseSampler.run,args=[shm_dict,samplerStopper])
+    baseSamplerProcess.start()
 
     try:
         while listenProcess.is_alive():
-            listenProcess.join(timeout=5)
+            listenProcess.join()
 
     except KeyboardInterrupt:
         print("KeyboardInterrupt handled in Main Process, joining listenProcess")
         listenProcess.join()
-        #baseSamplerProcess.join()
+        baseSamplerProcess.join()
+
     for shm in shm_handles:
         shm.close()
     print("listen exitcode: ",listenProcess.exitcode)
