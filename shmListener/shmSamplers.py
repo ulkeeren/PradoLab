@@ -25,9 +25,14 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
         print("Shared symbol arrays created successfully in sampler")
 
         return temp_dict
+    
+    def _checkShmNames(self):
+        for shm in self.shm_handles:
+            print("Creating shm with name (sampler side): ", shm.name)
 
     def run(self,shm_dict:dict,process_stop = mp.Event):
         self._shared_array_dict = self._createShmArrays(shm_dict)
+        self._checkShmNames()
         for s in self.symbols:
             work_thread = threading.Thread(target=self.work,name=s,args=[self._shared_array_dict[s],process_stop])
             self.thread_dict[s] = work_thread
@@ -42,11 +47,8 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
         for thread in self.thread_dict.values():
             thread.join()
 
-    
     # Override this function without changing parameters in order to implement other sampling methods
     def work(self,shm_list:list,process_stop:mp.Event,threshold=1000): # type: ignore
-        #TODO: Change here to fork another thread with target as sample()
-
         trades = []
         counter = 0
         barQty = 0
@@ -56,10 +58,6 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
         while not process_stop.is_set():
 
             if local_index < shm_list[1].value:
-                #TODO: Data received:  [0. 0. 0. 0. 0. 0.], listener is not writing properly
-                #print("Data received: ",shm_list[0][local_index % 500])
-
-                
                 data = shm_list[0][local_index % 500]
                 c = data[0]
                 qty = data[1]
@@ -70,9 +68,7 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
 
             if counter>=threshold:
                 #TODO: when Timescale side is complete, uncomment this line and use the sampled bar on that side
-                #sampling_queue.put_nowait([o,h,l,c])
                 trades_np = np.asarray(trades)
-                #sampling_queue.put_nowait([o,h,l,c])
                 print(f"\n{threading.current_thread().name} TickBar sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
                 print(f"Num of aggTrades: {trades_np.size}\nNum of actual trades: {counter}\nVolume of trades: {barQty}\nMean price of trades: {trades_np.sum()/trades_np.size}")
                 
@@ -80,14 +76,9 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
                 counter=0
                 trades = []
 
-        
-        shm_list[0].unlink()
-    
-
-
 class DollarSampler(BaseSampler):
-    def work(self, conn_queue, sampling_queue, process_stop, threshold=50000):
-        #TODO: Change here to fork another thread with target as sample()
+    def work(self, shm_list:list, process_stop, threshold=50000):
+        local_index = 0
 
         bar_negative_quantity = 0
         bar_positive_quantity = 0
@@ -98,8 +89,8 @@ class DollarSampler(BaseSampler):
         trades = []
 
         while not process_stop.is_set():
-            if not conn_queue.empty():
-                data = conn_queue.get_nowait()
+            if local_index < shm_list[1].value:
+                data = shm_list[0][local_index % 500]
 
                 c = data[0]
                 qty = data[1]
@@ -114,10 +105,12 @@ class DollarSampler(BaseSampler):
                     bar_positive_quantity+=qty
                     bar_positive_counter += c*qty
 
+                local_index += 1
+                
+
             if bar_positive_counter>=threshold or bar_negative_quantity>=threshold:
                 #TODO: when Timescale side is complete, uncomment this line and use the sampled bar on that side
                 trades_np = np.asarray(trades)
-                #sampling_queue.put_nowait([o,h,l,c])
                 print(f"\n{threading.current_thread().name} dollar sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
                 print(f"\nNum of aggTrades: {trades_np.size}\n-------Volume--------\nVolume of sellside trades: {bar_negative_quantity}\nVolume of buyside trades: {bar_positive_quantity}\nNet Volume: {abs(bar_positive_quantity-bar_negative_quantity)}\n------Dollar--------\nMean price of trades: {trades_np.sum()/trades_np.size}\nTotal Dollar Trade: {trades_np.sum()*(bar_positive_quantity+bar_negative_quantity)}\nBuyside Dollars: {bar_positive_counter}\nSellside Dollars: {bar_negative_counter}\n\n\n")
                 trades = []
@@ -127,25 +120,23 @@ class DollarSampler(BaseSampler):
                 bar_negative_quantity= 0
                 bar_positive_quantity= 0
 
-        conn_queue.close()
 
 class VolumeSampler(BaseSampler):
-    def work(self, conn_queue, sampling_queue, process_stop, threshold=500):
-        #TODO: Change here to fork another thread with target as sample()
-
+    def work(self, shm_list:list, process_stop, threshold=500):
+        local_index = 0
         counter = 0
         trades = []
 
         while not process_stop.is_set():
-            if not conn_queue.empty():
-                data = conn_queue.get_nowait()
+            if local_index < shm_list[1].value:
+                data = shm_list[0][local_index % 500]
 
                 c = data[0]
                 qty = data[1]
-                
                 trades.append(c)
-
                 counter+= qty # last trade id - first trade id
+                
+                local_index+=1
 
             if counter>=threshold:
                 trades_np = np.asarray(trades)
@@ -154,9 +145,6 @@ class VolumeSampler(BaseSampler):
                 print(f"Num of aggTrades: {trades_np.size}\nVolume of trades: {counter}\nMean price of trades: {trades_np.sum()/trades_np.size}")
                 counter=0
                 trades = []
-
-
-        conn_queue.close()
 
 
     

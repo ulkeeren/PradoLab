@@ -2,7 +2,7 @@ import numpy as np
 import multiprocessing as mp
 from multiprocessing.shared_memory import SharedMemory
 from shmListener import MarketListener
-from shmSamplers import BaseSampler
+from shmSamplers import BaseSampler, VolumeSampler, DollarSampler
 
 samplers = []
 
@@ -39,25 +39,31 @@ if __name__ == "__main__":
     
     market_listener = MarketListener(symbols)
     samplerStopper = mp.Event()
-    baseSampler = BaseSampler(shm_dict)
+    base_sampler = BaseSampler(symbols)
+    volume_sampler = VolumeSampler(symbols)
+    dollar_sampler = DollarSampler(symbols)
 
     listenProcess = mp.Process(target=market_listener.run,args=[shm_dict])
     listenProcess.start()
 
-    baseSamplerProcess = mp.Process(target=baseSampler.run,args=[shm_dict,samplerStopper])
-    baseSamplerProcess.start()
-
+    samplers.append(mp.Process(target=base_sampler.run,args=[shm_dict,samplerStopper]))
+    samplers.append(mp.Process(target=dollar_sampler.run,args=[shm_dict,samplerStopper]))
+    samplers.append(mp.Process(target=volume_sampler.run,args=[shm_dict,samplerStopper]))
+    
+    startSamplers()
+    
     try:
         while listenProcess.is_alive():
             listenProcess.join()
 
     except KeyboardInterrupt:
-        print("KeyboardInterrupt handled in Main Process, joining listenProcess")
+        for shm in shm_handles:
+            shm.close()
+        samplerStopper.set()
         listenProcess.join()
-        baseSamplerProcess.join()
+        stopSamplers()
+        print("KeyboardInterrupt handled in Main Process, joined samplers and listener")
 
-    for shm in shm_handles:
-        shm.close()
     print("listen exitcode: ",listenProcess.exitcode)
 
 

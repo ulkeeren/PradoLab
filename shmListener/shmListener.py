@@ -21,10 +21,14 @@ class MarketListener:
         for symbol in self.symbols:
             temp_shm = SharedMemory(create=False,name=shm_name_dict[symbol][0].name)
             temp_dict[symbol] = [np.ndarray((500,6),dtype=np.float64,buffer=temp_shm.buf),shm_name_dict[symbol][1]]
-            self.shm_handles = temp_shm
+            self.shm_handles.append(temp_shm)
 
         print("Shared symbol array created successfully")
         return temp_dict
+
+    def _printShmNames(self):
+        for shm in self.shm_handles:
+            print("Created shm with name (listener side): ", shm.name)
 
     def register_endpoints(self):
         if len(self.symbols) == 1:
@@ -67,6 +71,7 @@ class MarketListener:
 
     def run(self,shm_name_dict:dict):
         self.symbol_array_dict = self._createShmArrays(shm_name_dict=shm_name_dict)
+        self._printShmNames()
         try:
             print("Getting into MarketListener.listen()")
             asyncio.run(self.listen(),debug=True)
