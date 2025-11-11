@@ -40,15 +40,15 @@ if __name__ == "__main__":
     market_listener = MarketListener(symbols)
     samplerStopper = mp.Event()
     base_sampler = BaseSampler(symbols)
-    volume_sampler = VolumeSampler(symbols)
-    dollar_sampler = DollarSampler(symbols)
+    #volume_sampler = VolumeSampler(symbols)
+    #dollar_sampler = DollarSampler(symbols)
 
     listenProcess = mp.Process(target=market_listener.run,args=[shm_dict])
     listenProcess.start()
 
     samplers.append(mp.Process(target=base_sampler.run,args=[shm_dict,samplerStopper]))
-    samplers.append(mp.Process(target=dollar_sampler.run,args=[shm_dict,samplerStopper]))
-    samplers.append(mp.Process(target=volume_sampler.run,args=[shm_dict,samplerStopper]))
+    #samplers.append(mp.Process(target=dollar_sampler.run,args=[shm_dict,samplerStopper]))
+    #samplers.append(mp.Process(target=volume_sampler.run,args=[shm_dict,samplerStopper]))
     
     startSamplers()
     
