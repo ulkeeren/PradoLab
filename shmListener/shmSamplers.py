@@ -4,16 +4,19 @@ import psycopg2 as pg
 import threading
 import numpy as np
 
+#TODO: Her asset için bi threshold belirle, mümkünse massive api'dan çek (sadece geçen günün vwap, varsa twap'ını ona göre şimdilik dinamik belirle threshold'u)
+
+
 class BaseSampler: #BaseSampler is implemented as TickBarSampler
 
     # All the samplers are designed to launch a new thread to process upon a new subscribers arrival (AggregateTradeData)
 
-    def __init__(self, symbols:list):
+    def __init__(self, symbols:list,symbol_threshold_dict:dict):
         self.symbols = symbols
         self.thread_dict = {} # {symbol:{threadName: symbolThread,threshold:int}}
-        self.indexing_queue = mp.Queue()
         self.shm_handles = []
         self.timescaleSchema = "CryptoTick"
+        self.symbol_threshold_dict = symbol_threshold_dict
         
 
     def _createShmArrays(self,shm_dict:dict):
@@ -34,11 +37,9 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
         self.conn = pg.connect("dbname=CryptoData user=postgres password=postgres")
         self.cursor = self.conn.cursor()
     
-    def _indexTickData(self,barInfo):
-        #TODO: Indexlemeyi implemente et 10.11.2025 20:50
-        #self.cursor.execute("")
+    def _insertData(self,barInfo):
         #INSERT INTO "CryptoTick".btc_tick VALUES( NOW(),'btc',100.00,100.00,100.00,100.00,1,1,1) RETURNING *
-        sql = f"INSERT INTO \"{self.timescaleSchema}\".{barInfo[0]} VALUES(NOW(),%s,%s,%s,%s,%s,%s,%s)"
+        sql = f"INSERT INTO \"{self.timescaleSchema}\".{barInfo[0]} VALUES(NOW(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
         self.cursor.execute(sql,barInfo[1:])
         self.conn.commit()
 
@@ -47,7 +48,7 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
         self._shared_array_dict = self._createShmArrays(shm_dict)
         self._checkShmNames()
         for s in self.symbols:
-            work_thread = threading.Thread(target=self.work,name=s,args=[self._shared_array_dict[s],process_stop])
+            work_thread = threading.Thread(target=self.work,name=s,args=[self._shared_array_dict[s],process_stop,self.symbol_threshold_dict[s]])
             self.thread_dict[s] = work_thread
             work_thread.start()
         
@@ -62,110 +63,99 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
         for thread in self.thread_dict.values():
             thread.join()
 
-    # Override this function without changing parameters in order to implement other sampling methods
-    def work(self,shm_list:list,process_stop:mp.Event,threshold=1000): # type: ignore
+    #Override this to change sampleing type
+    def update_work_counter(self,**kwargs):
+        return kwargs["actualTradesCounter"]
+
+    def work(self,shm_list:list,process_stop:mp.Event,threshold=10000): # type: ignore
         trades = []
-        counter = 0
-        barQty = 0
 
-        local_index = 0
+        #Threshold comparator
+        counter = 0 
 
-        while not process_stop.is_set():
-
-            if local_index < shm_list[1].value:
-                data = shm_list[0][local_index % 500]
-                c = data[0]
-                qty = data[1]
-                trades.append(c)
-                barQty+=qty
-                counter+= 1 + data[3] - data[2] # last trade id - first trade id
-                local_index += 1
-
-            if counter>=threshold:
-                trades_np = np.asarray(trades)
-                print(f"\n{threading.current_thread().name} TickBar sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
-                print(f"Num of aggTrades: {trades_np.size}\nNum of actual trades: {counter}\nVolume of trades: {barQty}\nMean price of trades: {trades_np.sum()/trades_np.size}")
-                
-                #barInformation = (symbol,o,h,l,c,aggTrades,trades,volume)
-                barInformation = (threading.current_thread().name,trades_np[0],trades_np.max(),trades_np.min(),trades_np[-1],trades_np.size,counter,barQty)
-                barInfoToSend = tuple(map(lambda x: x.item() if hasattr(x, "item") else x, barInformation))
-
-                barQty=0
-                counter=0
-                trades = []
-                self._indexTickData(barInfoToSend)
-
-
-
-class DollarSampler(BaseSampler):
-    def work(self, shm_list:list, process_stop, threshold=50000):
-        local_index = 0
-
+        #Actual trades counter
+        actual_trades_counter = 0
+        
+        #Sellside-buyside volume counter
         bar_negative_quantity = 0
         bar_positive_quantity = 0
 
+        #Sellside-buyside dollar counter
         bar_negative_counter = 0
         bar_positive_counter = 0
-        
-        trades = []
+
+        #Shared Mem Local Index Tracker
+        local_index = 0
 
         while not process_stop.is_set():
+
             if local_index < shm_list[1].value:
                 data = shm_list[0][local_index % 500]
 
                 c = data[0]
                 qty = data[1]
-                is_market_maker = data[5]
-
                 trades.append(c)
 
+                is_market_maker = data[5]
+
+                #---------------------------------------------Bar Statistics Start
+
+                #Update actual trades counter
+                actual_trades_counter += 1 + data[3] - data[2]
+
+                #Update buyside and sellside statistics
                 if is_market_maker:
                     bar_negative_quantity+=qty
                     bar_negative_counter += c*qty
+                    
                 else:
                     bar_positive_quantity+=qty
                     bar_positive_counter += c*qty
 
-                local_index += 1
-                
+                #---------------------------------------------Bar Statistics End
 
-            if bar_positive_counter>=threshold or bar_negative_quantity>=threshold:
-                #TODO: when Timescale side is complete, uncomment this line and use the sampled bar on that side
+                #Update sampling threshold counter
+                counter = self.update_work_counter(actualTradesCounter = actual_trades_counter,barPositiveCounter=bar_positive_counter,barNegativeCounter = bar_negative_counter,barPositiveQuantity = bar_positive_quantity, barNegativeQuantity = bar_negative_quantity) 
+                local_index += 1
+
+            if abs(counter)>=threshold:
                 trades_np = np.asarray(trades)
-                print(f"\n{threading.current_thread().name} dollar sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
-                print(f"\nNum of aggTrades: {trades_np.size}\n-------Volume--------\nVolume of sellside trades: {bar_negative_quantity}\nVolume of buyside trades: {bar_positive_quantity}\nNet Volume: {abs(bar_positive_quantity-bar_negative_quantity)}\n------Dollar--------\nMean price of trades: {trades_np.sum()/trades_np.size}\nTotal Dollar Trade: {trades_np.sum()*(bar_positive_quantity+bar_negative_quantity)}\nBuyside Dollars: {bar_positive_counter}\nSellside Dollars: {bar_negative_counter}\n\n\n")
-                trades = []
+                print(f"\n{threading.current_thread().name} {type(self).__name__} sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
+                print(f"\nNum of aggTrades: {trades_np.size}\nNum of actual trades: {actual_trades_counter}\n\n\n-------Volume--------\nVolume of buyside trades: {bar_positive_quantity}\nVolume of sellside trades: {bar_negative_quantity}\nDelta Volume: {bar_positive_quantity-bar_negative_quantity}\nAbsolute Volume: {bar_positive_quantity+bar_negative_quantity}\n------Dollar--------\nBuyside Dollars: {bar_positive_counter}\nSellside Dollars: {bar_negative_counter}\nDelta Dollars: {bar_positive_counter-bar_negative_counter}\nAbsolute Dollar Trade: {bar_positive_counter+bar_negative_counter}\n\n")
+                
+                #barInformation = (symbol,o,h,l,c,aggTrades,trades,buyside volume,sellside volume,Net Volume,Absolute Volume,buyside dollars,sellside dollars,Net Dollar Trade, Absolute Dollar Trade) #TODO: update barInformation
+                barInformation = (threading.current_thread().name,trades_np[0],trades_np.max(),trades_np.min(),trades_np[-1],trades_np.size,actual_trades_counter,bar_positive_quantity,bar_negative_quantity,bar_positive_quantity-bar_negative_quantity,bar_positive_quantity+bar_negative_quantity,bar_positive_counter,bar_negative_counter,bar_positive_counter-bar_negative_counter,bar_positive_counter+bar_negative_counter)
+                barInfoToSend = tuple(map(lambda x: x.item() if hasattr(x, "item") else x, barInformation))
+                self._insertData(barInfoToSend)
+
+                counter=0
+
+                actual_trades_counter = 0
+
                 bar_negative_counter = 0
                 bar_positive_counter = 0
 
                 bar_negative_quantity= 0
                 bar_positive_quantity= 0
 
+                trades = []
+
+class DollarSampler(BaseSampler):
+    def __init__(self, symbols, symbol_threshold_dict:dict):
+        super().__init__(symbols,symbol_threshold_dict)
+        self.timescaleSchema = "CryptoDollar"
+
+    def update_work_counter(self, **kwargs):
+        return kwargs["barPositiveCounter"] - kwargs["barNegativeCounter"]
+
 
 class VolumeSampler(BaseSampler):
-    def work(self, shm_list:list, process_stop, threshold=500):
-        local_index = 0
-        counter = 0
-        trades = []
+    def __init__(self, symbols,symbol_threshold_dict:dict):
+        super().__init__(symbols,symbol_threshold_dict)
+        self.timescaleSchema = "CryptoVolume"
 
-        while not process_stop.is_set():
-            if local_index < shm_list[1].value:
-                data = shm_list[0][local_index % 500]
-
-                c = data[0]
-                qty = data[1]
-                trades.append(c)
-                counter+= qty # last trade id - first trade id
-                
-                local_index+=1
-
-            if counter>=threshold:
-                trades_np = np.asarray(trades)
-                #sampling_queue.put_nowait([o,h,l,c])
-                print(f"\n{threading.current_thread().name} volume sampler sampled a bar: \nOpen: {trades_np[0]}\nHigh: {trades_np.max()}\nLow: {trades_np.min()}\nClose: {trades_np[-1]}")
-                print(f"Num of aggTrades: {trades_np.size}\nVolume of trades: {counter}\nMean price of trades: {trades_np.sum()/trades_np.size}")
-                counter=0
-                trades = []
+    def update_work_counter(self, **kwargs):
+        return kwargs["barPositiveQuantity"] - kwargs["barNegativeQuantity"]
 
 
     

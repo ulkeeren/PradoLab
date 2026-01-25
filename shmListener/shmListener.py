@@ -8,7 +8,7 @@ def process_message(incoming_msg):
     loaded_msg = np.array(list(json.loads(incoming_msg)["data"].values())[3:], dtype=object)
     loaded_msg[1:6] = loaded_msg[1:6].astype(np.float32)
     return loaded_msg
-
+        
 
 class MarketListener:
     def __init__(self,symbols:list):
@@ -40,6 +40,7 @@ class MarketListener:
                 endpoint+=f"{s}@aggTrade/"
 
             return endpoint[:-1]
+            
     def indexMessage(self,constructed_msg):
         try:
             symbol = constructed_msg[0].lower()
