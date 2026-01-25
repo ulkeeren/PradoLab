@@ -2,10 +2,12 @@ import asyncio
 import json
 from websockets.asyncio.client import connect
 from multiprocessing.shared_memory import SharedMemory
+from operator import itemgetter
 import numpy as np
 
 def process_message(incoming_msg):
-    loaded_msg = np.array(list(json.loads(incoming_msg)["data"].values())[3:], dtype=object)
+    parsed_msg = json.loads(incoming_msg)["data"]
+    loaded_msg = np.array(itemgetter("s","p","q","f","l","T","m")(parsed_msg), dtype=object)
     loaded_msg[1:6] = loaded_msg[1:6].astype(np.float32)
     return loaded_msg
         
@@ -40,7 +42,7 @@ class MarketListener:
                 endpoint+=f"{s}@aggTrade/"
 
             return endpoint[:-1]
-            
+        
     def indexMessage(self,constructed_msg):
         try:
             symbol = constructed_msg[0].lower()
