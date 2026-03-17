@@ -63,7 +63,7 @@ class BaseSampler: #BaseSampler is implemented as TickBarSampler
         for thread in self.thread_dict.values():
             thread.join()
 
-    #Override this to change sampleing type
+    #Override this to change sampling type
     def update_work_counter(self,**kwargs):
         return kwargs["actualTradesCounter"]
 
@@ -146,7 +146,7 @@ class DollarSampler(BaseSampler):
         self.timescaleSchema = "CryptoDollar"
 
     def update_work_counter(self, **kwargs):
-        return kwargs["barPositiveCounter"] - kwargs["barNegativeCounter"]
+        return kwargs["barPositiveCounter"] + kwargs["barNegativeCounter"]
 
 
 class VolumeSampler(BaseSampler):
@@ -155,18 +155,4 @@ class VolumeSampler(BaseSampler):
         self.timescaleSchema = "CryptoVolume"
 
     def update_work_counter(self, **kwargs):
-        return kwargs["barPositiveQuantity"] - kwargs["barNegativeQuantity"]
-
-
-    
-
-    
-
-        
-        
-
-
-        
-        
-        
-        
+        return kwargs["barPositiveQuantity"] + kwargs["barNegativeQuantity"]
