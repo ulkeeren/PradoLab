@@ -1,0 +1,121 @@
+{
+ "ran_at": "2026-10-05 22:44:08 +0300",
+ "seconds": 120,
+ "exchanges": [
+  {
+   "id": "bitrue",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://ws.bitrue.com/market/ws', 'futurePublic': 'wss://fmarket-ws.bitrue.com/kline-api/ws', 'private': 'wss:",
+   "error": "setup: ExchangeNotAvailable: bitrue GET https://www.bitrue.com/api/v1/exchangeInfo"
+  },
+  {
+   "id": "coinone",
+   "ok": false,
+   "has_fetchTime": false,
+   "ws_url": "wss://stream.coinone.co.kr",
+   "error": "setup: ExchangeNotAvailable: coinone GET https://api.coinone.co.kr/public/v2/currencies 403 Forbidden <!DOCTYPE html>\n<html lang="
+  },
+  {
+   "id": "hyperliquid",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://api.hyperliquid.xyz/ws'}",
+   "load_markets_s": 8.4,
+   "volume": {
+    "spot_usd": 153139613.86492157,
+    "swap_usd": 5994038905.017826,
+    "n_spot": 109,
+    "n_swap": 178,
+    "btc_spot_usd": 32156748.668419976,
+    "btc_swap_usd": 2800438235.696905
+   },
+   "spot": "BTC/USDC",
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": 1694.923583984375,
+   "rtt_ms": 375.75817108154297,
+   "spot_feed": {
+    "symbol": "BTC/USDC",
+    "trades_per_s": 0.17,
+    "first_trade_s": 3.2,
+    "error": null,
+    "n": 20,
+    "calibrated": true,
+    "jitter_ms": 122,
+    "p50": 198,
+    "p90": 285,
+    "p99": 320
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 1.37,
+    "first_trade_s": 1.04,
+    "error": null,
+    "n": 164,
+    "calibrated": true,
+    "jitter_ms": 228,
+    "p50": 228,
+    "p90": 285,
+    "p99": 456
+   }
+  },
+  {
+   "id": "mexc",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://wbs-api.mexc.com/ws', 'swap': 'wss://contract.mexc.com/edge'}",
+   "load_markets_s": 1.8,
+   "volume": {
+    "spot_usd": 1825427704.3288357,
+    "swap_usd": 11227539481.579388,
+    "n_spot": 1727,
+    "n_swap": 1139,
+    "btc_spot_usd": 705659575.5,
+    "btc_swap_usd": 3477937930.51198
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1881.20458984375,
+   "rtt_ms": 350.08978843688965,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 3.67,
+    "first_trade_s": 3.2,
+    "error": null,
+    "n": 440,
+    "calibrated": true,
+    "jitter_ms": 57,
+    "p50": 216,
+    "p90": 219,
+    "p99": 272
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 2.87,
+    "first_trade_s": 1.67,
+    "error": null,
+    "n": 344,
+    "calibrated": true,
+    "jitter_ms": 336,
+    "p50": 251,
+    "p90": 393,
+    "p99": 587
+   }
+  },
+  {
+   "id": "phemex",
+   "ok": false,
+   "has_fetchTime": false,
+   "ws_url": "wss://ws.phemex.com",
+   "error": "setup: ExchangeNotAvailable: phemex GET https://api.phemex.com/public/products"
+  },
+  {
+   "id": "poloniex",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://ws.poloniex.com/ws/public', 'private': 'wss://ws.poloniex.com/ws/private'}",
+   "error": "setup: RequestTimeout: poloniex GET https://api.poloniex.com/v2/currencies"
+  }
+ ],
+ "pairs": []
+}

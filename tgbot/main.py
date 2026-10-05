@@ -4,8 +4,10 @@ import logging
 import time
 import zlib
 
+from .record.recorder import TradeRecorder
 from .feed import FeedShard, FeedStats
 from .sink import PrintSink, SinkThread, TimescaleSink
+from .record.meta import save_thresholds
 from .symbols import clock_offset_ms, load_universe
 from .workers import Worker
 
@@ -23,6 +25,8 @@ def parse_args():
     p.add_argument("--workers", type=int, default=4, help="worker threads (each owns a fixed set of symbols)")
     p.add_argument("--streams-per-conn", type=int, default=200, help="symbols per websocket connection (max 1024)")
     p.add_argument("--db", action="store_true", help="write bars to TimescaleDB (env: DB_*) instead of logging them")
+    p.add_argument("--record", metavar="DIR", help="append raw trades to a WAL under DIR (keep it outside OneDrive)")
+    p.add_argument("--exchange-id", default="binance_futures", help="exchange name used in the recording layout")
     p.add_argument("--quiet-bars", action="store_true", help="don't log individual bars")
     return p.parse_args()
 
@@ -52,7 +56,10 @@ async def amain(args):
 
     sink = SinkThread(TimescaleSink() if args.db else PrintSink() if not args.quiet_bars else _NullSink())
     n_workers = max(1, min(args.workers, len(symbols)))
-    workers = [Worker(i, thresholds, sink.q, tuple(args.bars.split(','))) for i in range(n_workers)]
+    recorder = TradeRecorder(args.record, args.exchange_id) if args.record else None
+    if recorder:
+        save_thresholds(args.record, args.exchange_id, thresholds)
+    workers = [Worker(i, thresholds, sink.q, tuple(args.bars.split(',')), recorder.q if recorder else None) for i in range(n_workers)]
     # crc32 (not hash()) so the symbol -> worker mapping is stable across runs
     routes = {s: workers[zlib.crc32(s.encode()) % n_workers].q for s in symbols}
 
@@ -64,6 +71,8 @@ async def amain(args):
     log.info("%d websocket connection(s), %d worker thread(s)", len(shards), n_workers)
 
     sink.start()
+    if recorder:
+        recorder.start()
     for w in workers:
         w.start()
     tasks = [asyncio.create_task(s.run()) for s in shards] + [asyncio.create_task(monitor(stats, workers, sink))]
@@ -78,6 +87,10 @@ async def amain(args):
             w.join()
         sink.q.put(None)  # after workers drained, so their last bars are flushed
         sink.join()
+        if recorder:
+            recorder.q.put(None)
+            recorder.join()
+            log.info("recorded %d trades (%d lost)", recorder.written, recorder.failed)
 
 
 class _NullSink:

@@ -10,12 +10,13 @@ log = logging.getLogger("tgbot.worker")
 
 
 class Worker(threading.Thread):
-    def __init__(self, idx: int, thresholds: dict[str, Thresholds], out: queue.SimpleQueue, kinds=DEFAULT_KINDS):
+    def __init__(self, idx: int, thresholds: dict[str, Thresholds], out: queue.SimpleQueue, kinds=DEFAULT_KINDS, tap=None):
         super().__init__(name=f"worker-{idx}", daemon=True)
         self.q: queue.SimpleQueue = queue.SimpleQueue()
         self.out = out
         self.thresholds = thresholds
         self.kinds = kinds
+        self.tap = tap  # optional queue-like receiving every raw trade (the recorder)
         self._builders: dict[str, list] = {}
         self._last_agg_id: dict[str, int] = {}
         self.trades = self.bars = self.gaps = 0
@@ -38,6 +39,8 @@ class Worker(threading.Thread):
                 log.exception("worker %s failed on %r", self.name, item)
 
     def _process(self, item):
+        if self.tap is not None:
+            self.tap.put(item)
         symbol, agg_id, price, qty, first_id, last_id, ts, is_sell = item
         builders = self._builders_for(symbol)
 

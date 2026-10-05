@@ -1,0 +1,2876 @@
+{
+ "ran_at": "2026-10-05 22:40:56 +0300",
+ "seconds": 240,
+ "exchanges": [
+  {
+   "id": "alpaca",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "{'crypto': 'wss://stream.data.alpaca.markets/v1beta2/crypto', 'trading': 'wss://api.alpaca.markets/stream'}",
+   "error": "setup: AuthenticationError: alpaca requires \"apiKey\" credential"
+  },
+  {
+   "id": "apex",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://quote.omni.apex.exchange/realtime_public?v=2', 'private': 'wss://quote.omni.apex.exchange/realtime_pri",
+   "load_markets_s": 4.0,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 451989745.56056,
+    "n_spot": 0,
+    "n_swap": 128,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 362858137.6764
+   },
+   "spot": null,
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1676.74560546875,
+   "rtt_ms": 68.15218925476074,
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.19,
+    "first_trade_s": 2.48,
+    "error": null,
+    "n": 46,
+    "calibrated": true,
+    "jitter_ms": 107,
+    "p50": -38,
+    "p90": 59,
+    "p99": 69
+   }
+  },
+  {
+   "id": "aster",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': {'spot': 'wss://sstream.asterdex.com/stream', 'swap': 'wss://fstream.asterdex.com/stream'}, 'private': {'spot",
+   "load_markets_s": 5.1,
+   "volume": {
+    "spot_usd": 3643477.4417868005,
+    "swap_usd": 1360992297.3100011,
+    "n_spot": 57,
+    "n_swap": 594,
+    "btc_spot_usd": 453877.27768,
+    "btc_swap_usd": 626309664.68
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1823.009765625,
+   "rtt_ms": 595.773458480835,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.31,
+    "first_trade_s": 1.75,
+    "error": null,
+    "n": 75,
+    "calibrated": true,
+    "jitter_ms": 191,
+    "p50": 315,
+    "p90": 323,
+    "p99": 507
+   }
+  },
+  {
+   "id": "backpack",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://ws.backpack.exchange', 'private': 'wss://ws.backpack.exchange'}",
+   "load_markets_s": 3.2,
+   "volume": {
+    "spot_usd": 21969235.047363006,
+    "swap_usd": 239343547.72229972,
+    "n_spot": 51,
+    "n_swap": 91,
+    "btc_spot_usd": 6513010.23711,
+    "btc_swap_usd": 157166053.601992
+   },
+   "spot": "BTC/USDC",
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": -1791228930934.5996,
+   "rtt_ms": 304.6727180480957,
+   "spot_feed": {
+    "symbol": "BTC/USDC",
+    "trades_per_s": 0.03,
+    "first_trade_s": 173.47,
+    "error": null,
+    "n": 6,
+    "calibrated": true,
+    "jitter_ms": 1,
+    "p50": -1791228932634,
+    "p90": -1791228932633,
+    "p99": -1791228932633
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 0.04,
+    "first_trade_s": 41.06,
+    "error": null,
+    "n": 10,
+    "calibrated": true,
+    "jitter_ms": 3,
+    "p50": -1791228932628,
+    "p90": -1791228932626,
+    "p99": -1791228932626
+   }
+  },
+  {
+   "id": "bequant",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "{'public': 'wss://api.bequant.io/api/3/ws/public', 'private': 'wss://api.bequant.io/api/3/ws/trading'}",
+   "load_markets_s": 3.4,
+   "volume": {
+    "spot_usd": 130227543.53359327,
+    "swap_usd": 0.0,
+    "n_spot": 45,
+    "n_swap": 0,
+    "btc_spot_usd": 63085688.5312864,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": null,
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.04,
+    "first_trade_s": 16.57,
+    "error": null,
+    "n": 9,
+    "calibrated": false,
+    "jitter_ms": 37
+   }
+  },
+  {
+   "id": "binance",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://stream.binance.com:9443/ws', 'margin': 'wss://stream.binance.com:9443/ws', 'future': 'wss://fstream.bina",
+   "load_markets_s": 4.7,
+   "volume": {
+    "spot_usd": 10619776478.53251,
+    "swap_usd": 60510490394.494415,
+    "n_spot": 1598,
+    "n_swap": 778,
+    "btc_spot_usd": 1524279437.8122385,
+    "btc_swap_usd": 15084950535.89
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1819.768798828125,
+   "rtt_ms": 285.4478359222412,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 19.61,
+    "first_trade_s": 1.78,
+    "error": null,
+    "n": 4707,
+    "calibrated": true,
+    "jitter_ms": 20,
+    "p50": 135,
+    "p90": 146,
+    "p99": 155
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 18.98,
+    "first_trade_s": 1.85,
+    "error": null,
+    "n": 4554,
+    "calibrated": true,
+    "jitter_ms": 117,
+    "p50": 131,
+    "p90": 146,
+    "p99": 248
+   }
+  },
+  {
+   "id": "binancecoinm",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://stream.binance.com:9443/ws', 'margin': 'wss://stream.binance.com:9443/ws', 'future': 'wss://fstream.bina",
+   "load_markets_s": 4.7,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null
+   },
+   "spot": null,
+   "swap": null,
+   "error": "no BTC spot/linear-swap market"
+  },
+  {
+   "id": "binanceus",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://stream.binance.us:9443/ws', 'margin': 'wss://stream.binance.com:9443/ws', 'future': 'wss://fstream.binan",
+   "load_markets_s": 4.8,
+   "volume": {
+    "spot_usd": 43866135123.66664,
+    "swap_usd": 0.0,
+    "n_spot": 425,
+    "n_swap": 0,
+    "btc_spot_usd": 15084950535.89,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": null,
+   "offset_ms": 1838.979736328125,
+   "rtt_ms": 279.24084663391113,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.01,
+    "first_trade_s": 143.36,
+    "error": null,
+    "n": 2,
+    "calibrated": true,
+    "jitter_ms": 0,
+    "p50": 153,
+    "p90": 153,
+    "p99": 153
+   }
+  },
+  {
+   "id": "binanceusdm",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://stream.binance.com:9443/ws', 'margin': 'wss://stream.binance.com:9443/ws', 'future': 'wss://fstream.bina",
+   "load_markets_s": 3.3,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 60509399258.10748,
+    "n_spot": 0,
+    "n_swap": 778,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 15084897751.04
+   },
+   "spot": null,
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1853.326416015625,
+   "rtt_ms": 332.92603492736816,
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 18.98,
+    "first_trade_s": 1.86,
+    "error": null,
+    "n": 4554,
+    "calibrated": true,
+    "jitter_ms": 124,
+    "p50": 172,
+    "p90": 188,
+    "p99": 296
+   }
+  },
+  {
+   "id": "bingx",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://open-api-ws.bingx.com/market', 'linear': 'wss://open-api-swap.bingx.com/swap-market', 'inverse': 'wss://",
+   "load_markets_s": 4.7,
+   "volume": {
+    "spot_usd": 583408443.8799994,
+    "swap_usd": 6482243106.280008,
+    "n_spot": 643,
+    "n_swap": 1209,
+    "btc_spot_usd": 190572451.47,
+    "btc_swap_usd": 1172861224.14
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1834.6025390625,
+   "rtt_ms": 240.31400680541992,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.02,
+    "first_trade_s": 1.57,
+    "error": null,
+    "n": 5,
+    "calibrated": true,
+    "jitter_ms": 11,
+    "p50": 159,
+    "p90": 171,
+    "p99": 171
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 5.83,
+    "first_trade_s": 1.0,
+    "error": null,
+    "n": 1398,
+    "calibrated": true,
+    "jitter_ms": 115,
+    "p50": 98,
+    "p90": 106,
+    "p99": 213
+   }
+  },
+  {
+   "id": "bitfinex",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "{'public': 'wss://api-pub.bitfinex.com/ws/2', 'private': 'wss://api.bitfinex.com/ws/2'}",
+   "load_markets_s": 4.8,
+   "volume": {
+    "spot_usd": 333488556.9015469,
+    "swap_usd": 41923594.24988052,
+    "n_spot": 147,
+    "n_swap": 75,
+    "btc_spot_usd": 58930644.74677425,
+    "btc_swap_usd": 29322449.338023603
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.84,
+    "first_trade_s": 0.34,
+    "error": null,
+    "n": 201,
+    "calibrated": false,
+    "jitter_ms": 37
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.07,
+    "first_trade_s": 1.81,
+    "error": null,
+    "n": 17,
+    "calibrated": false,
+    "jitter_ms": 17
+   }
+  },
+  {
+   "id": "bitget",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://ws.bitget.com/v2/ws/public', 'private': 'wss://ws.bitget.com/v2/ws/private', 'utaPublic': 'wss://ws.bi",
+   "load_markets_s": 5.8,
+   "volume": {
+    "spot_usd": 295039395850.28394,
+    "swap_usd": 8484652264.091008,
+    "n_spot": 3356,
+    "n_swap": 813,
+    "btc_spot_usd": 234902692.583919,
+    "btc_swap_usd": 3587008431.45219
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1842.833984375,
+   "rtt_ms": 424.25060272216797,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 1.21,
+    "first_trade_s": 1.18,
+    "error": null,
+    "n": 291,
+    "calibrated": true,
+    "jitter_ms": 36,
+    "p50": 146,
+    "p90": 165,
+    "p99": 182
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 3.55,
+    "first_trade_s": 1.23,
+    "error": null,
+    "n": 852,
+    "calibrated": true,
+    "jitter_ms": 33,
+    "p50": 148,
+    "p90": 172,
+    "p99": 181
+   }
+  },
+  {
+   "id": "bithumb",
+   "ok": false,
+   "has_fetchTime": false,
+   "ws_url": "{'public': 'wss://pubwss.bithumb.com/pub/ws', 'publicV2': 'wss://ws-api.bithumb.com/websocket/v1', 'privateV2': 'wss://w",
+   "load_markets_s": 2.1,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null
+   },
+   "spot": null,
+   "swap": null,
+   "error": "no BTC spot/linear-swap market"
+  },
+  {
+   "id": "bitopro",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "None",
+   "load_markets_s": 2.4,
+   "volume": {
+    "spot_usd": 4234356.341298974,
+    "swap_usd": 0.0,
+    "n_spot": 15,
+    "n_swap": 0,
+    "btc_spot_usd": 2578798.136703834,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": null,
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.01,
+    "first_trade_s": 51.83,
+    "error": null,
+    "n": 2,
+    "calibrated": false,
+    "jitter_ms": 0
+   }
+  },
+  {
+   "id": "bitrue",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://ws.bitrue.com/market/ws', 'futurePublic': 'wss://fmarket-ws.bitrue.com/kline-api/ws', 'private': 'wss:",
+   "error": "setup: ExchangeNotAvailable: bitrue GET https://www.bitrue.com/api/v1/exchangeInfo"
+  },
+  {
+   "id": "bitstamp",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://ws.bitstamp.net",
+   "load_markets_s": 1.6,
+   "volume": {
+    "spot_usd": 425695708.24337274,
+    "swap_usd": 0.0,
+    "n_spot": 107,
+    "n_swap": 0,
+    "btc_spot_usd": 154617233.55520558,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USD",
+   "swap": "BTC/USD:USD",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USD",
+    "trades_per_s": 0.33,
+    "first_trade_s": 5.85,
+    "error": null,
+    "n": 78,
+    "calibrated": false,
+    "jitter_ms": 46
+   },
+   "swap_feed": {
+    "symbol": "BTC/USD:USD",
+    "trades_per_s": 0.01,
+    "first_trade_s": 19.81,
+    "error": null,
+    "n": 2,
+    "calibrated": false,
+    "jitter_ms": 0
+   }
+  },
+  {
+   "id": "bittrade",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "{'api': {'public': 'wss://{hostname}/ws', 'private': 'wss://{hostname}/ws/v2'}}",
+   "load_markets_s": 1.7,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null
+   },
+   "spot": null,
+   "swap": null,
+   "error": "no BTC spot/linear-swap market"
+  },
+  {
+   "id": "bitvavo",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://ws.bitvavo.com/v2",
+   "load_markets_s": 2.1,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null,
+    "error": "fetch_tickers spot: BadRequest, swap: BadRequest"
+   },
+   "spot": "BTC/USDC",
+   "swap": null,
+   "offset_ms": 1814.963623046875,
+   "rtt_ms": 91.73059463500977,
+   "spot_feed": {
+    "symbol": "BTC/USDC",
+    "trades_per_s": 0.0,
+    "first_trade_s": 233.28,
+    "error": null,
+    "n": 1,
+    "calibrated": true,
+    "jitter_ms": 0,
+    "p50": 42,
+    "p90": 42,
+    "p99": 42
+   }
+  },
+  {
+   "id": "blockchaincom",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://ws.blockchain.info/mercury-gateway/v1/ws",
+   "load_markets_s": 0.7,
+   "volume": {
+    "spot_usd": 3593.9687248,
+    "swap_usd": 0.0,
+    "n_spot": 1,
+    "n_swap": 0,
+    "btc_spot_usd": 3593.9687248,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USD",
+   "swap": null,
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USD",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "blofin",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "{'swap': {'public': 'wss://openapi.blofin.com/ws/public', 'private': 'wss://openapi.blofin.com/ws/private'}}",
+   "load_markets_s": 0.8,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 390026268351.77277,
+    "n_spot": 0,
+    "n_swap": 505,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 280477940170.0
+   },
+   "spot": null,
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 1.55,
+    "first_trade_s": 3.77,
+    "error": null,
+    "n": 371,
+    "calibrated": false,
+    "jitter_ms": 216
+   }
+  },
+  {
+   "id": "bullish",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://api.exchange.bullish.com', 'private': 'wss://api.exchange.bullish.com/trading-api/v1/private-data'}",
+   "load_markets_s": 1.0,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null,
+    "error": "fetch_tickers spot: NotSupported, swap: NotSupported"
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": 1834.386962890625,
+   "rtt_ms": 235.6717586517334,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.09,
+    "first_trade_s": 8.55,
+    "error": null,
+    "n": 21,
+    "calibrated": true,
+    "jitter_ms": 178,
+    "p50": 323,
+    "p90": 435,
+    "p99": 501
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 0.36,
+    "first_trade_s": 8.55,
+    "error": null,
+    "n": 86,
+    "calibrated": true,
+    "jitter_ms": 251,
+    "p50": 353,
+    "p90": 486,
+    "p99": 604
+   }
+  },
+  {
+   "id": "bybit",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': {'spot': 'wss://stream.{hostname}/v5/public/spot', 'inverse': 'wss://stream.{hostname}/v5/public/inverse', 'o",
+   "load_markets_s": 2.8,
+   "volume": {
+    "spot_usd": 1780738904.5330224,
+    "swap_usd": 14244860689.1976,
+    "n_spot": 477,
+    "n_swap": 856,
+    "btc_spot_usd": 632328677.1878988,
+    "btc_swap_usd": 5714813954.0852
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1875.2275390625,
+   "rtt_ms": 282.5443744659424,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 6.45,
+    "first_trade_s": 2.56,
+    "error": null,
+    "n": 1549,
+    "calibrated": true,
+    "jitter_ms": 24,
+    "p50": 141,
+    "p90": 151,
+    "p99": 165
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 5.93,
+    "first_trade_s": 1.83,
+    "error": null,
+    "n": 1423,
+    "calibrated": true,
+    "jitter_ms": 35,
+    "p50": 141,
+    "p90": 149,
+    "p99": 176
+   }
+  },
+  {
+   "id": "cex",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://ws.cex.io/ws",
+   "load_markets_s": 4.3,
+   "volume": {
+    "spot_usd": 28262570.984100174,
+    "swap_usd": 0.0,
+    "n_spot": 749,
+    "n_swap": 0,
+    "btc_spot_usd": 4258940.1281525,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USD",
+   "swap": null,
+   "offset_ms": 1861.411376953125,
+   "rtt_ms": 121.0782527923584,
+   "spot_feed": {
+    "symbol": "BTC/USD",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "coinbase",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://advanced-trade-ws.coinbase.com",
+   "load_markets_s": 3.6,
+   "volume": {
+    "spot_usd": 3080715787.5464044,
+    "swap_usd": 0.0,
+    "n_spot": 824,
+    "n_swap": 0,
+    "btc_spot_usd": 525342272.03,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDC",
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": 957.9423828125,
+   "rtt_ms": 434.6950054168701,
+   "spot_feed": {
+    "symbol": "BTC/USDC",
+    "trades_per_s": 5.63,
+    "first_trade_s": 1.04,
+    "error": null,
+    "n": 1351,
+    "calibrated": true,
+    "jitter_ms": 1206,
+    "p50": -692,
+    "p90": -490,
+    "p99": 514
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "coinbaseexchange",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://ws-feed.exchange.coinbase.com",
+   "load_markets_s": 2.0,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": null,
+   "offset_ms": 1810.87939453125,
+   "rtt_ms": 182.60669708251953,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "coinbaseinternational",
+   "ok": false,
+   "has_fetchTime": false,
+   "ws_url": "wss://ws-md.international.coinbase.com",
+   "load_markets_s": 2.9,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null
+   },
+   "spot": null,
+   "swap": null,
+   "error": "no BTC spot/linear-swap market"
+  },
+  {
+   "id": "coincheck",
+   "ok": false,
+   "has_fetchTime": false,
+   "ws_url": "wss://ws-api.coincheck.com/",
+   "load_markets_s": 0.0,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null,
+    "error": "fetch_tickers spot: NotSupported, swap: NotSupported"
+   },
+   "spot": null,
+   "swap": null,
+   "error": "no BTC spot/linear-swap market"
+  },
+  {
+   "id": "coinex",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://socket.coinex.com/v2/spot/', 'swap': 'wss://socket.coinex.com/v2/futures/'}",
+   "load_markets_s": 3.4,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1834.94384765625,
+   "rtt_ms": 272.9198932647705,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "coinone",
+   "ok": false,
+   "has_fetchTime": false,
+   "ws_url": "wss://stream.coinone.co.kr",
+   "error": "setup: ExchangeNotAvailable: coinone GET https://api.coinone.co.kr/public/v2/currencies 403 Forbidden <!DOCTYPE html>\n<html lang="
+  },
+  {
+   "id": "cryptocom",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "{'public': 'wss://stream.crypto.com/exchange/v1/market', 'private': 'wss://stream.crypto.com/exchange/v1/user'}",
+   "load_markets_s": 1.9,
+   "volume": {
+    "spot_usd": 873238359.6742849,
+    "swap_usd": 635382338.9100001,
+    "n_spot": 491,
+    "n_swap": 366,
+    "btc_spot_usd": 377346510.01,
+    "btc_swap_usd": 450025486.13
+   },
+   "spot": "BTC/USD",
+   "swap": "BTC/USD:USD",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USD",
+    "trades_per_s": 1.67,
+    "first_trade_s": 1.4,
+    "error": null,
+    "n": 401,
+    "calibrated": false,
+    "jitter_ms": 575
+   },
+   "swap_feed": {
+    "symbol": "BTC/USD:USD",
+    "trades_per_s": 1.75,
+    "first_trade_s": 1.86,
+    "error": null,
+    "n": 419,
+    "calibrated": false,
+    "jitter_ms": 360
+   }
+  },
+  {
+   "id": "deepcoin",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "{'public': {'spot': 'wss://stream.deepcoin.com/streamlet/trade/public/spot?platform=api', 'swap': 'wss://stream.deepcoin",
+   "load_markets_s": 0.7,
+   "volume": {
+    "spot_usd": 40818489.70323957,
+    "swap_usd": 1287494661.5531526,
+    "n_spot": 164,
+    "n_swap": 354,
+    "btc_spot_usd": 1912471.32404384,
+    "btc_swap_usd": 273055647.549502
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.97,
+    "first_trade_s": 2.76,
+    "error": null,
+    "n": 234,
+    "calibrated": false,
+    "jitter_ms": 339
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 2.78,
+    "first_trade_s": 1.1,
+    "error": null,
+    "n": 667,
+    "calibrated": false,
+    "jitter_ms": 484
+   }
+  },
+  {
+   "id": "deribit",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://www.deribit.com/ws/api/v2",
+   "load_markets_s": 1.2,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null,
+    "error": "fetch_tickers spot: ArgumentsRequired, swap: ArgumentsRequired"
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": 1853.22802734375,
+   "rtt_ms": 104.43544387817383,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 2.19,
+    "first_trade_s": 1.67,
+    "error": null,
+    "n": 525,
+    "calibrated": true,
+    "jitter_ms": 153,
+    "p50": 227,
+    "p90": 355,
+    "p99": 380
+   }
+  },
+  {
+   "id": "derive",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://api.lyra.finance/ws",
+   "load_markets_s": 3.4,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null,
+    "error": "fetch_tickers spot: NotSupported, swap: NotSupported"
+   },
+   "spot": "BTC/USDC",
+   "swap": null,
+   "offset_ms": 1839.25341796875,
+   "rtt_ms": 312.9556179046631,
+   "spot_feed": {
+    "symbol": "BTC/USDC",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "dydx",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://indexer.dydx.trade/v4/ws",
+   "load_markets_s": 1.1,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null,
+    "error": "fetch_tickers spot: NotSupported, swap: NotSupported"
+   },
+   "spot": null,
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": -1789437712781.9666,
+   "rtt_ms": 441.96009635925293,
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 4.17,
+    "first_trade_s": 2.18,
+    "error": null,
+    "n": 1002,
+    "calibrated": true,
+    "jitter_ms": 7327850,
+    "p50": -1789422413541,
+    "p90": -1789417352307,
+    "p99": -1789415085691
+   }
+  },
+  {
+   "id": "extended",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://api.starknet.extended.exchange/stream.extended.exchange/v1",
+   "load_markets_s": 4.8,
+   "volume": {
+    "spot_usd": 1313.73608,
+    "swap_usd": 542088278.1459799,
+    "n_spot": 1,
+    "n_swap": 263,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 110252888.39876
+   },
+   "spot": "BTC/USDC",
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDC",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 0.53,
+    "first_trade_s": 8.59,
+    "error": null,
+    "n": 126,
+    "calibrated": false,
+    "jitter_ms": 16
+   }
+  },
+  {
+   "id": "gate",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://ws.gate.io/v4",
+   "load_markets_s": 20.0,
+   "volume": {
+    "spot_usd": 1924165240.8276122,
+    "swap_usd": 15346035327.0,
+    "n_spot": 2102,
+    "n_swap": 996,
+    "btc_spot_usd": 733788337.011344,
+    "btc_swap_usd": 6775803058.0
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1858.2265625,
+   "rtt_ms": 342.4038887023926,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.6,
+    "first_trade_s": 1.72,
+    "error": null,
+    "n": 144,
+    "calibrated": true,
+    "jitter_ms": 21,
+    "p50": 164,
+    "p90": 170,
+    "p99": 185
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 2.04,
+    "first_trade_s": 1.84,
+    "error": null,
+    "n": 490,
+    "calibrated": true,
+    "jitter_ms": 158,
+    "p50": 170,
+    "p90": 190,
+    "p99": 328
+   }
+  },
+  {
+   "id": "gemini",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://api.gemini.com",
+   "load_markets_s": 3.1,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "grvt",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "{'publicMarket': 'wss://market-data.grvt.io/ws/full', 'privateTrading': 'wss://trades.grvt.io/ws/full'}",
+   "load_markets_s": 2.1,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null,
+    "error": "fetch_tickers spot: NotSupported, swap: NotSupported"
+   },
+   "spot": null,
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "hashkey",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://stream-glb.hashkey.com/quote/ws/v1', 'private': 'wss://stream-glb.hashkey.com/api/v1/ws'}",
+   "load_markets_s": 4.2,
+   "volume": {
+    "spot_usd": 357456.2951467056,
+    "swap_usd": 0.0,
+    "n_spot": 30,
+    "n_swap": 0,
+    "btc_spot_usd": 12216.5170152,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1836.093505859375,
+   "rtt_ms": 279.5093059539795,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.01,
+    "first_trade_s": 67.62,
+    "error": null,
+    "n": 2,
+    "calibrated": true,
+    "jitter_ms": 0,
+    "p50": 337,
+    "p90": 337,
+    "p99": 337
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.04,
+    "first_trade_s": 21.38,
+    "error": null,
+    "n": 9,
+    "calibrated": true,
+    "jitter_ms": 85,
+    "p50": 308,
+    "p90": 392,
+    "p99": 392
+   }
+  },
+  {
+   "id": "hitbtc",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "{'public': 'wss://api.hitbtc.com/api/3/ws/public', 'private': 'wss://api.hitbtc.com/api/3/ws/trading'}",
+   "load_markets_s": 1.1,
+   "volume": {
+    "spot_usd": 133178740.11995351,
+    "swap_usd": 12900340.7972997,
+    "n_spot": 71,
+    "n_swap": 17,
+    "btc_spot_usd": 63085688.5312864,
+    "btc_swap_usd": 4257606.614217
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.04,
+    "first_trade_s": 16.57,
+    "error": null,
+    "n": 9,
+    "calibrated": false,
+    "jitter_ms": 38
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.01,
+    "first_trade_s": 135.47,
+    "error": null,
+    "n": 3,
+    "calibrated": false,
+    "jitter_ms": 21
+   }
+  },
+  {
+   "id": "hollaex",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://api.hollaex.com/stream",
+   "load_markets_s": 3.4,
+   "volume": {
+    "spot_usd": 10319912.150572,
+    "swap_usd": 0.0,
+    "n_spot": 36,
+    "n_swap": 0,
+    "btc_spot_usd": 3261859.00031,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDC",
+   "swap": null,
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDC",
+    "trades_per_s": 0.0,
+    "first_trade_s": 93.64,
+    "error": null,
+    "n": 1,
+    "calibrated": false,
+    "jitter_ms": 0
+   }
+  },
+  {
+   "id": "htx",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'api': {'spot': {'public': 'wss://{hostname}/ws', 'private': 'wss://{hostname}/ws/v2', 'feed': 'wss://{hostname}/feed'}",
+   "load_markets_s": 4.3,
+   "volume": {
+    "spot_usd": 1286238638.93721,
+    "swap_usd": 308268192.0,
+    "n_spot": 553,
+    "n_swap": 370,
+    "btc_spot_usd": 481053672.9938954,
+    "btc_swap_usd": 5142532.0
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1877.389892578125,
+   "rtt_ms": 375.6222724914551,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.17,
+    "first_trade_s": 1.2,
+    "error": null,
+    "n": 41,
+    "calibrated": true,
+    "jitter_ms": 465,
+    "p50": 178,
+    "p90": 186,
+    "p99": 643
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.43,
+    "first_trade_s": 8.64,
+    "error": null,
+    "n": 103,
+    "calibrated": true,
+    "jitter_ms": 164,
+    "p50": 190,
+    "p90": 192,
+    "p99": 354
+   }
+  },
+  {
+   "id": "hyperliquid",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://api.hyperliquid.xyz/ws'}",
+   "error": "setup: ExchangeNotAvailable: hyperliquid POST https://api.hyperliquid.xyz/info"
+  },
+  {
+   "id": "independentreserve",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://websockets.independentreserve.com",
+   "load_markets_s": 3.6,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null,
+    "error": "fetch_tickers spot: NotSupported, swap: NotSupported"
+   },
+   "spot": "BTC/USD",
+   "swap": null,
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USD",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "kraken",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://ws.kraken.com', 'private': 'wss://ws-auth.kraken.com', 'privateV2': 'wss://ws-auth.kraken.com/v2', 'pu",
+   "load_markets_s": 2.1,
+   "volume": {
+    "spot_usd": 1178500869.9551616,
+    "swap_usd": 0.0,
+    "n_spot": 722,
+    "n_swap": 0,
+    "btc_spot_usd": 223506211.0187536,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USD",
+   "swap": null,
+   "offset_ms": 2137.314697265625,
+   "rtt_ms": 990.731954574585,
+   "spot_feed": {
+    "symbol": "BTC/USD",
+    "trades_per_s": 1.95,
+    "first_trade_s": 1.9,
+    "error": null,
+    "n": 468,
+    "calibrated": true,
+    "jitter_ms": 64,
+    "p50": 344,
+    "p90": 353,
+    "p99": 408
+   }
+  },
+  {
+   "id": "krakenfutures",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://futures.kraken.com/ws/v1",
+   "load_markets_s": 0.8,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 925830071.2299502,
+    "n_spot": 0,
+    "n_swap": 202,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 490527185.3775
+   },
+   "spot": null,
+   "swap": "BTC/USD:USD",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "swap_feed": {
+    "symbol": "BTC/USD:USD",
+    "trades_per_s": 1.93,
+    "first_trade_s": 0.43,
+    "error": null,
+    "n": 463,
+    "calibrated": false,
+    "jitter_ms": 1925
+   }
+  },
+  {
+   "id": "kucoin",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://x-push-spot.kucoin.com', 'futures': 'wss://x-push-futures.kucoin.com', 'private': 'wss://wsapi-push.kuco",
+   "load_markets_s": 4.0,
+   "volume": {
+    "spot_usd": 1192396186.6559048,
+    "swap_usd": 2488238886.8492746,
+    "n_spot": 901,
+    "n_swap": 687,
+    "btc_spot_usd": 249321399.82676393,
+    "btc_swap_usd": 440774639.5046
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1836.107177734375,
+   "rtt_ms": 343.19424629211426,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 1.6,
+    "first_trade_s": 2.55,
+    "error": null,
+    "n": 383,
+    "calibrated": true,
+    "jitter_ms": 35,
+    "p50": 145,
+    "p90": 159,
+    "p99": 180
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": "NetworkError: Connection closed by remote server, closing code 1006",
+    "n": 0
+   }
+  },
+  {
+   "id": "kucoinfutures",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://x-push-spot.kucoin.com', 'futures': 'wss://x-push-futures.kucoin.com', 'private': 'wss://wsapi-push.kuco",
+   "load_markets_s": 3.3,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 2488230584.8257737,
+    "n_spot": 0,
+    "n_swap": 687,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 440774639.5046
+   },
+   "spot": null,
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1847.84912109375,
+   "rtt_ms": 340.78359603881836,
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.25,
+    "first_trade_s": 7.92,
+    "error": null,
+    "n": 61,
+    "calibrated": true,
+    "jitter_ms": 13,
+    "p50": 144,
+    "p90": 149,
+    "p99": 157
+   }
+  },
+  {
+   "id": "lbank",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://www.lbkex.net/ws/V2/",
+   "load_markets_s": 14.3,
+   "volume": {
+    "spot_usd": 2138809338.8714013,
+    "swap_usd": 7991746961.217188,
+    "n_spot": 1001,
+    "n_swap": 824,
+    "btc_spot_usd": 437855042.52,
+    "btc_swap_usd": 626859566.0296363
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1844.963623046875,
+   "rtt_ms": 320.6188678741455,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 2.82,
+    "first_trade_s": 3.29,
+    "error": null,
+    "n": 676,
+    "calibrated": true,
+    "jitter_ms": 18499,
+    "p50": -28799630,
+    "p90": -28789199,
+    "p99": -28781130
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": "NotSupported: lbank watchTrades() does not support swap markets yet",
+    "n": 0
+   }
+  },
+  {
+   "id": "lighter",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://mainnet.zklighter.elliot.ai/stream",
+   "load_markets_s": 2.0,
+   "volume": {
+    "spot_usd": 11706157.36279,
+    "swap_usd": 1578664163.5140972,
+    "n_spot": 10,
+    "n_swap": 196,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 811484049.019814
+   },
+   "spot": null,
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": 1665.09912109375,
+   "rtt_ms": 1028.3029079437256,
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 8.14,
+    "first_trade_s": 1.31,
+    "error": null,
+    "n": 1953,
+    "calibrated": true,
+    "jitter_ms": 181,
+    "p50": 23,
+    "p90": 118,
+    "p99": 204
+   }
+  },
+  {
+   "id": "luno",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://ws.luno.com/api/1",
+   "load_markets_s": 3.0,
+   "volume": {
+    "spot_usd": 1459533.3020053501,
+    "swap_usd": 0.0,
+    "n_spot": 13,
+    "n_swap": 0,
+    "btc_spot_usd": 359333.28142341,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": null,
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": "AuthenticationError: luno requires \"apiKey\" credential",
+    "n": 0
+   }
+  },
+  {
+   "id": "mexc",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://wbs-api.mexc.com/ws', 'swap': 'wss://contract.mexc.com/edge'}",
+   "error": "setup: RequestTimeout: mexc GET https://api.mexc.com/api/v3/exchangeInfo"
+  },
+  {
+   "id": "modetrade",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://ws-evm.orderly.org/ws/stream', 'private': 'wss://ws-private-evm.orderly.org/v2/ws/private/stream'}",
+   "load_markets_s": 2.0,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null,
+    "error": "fetch_tickers spot: NotSupported, swap: NotSupported"
+   },
+   "spot": null,
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": 1836.933349609375,
+   "rtt_ms": 336.3149166107178,
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 0.06,
+    "first_trade_s": 41.24,
+    "error": null,
+    "n": 14,
+    "calibrated": true,
+    "jitter_ms": 10,
+    "p50": 161,
+    "p90": 169,
+    "p99": 171
+   }
+  },
+  {
+   "id": "nado",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "{'gateway': 'wss://gateway.prod.nado.xyz/ws/v2', 'subscriptions': 'wss://gateway.prod.nado.xyz/v1/subscribe'}",
+   "load_markets_s": 1.9,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null
+   },
+   "spot": null,
+   "swap": null,
+   "error": "no BTC spot/linear-swap market"
+  },
+  {
+   "id": "ndax",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://api.ndax.io/WSGateway",
+   "load_markets_s": 2.3,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 0.0,
+    "n_spot": 0,
+    "n_swap": 0,
+    "btc_spot_usd": null,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": null,
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "okx",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://ws.okx.com:8443/ws/v5",
+   "load_markets_s": 1.3,
+   "volume": {
+    "spot_usd": 2601424561.002189,
+    "swap_usd": 1237527389689.341,
+    "n_spot": 689,
+    "n_swap": 485,
+    "btc_spot_usd": 549475503.979958,
+    "btc_swap_usd": 717349447967.01
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1917.23876953125,
+   "rtt_ms": 562.8204345703125,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 1.46,
+    "first_trade_s": 2.14,
+    "error": null,
+    "n": 351,
+    "calibrated": true,
+    "jitter_ms": 373,
+    "p50": 251,
+    "p90": 375,
+    "p99": 624
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 5.86,
+    "first_trade_s": 2.6,
+    "error": null,
+    "n": 1407,
+    "calibrated": true,
+    "jitter_ms": 588,
+    "p50": 253,
+    "p90": 390,
+    "p99": 841
+   }
+  },
+  {
+   "id": "p2b",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://apiws.p2pb2b.com/",
+   "load_markets_s": 0.8,
+   "volume": {
+    "spot_usd": 304268134.9239492,
+    "swap_usd": 0.0,
+    "n_spot": 150,
+    "n_swap": 0,
+    "btc_spot_usd": 61532261.01832611,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": null,
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "pacifica",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "{'public': 'wss://ws.pacifica.fi/ws'}",
+   "load_markets_s": 1.1,
+   "volume": {
+    "spot_usd": 122028.79954,
+    "swap_usd": 780206232.8394002,
+    "n_spot": 1,
+    "n_swap": 77,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 449069667.718
+   },
+   "spot": null,
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": null,
+   "rtt_ms": null,
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 0.09,
+    "first_trade_s": 6.33,
+    "error": null,
+    "n": 21,
+    "calibrated": false,
+    "jitter_ms": 13
+   }
+  },
+  {
+   "id": "paradex",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "wss://ws.api.prod.paradex.trade/v1",
+   "load_markets_s": 3.0,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 15139695.236303492,
+    "n_spot": 0,
+    "n_swap": 41,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 1812539.9423170001
+   },
+   "spot": null,
+   "swap": null,
+   "error": "no BTC spot/linear-swap market"
+  },
+  {
+   "id": "phemex",
+   "ok": false,
+   "has_fetchTime": false,
+   "ws_url": "wss://ws.phemex.com",
+   "error": "setup: ExchangeNotAvailable: phemex GET https://api.phemex.com/public/products"
+  },
+  {
+   "id": "poloniex",
+   "ok": false,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://ws.poloniex.com/ws/public', 'private': 'wss://ws.poloniex.com/ws/private'}",
+   "error": "setup: ExchangeNotAvailable: poloniex GET https://api.poloniex.com/v2/currencies"
+  },
+  {
+   "id": "toobit",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'common': 'wss://stream.toobit.com'}",
+   "load_markets_s": 0.9,
+   "volume": {
+    "spot_usd": 1873135574.0907423,
+    "swap_usd": 20109396719.437973,
+    "n_spot": 518,
+    "n_swap": 772,
+    "btc_spot_usd": 693039211.3402796,
+    "btc_swap_usd": 8922269113.56874
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1833.31298828125,
+   "rtt_ms": 309.7236156463623,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.33,
+    "first_trade_s": 1.41,
+    "error": null,
+    "n": 78,
+    "calibrated": true,
+    "jitter_ms": 1012,
+    "p50": 273,
+    "p90": 427,
+    "p99": 1285
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 3.66,
+    "first_trade_s": 1.43,
+    "error": null,
+    "n": 879,
+    "calibrated": true,
+    "jitter_ms": 135,
+    "p50": 316,
+    "p90": 427,
+    "p99": 451
+   }
+  },
+  {
+   "id": "upbit",
+   "ok": true,
+   "has_fetchTime": false,
+   "ws_url": "wss://{hostname}/websocket/v1",
+   "load_markets_s": 2.4,
+   "volume": {
+    "spot_usd": 545007.7761525699,
+    "swap_usd": 0.0,
+    "n_spot": 65,
+    "n_swap": 0,
+    "btc_spot_usd": 280254.17656117,
+    "btc_swap_usd": null
+   },
+   "spot": "BTC/USDT",
+   "swap": null,
+   "offset_ms": null,
+   "rtt_ms": null,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "weex",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://ws-spot.weex.com/v3/ws', 'contract': 'wss://ws-contract.weex.com/v3/ws'}",
+   "load_markets_s": 5.0,
+   "volume": {
+    "spot_usd": 2491047962.5272913,
+    "swap_usd": 10789796274.564486,
+    "n_spot": 1623,
+    "n_swap": 1004,
+    "btc_spot_usd": 630375414.1445636,
+    "btc_swap_usd": 3957421825.94075
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1885.64208984375,
+   "rtt_ms": 371.51193618774414,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.74,
+    "first_trade_s": 1.97,
+    "error": null,
+    "n": 178,
+    "calibrated": true,
+    "jitter_ms": 2447,
+    "p50": 196,
+    "p90": 429,
+    "p99": 2643
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 5.12,
+    "first_trade_s": 1.34,
+    "error": null,
+    "n": 1228,
+    "calibrated": true,
+    "jitter_ms": 405,
+    "p50": 395,
+    "p90": 617,
+    "p99": 801
+   }
+  },
+  {
+   "id": "whitebit",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "wss://api.whitebit.com/ws",
+   "load_markets_s": 2.4,
+   "volume": {
+    "spot_usd": 805342551.3767225,
+    "swap_usd": 10137626027.882925,
+    "n_spot": 485,
+    "n_swap": 395,
+    "btc_spot_usd": 50424413.8315573,
+    "btc_swap_usd": 3117186473.9748
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1283.478515625,
+   "rtt_ms": 85.57939529418945,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.07,
+    "first_trade_s": 1.96,
+    "error": null,
+    "n": 18,
+    "calibrated": true,
+    "jitter_ms": 590,
+    "p50": -493,
+    "p90": -487,
+    "p99": 97
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": null,
+    "n": 0
+   }
+  },
+  {
+   "id": "woo",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://wss.woox.io/ws/stream', 'private': 'wss://wss.woox.io/v2/ws/private/stream'}",
+   "load_markets_s": 1.9,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 11545024.001565997,
+    "n_spot": 0,
+    "n_swap": 80,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 7343263.0,
+    "partial": [
+     "spot: NotSupported"
+    ]
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1884.224853515625,
+   "rtt_ms": 421.4317798614502,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": "TypeError: can only concatenate str (not \"NoneType\") to str",
+    "n": 0
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.0,
+    "first_trade_s": null,
+    "error": "TypeError: can only concatenate str (not \"NoneType\") to str",
+    "n": 0
+   }
+  },
+  {
+   "id": "woofipro",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'public': 'wss://ws-evm.orderly.org/ws/stream', 'private': 'wss://ws-private-evm.orderly.org/v2/ws/private/stream'}",
+   "load_markets_s": 2.3,
+   "volume": {
+    "spot_usd": 0.0,
+    "swap_usd": 46826238.34066003,
+    "n_spot": 0,
+    "n_swap": 112,
+    "btc_spot_usd": null,
+    "btc_swap_usd": 9124954.509261
+   },
+   "spot": null,
+   "swap": "BTC/USDC:USDC",
+   "offset_ms": 1837.61669921875,
+   "rtt_ms": 318.3772563934326,
+   "swap_feed": {
+    "symbol": "BTC/USDC:USDC",
+    "trades_per_s": 0.06,
+    "first_trade_s": 41.24,
+    "error": null,
+    "n": 14,
+    "calibrated": true,
+    "jitter_ms": 12,
+    "p50": 162,
+    "p90": 169,
+    "p99": 175
+   }
+  },
+  {
+   "id": "xt",
+   "ok": true,
+   "has_fetchTime": true,
+   "ws_url": "{'spot': 'wss://stream.xt.com', 'contract': 'wss://fstream.xt.com/ws'}",
+   "load_markets_s": 2.2,
+   "volume": {
+    "spot_usd": 2975272777.77568,
+    "swap_usd": 27173065033239.746,
+    "n_spot": 1059,
+    "n_swap": 1103,
+    "btc_spot_usd": 451621995.7029131,
+    "btc_swap_usd": 1784092497.34803
+   },
+   "spot": "BTC/USDT",
+   "swap": "BTC/USDT:USDT",
+   "offset_ms": 1887.5625,
+   "rtt_ms": 305.1161766052246,
+   "spot_feed": {
+    "symbol": "BTC/USDT",
+    "trades_per_s": 0.82,
+    "first_trade_s": 2.14,
+    "error": null,
+    "n": 197,
+    "calibrated": true,
+    "jitter_ms": 63,
+    "p50": 229,
+    "p90": 272,
+    "p99": 292
+   },
+   "swap_feed": {
+    "symbol": "BTC/USDT:USDT",
+    "trades_per_s": 0.8,
+    "first_trade_s": 1.98,
+    "error": null,
+    "n": 193,
+    "calibrated": true,
+    "jitter_ms": 72,
+    "p50": 225,
+    "p90": 265,
+    "p99": 297
+   }
+  }
+ ],
+ "pairs": [
+  {
+   "a": "htx",
+   "b": "okx",
+   "quote": "USDT",
+   "n": 53,
+   "median_bps": 8.43,
+   "p95_bps": 9.46,
+   "max_bps": 9.63
+  },
+  {
+   "a": "gate",
+   "b": "htx",
+   "quote": "USDT",
+   "n": 48,
+   "median_bps": 8.17,
+   "p95_bps": 9.21,
+   "max_bps": 9.21
+  },
+  {
+   "a": "bitget",
+   "b": "htx",
+   "quote": "USDT",
+   "n": 45,
+   "median_bps": 7.81,
+   "p95_bps": 8.79,
+   "max_bps": 9.28
+  },
+  {
+   "a": "htx",
+   "b": "lbank",
+   "quote": "USDT",
+   "n": 45,
+   "median_bps": 7.64,
+   "p95_bps": 8.55,
+   "max_bps": 8.71
+  },
+  {
+   "a": "binance",
+   "b": "htx",
+   "quote": "USDT",
+   "n": 57,
+   "median_bps": 7.57,
+   "p95_bps": 8.44,
+   "max_bps": 8.62
+  },
+  {
+   "a": "bybit",
+   "b": "htx",
+   "quote": "USDT",
+   "n": 46,
+   "median_bps": 7.32,
+   "p95_bps": 8.44,
+   "max_bps": 8.45
+  },
+  {
+   "a": "htx",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 42,
+   "median_bps": 7.3,
+   "p95_bps": 8.44,
+   "max_bps": 8.62
+  },
+  {
+   "a": "htx",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 51,
+   "median_bps": 7.28,
+   "p95_bps": 8.44,
+   "max_bps": 8.62
+  },
+  {
+   "a": "htx",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 57,
+   "median_bps": 7.34,
+   "p95_bps": 8.44,
+   "max_bps": 8.44
+  },
+  {
+   "a": "deepcoin",
+   "b": "htx",
+   "quote": "USDT",
+   "n": 57,
+   "median_bps": 7.56,
+   "p95_bps": 8.43,
+   "max_bps": 8.61
+  },
+  {
+   "a": "bitfinex",
+   "b": "htx",
+   "quote": "USDT",
+   "n": 57,
+   "median_bps": 6.71,
+   "p95_bps": 8.23,
+   "max_bps": 8.68
+  },
+  {
+   "a": "htx",
+   "b": "kucoin",
+   "quote": "USDT",
+   "n": 47,
+   "median_bps": 7.34,
+   "p95_bps": 8.23,
+   "max_bps": 8.39
+  },
+  {
+   "a": "bitfinex",
+   "b": "bullish",
+   "quote": "USDT",
+   "n": 47,
+   "median_bps": 3.09,
+   "p95_bps": 4.11,
+   "max_bps": 4.18
+  },
+  {
+   "a": "bitstamp",
+   "b": "cryptocom",
+   "quote": "USD",
+   "n": 60,
+   "median_bps": 1.6,
+   "p95_bps": 3.28,
+   "max_bps": 3.46
+  },
+  {
+   "a": "cryptocom",
+   "b": "kraken",
+   "quote": "USD",
+   "n": 102,
+   "median_bps": 2.33,
+   "p95_bps": 3.07,
+   "max_bps": 3.26
+  },
+  {
+   "a": "bitfinex",
+   "b": "kucoin",
+   "quote": "USDT",
+   "n": 158,
+   "median_bps": 1.58,
+   "p95_bps": 2.77,
+   "max_bps": 3.25
+  },
+  {
+   "a": "bitfinex",
+   "b": "gate",
+   "quote": "USDT",
+   "n": 192,
+   "median_bps": 1.89,
+   "p95_bps": 2.6,
+   "max_bps": 3.09
+  },
+  {
+   "a": "bullish",
+   "b": "bybit",
+   "quote": "USDT",
+   "n": 39,
+   "median_bps": 1.29,
+   "p95_bps": 2.59,
+   "max_bps": 2.6
+  },
+  {
+   "a": "bitfinex",
+   "b": "lbank",
+   "quote": "USDT",
+   "n": 193,
+   "median_bps": 1.8,
+   "p95_bps": 2.53,
+   "max_bps": 2.99
+  },
+  {
+   "a": "bullish",
+   "b": "okx",
+   "quote": "USDT",
+   "n": 46,
+   "median_bps": 1.84,
+   "p95_bps": 2.47,
+   "max_bps": 2.82
+  },
+  {
+   "a": "bitget",
+   "b": "bullish",
+   "quote": "USDT",
+   "n": 41,
+   "median_bps": 1.58,
+   "p95_bps": 2.4,
+   "max_bps": 2.86
+  },
+  {
+   "a": "bitfinex",
+   "b": "okx",
+   "quote": "USDT",
+   "n": 210,
+   "median_bps": 1.63,
+   "p95_bps": 2.35,
+   "max_bps": 2.93
+  },
+  {
+   "a": "bitfinex",
+   "b": "bitget",
+   "quote": "USDT",
+   "n": 169,
+   "median_bps": 1.53,
+   "p95_bps": 2.33,
+   "max_bps": 2.69
+  },
+  {
+   "a": "bitfinex",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 215,
+   "median_bps": 1.4,
+   "p95_bps": 2.31,
+   "max_bps": 2.8
+  },
+  {
+   "a": "bitfinex",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 239,
+   "median_bps": 1.49,
+   "p95_bps": 2.31,
+   "max_bps": 2.8
+  },
+  {
+   "a": "binance",
+   "b": "bullish",
+   "quote": "USDT",
+   "n": 47,
+   "median_bps": 1.38,
+   "p95_bps": 2.26,
+   "max_bps": 2.52
+  },
+  {
+   "a": "binance",
+   "b": "bitfinex",
+   "quote": "USDT",
+   "n": 239,
+   "median_bps": 1.4,
+   "p95_bps": 2.22,
+   "max_bps": 2.8
+  },
+  {
+   "a": "bitfinex",
+   "b": "deepcoin",
+   "quote": "USDT",
+   "n": 239,
+   "median_bps": 1.4,
+   "p95_bps": 2.22,
+   "max_bps": 2.8
+  },
+  {
+   "a": "bitfinex",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 162,
+   "median_bps": 1.45,
+   "p95_bps": 2.22,
+   "max_bps": 2.8
+  },
+  {
+   "a": "bullish",
+   "b": "deepcoin",
+   "quote": "USDT",
+   "n": 47,
+   "median_bps": 1.38,
+   "p95_bps": 2.21,
+   "max_bps": 2.26
+  },
+  {
+   "a": "bullish",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 38,
+   "median_bps": 1.49,
+   "p95_bps": 2.2,
+   "max_bps": 2.26
+  },
+  {
+   "a": "bullish",
+   "b": "gate",
+   "quote": "USDT",
+   "n": 39,
+   "median_bps": 1.34,
+   "p95_bps": 2.07,
+   "max_bps": 2.19
+  },
+  {
+   "a": "kucoin",
+   "b": "okx",
+   "quote": "USDT",
+   "n": 140,
+   "median_bps": 0.53,
+   "p95_bps": 1.94,
+   "max_bps": 2.79
+  },
+  {
+   "a": "bullish",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 43,
+   "median_bps": 1.38,
+   "p95_bps": 1.9,
+   "max_bps": 2.26
+  },
+  {
+   "a": "bitfinex",
+   "b": "bybit",
+   "quote": "USDT",
+   "n": 184,
+   "median_bps": 1.15,
+   "p95_bps": 1.89,
+   "max_bps": 2.17
+  },
+  {
+   "a": "bullish",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 47,
+   "median_bps": 1.38,
+   "p95_bps": 1.87,
+   "max_bps": 2.2
+  },
+  {
+   "a": "bullish",
+   "b": "lbank",
+   "quote": "USDT",
+   "n": 35,
+   "median_bps": 1.21,
+   "p95_bps": 1.85,
+   "max_bps": 2.04
+  },
+  {
+   "a": "okx",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 144,
+   "median_bps": 0.28,
+   "p95_bps": 1.85,
+   "max_bps": 2.07
+  },
+  {
+   "a": "okx",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 210,
+   "median_bps": 0.28,
+   "p95_bps": 1.85,
+   "max_bps": 2.3
+  },
+  {
+   "a": "deepcoin",
+   "b": "okx",
+   "quote": "USDT",
+   "n": 210,
+   "median_bps": 0.28,
+   "p95_bps": 1.65,
+   "max_bps": 1.87
+  },
+  {
+   "a": "binance",
+   "b": "okx",
+   "quote": "USDT",
+   "n": 210,
+   "median_bps": 0.28,
+   "p95_bps": 1.64,
+   "max_bps": 1.87
+  },
+  {
+   "a": "okx",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 188,
+   "median_bps": 0.31,
+   "p95_bps": 1.64,
+   "max_bps": 3.51
+  },
+  {
+   "a": "gate",
+   "b": "kucoin",
+   "quote": "USDT",
+   "n": 126,
+   "median_bps": 0.35,
+   "p95_bps": 1.53,
+   "max_bps": 1.88
+  },
+  {
+   "a": "bitstamp",
+   "b": "kraken",
+   "quote": "USD",
+   "n": 111,
+   "median_bps": 0.55,
+   "p95_bps": 1.51,
+   "max_bps": 1.98
+  },
+  {
+   "a": "bybit",
+   "b": "okx",
+   "quote": "USDT",
+   "n": 163,
+   "median_bps": 0.51,
+   "p95_bps": 1.49,
+   "max_bps": 1.68
+  },
+  {
+   "a": "gate",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 170,
+   "median_bps": 0.61,
+   "p95_bps": 1.49,
+   "max_bps": 2.38
+  },
+  {
+   "a": "bullish",
+   "b": "kucoin",
+   "quote": "USDT",
+   "n": 41,
+   "median_bps": 1.01,
+   "p95_bps": 1.48,
+   "max_bps": 1.97
+  },
+  {
+   "a": "gate",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 129,
+   "median_bps": 0.61,
+   "p95_bps": 1.46,
+   "max_bps": 1.96
+  },
+  {
+   "a": "bybit",
+   "b": "gate",
+   "quote": "USDT",
+   "n": 153,
+   "median_bps": 0.68,
+   "p95_bps": 1.34,
+   "max_bps": 1.54
+  },
+  {
+   "a": "bybit",
+   "b": "lbank",
+   "quote": "USDT",
+   "n": 149,
+   "median_bps": 0.58,
+   "p95_bps": 1.34,
+   "max_bps": 1.59
+  },
+  {
+   "a": "bitget",
+   "b": "okx",
+   "quote": "USDT",
+   "n": 150,
+   "median_bps": 0.23,
+   "p95_bps": 1.32,
+   "max_bps": 1.88
+  },
+  {
+   "a": "bitget",
+   "b": "gate",
+   "quote": "USDT",
+   "n": 139,
+   "median_bps": 0.47,
+   "p95_bps": 1.26,
+   "max_bps": 1.6
+  },
+  {
+   "a": "gate",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 192,
+   "median_bps": 0.61,
+   "p95_bps": 1.24,
+   "max_bps": 1.96
+  },
+  {
+   "a": "bitget",
+   "b": "kucoin",
+   "quote": "USDT",
+   "n": 119,
+   "median_bps": 0.61,
+   "p95_bps": 1.19,
+   "max_bps": 1.24
+  },
+  {
+   "a": "bybit",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 184,
+   "median_bps": 0.32,
+   "p95_bps": 1.18,
+   "max_bps": 1.61
+  },
+  {
+   "a": "bitget",
+   "b": "lbank",
+   "quote": "USDT",
+   "n": 132,
+   "median_bps": 0.34,
+   "p95_bps": 1.15,
+   "max_bps": 1.9
+  },
+  {
+   "a": "bybit",
+   "b": "kucoin",
+   "quote": "USDT",
+   "n": 129,
+   "median_bps": 0.58,
+   "p95_bps": 1.12,
+   "max_bps": 1.76
+  },
+  {
+   "a": "gate",
+   "b": "okx",
+   "quote": "USDT",
+   "n": 177,
+   "median_bps": 0.29,
+   "p95_bps": 1.12,
+   "max_bps": 1.33
+  },
+  {
+   "a": "binance",
+   "b": "gate",
+   "quote": "USDT",
+   "n": 192,
+   "median_bps": 0.61,
+   "p95_bps": 1.1,
+   "max_bps": 1.57
+  },
+  {
+   "a": "deepcoin",
+   "b": "gate",
+   "quote": "USDT",
+   "n": 192,
+   "median_bps": 0.61,
+   "p95_bps": 1.1,
+   "max_bps": 1.58
+  },
+  {
+   "a": "bitget",
+   "b": "bybit",
+   "quote": "USDT",
+   "n": 135,
+   "median_bps": 0.27,
+   "p95_bps": 1.09,
+   "max_bps": 1.1
+  },
+  {
+   "a": "binance",
+   "b": "bitget",
+   "quote": "USDT",
+   "n": 169,
+   "median_bps": 0.3,
+   "p95_bps": 1.08,
+   "max_bps": 1.08
+  },
+  {
+   "a": "bitget",
+   "b": "deepcoin",
+   "quote": "USDT",
+   "n": 169,
+   "median_bps": 0.29,
+   "p95_bps": 1.08,
+   "max_bps": 1.08
+  },
+  {
+   "a": "bitget",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 116,
+   "median_bps": 0.3,
+   "p95_bps": 1.08,
+   "max_bps": 1.08
+  },
+  {
+   "a": "bitget",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 152,
+   "median_bps": 0.31,
+   "p95_bps": 1.08,
+   "max_bps": 1.64
+  },
+  {
+   "a": "bitget",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 169,
+   "median_bps": 0.31,
+   "p95_bps": 1.08,
+   "max_bps": 1.75
+  },
+  {
+   "a": "binance",
+   "b": "bybit",
+   "quote": "USDT",
+   "n": 184,
+   "median_bps": 0.25,
+   "p95_bps": 1.07,
+   "max_bps": 1.21
+  },
+  {
+   "a": "bybit",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 123,
+   "median_bps": 0.27,
+   "p95_bps": 1.07,
+   "max_bps": 1.22
+  },
+  {
+   "a": "bybit",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 168,
+   "median_bps": 0.32,
+   "p95_bps": 1.07,
+   "max_bps": 1.84
+  },
+  {
+   "a": "bybit",
+   "b": "deepcoin",
+   "quote": "USDT",
+   "n": 184,
+   "median_bps": 0.25,
+   "p95_bps": 1.06,
+   "max_bps": 1.21
+  },
+  {
+   "a": "deepcoin",
+   "b": "kucoin",
+   "quote": "USDT",
+   "n": 158,
+   "median_bps": 0.35,
+   "p95_bps": 1.05,
+   "max_bps": 1.19
+  },
+  {
+   "a": "binance",
+   "b": "kucoin",
+   "quote": "USDT",
+   "n": 158,
+   "median_bps": 0.35,
+   "p95_bps": 1.04,
+   "max_bps": 1.19
+  },
+  {
+   "a": "kucoin",
+   "b": "lbank",
+   "quote": "USDT",
+   "n": 119,
+   "median_bps": 0.37,
+   "p95_bps": 0.99,
+   "max_bps": 2.06
+  },
+  {
+   "a": "lbank",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 132,
+   "median_bps": 0.33,
+   "p95_bps": 0.99,
+   "max_bps": 1.14
+  },
+  {
+   "a": "lbank",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 175,
+   "median_bps": 0.34,
+   "p95_bps": 0.99,
+   "max_bps": 2.8
+  },
+  {
+   "a": "lbank",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 193,
+   "median_bps": 0.31,
+   "p95_bps": 0.99,
+   "max_bps": 1.14
+  },
+  {
+   "a": "lbank",
+   "b": "okx",
+   "quote": "USDT",
+   "n": 169,
+   "median_bps": 0.25,
+   "p95_bps": 0.98,
+   "max_bps": 2.07
+  },
+  {
+   "a": "kucoin",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 111,
+   "median_bps": 0.34,
+   "p95_bps": 0.92,
+   "max_bps": 1.19
+  },
+  {
+   "a": "kucoin",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 144,
+   "median_bps": 0.35,
+   "p95_bps": 0.92,
+   "max_bps": 1.19
+  },
+  {
+   "a": "kucoin",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 158,
+   "median_bps": 0.35,
+   "p95_bps": 0.92,
+   "max_bps": 1.19
+  },
+  {
+   "a": "binance",
+   "b": "lbank",
+   "quote": "USDT",
+   "n": 193,
+   "median_bps": 0.33,
+   "p95_bps": 0.9,
+   "max_bps": 1.28
+  },
+  {
+   "a": "deepcoin",
+   "b": "lbank",
+   "quote": "USDT",
+   "n": 193,
+   "median_bps": 0.32,
+   "p95_bps": 0.9,
+   "max_bps": 1.14
+  },
+  {
+   "a": "gate",
+   "b": "lbank",
+   "quote": "USDT",
+   "n": 154,
+   "median_bps": 0.15,
+   "p95_bps": 0.76,
+   "max_bps": 1.71
+  },
+  {
+   "a": "binance",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 239,
+   "median_bps": 0.0,
+   "p95_bps": 0.47,
+   "max_bps": 1.41
+  },
+  {
+   "a": "binance",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 215,
+   "median_bps": 0.0,
+   "p95_bps": 0.4,
+   "max_bps": 1.66
+  },
+  {
+   "a": "deepcoin",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 239,
+   "median_bps": 0.0,
+   "p95_bps": 0.4,
+   "max_bps": 1.26
+  },
+  {
+   "a": "toobit",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 149,
+   "median_bps": 0.0,
+   "p95_bps": 0.4,
+   "max_bps": 1.66
+  },
+  {
+   "a": "weex",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 215,
+   "median_bps": 0.0,
+   "p95_bps": 0.4,
+   "max_bps": 1.66
+  },
+  {
+   "a": "deepcoin",
+   "b": "weex",
+   "quote": "USDT",
+   "n": 215,
+   "median_bps": 0.0,
+   "p95_bps": 0.23,
+   "max_bps": 1.66
+  },
+  {
+   "a": "binance",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 162,
+   "median_bps": 0.0,
+   "p95_bps": 0.18,
+   "max_bps": 0.72
+  },
+  {
+   "a": "toobit",
+   "b": "xt",
+   "quote": "USDT",
+   "n": 162,
+   "median_bps": 0.0,
+   "p95_bps": 0.11,
+   "max_bps": 1.26
+  },
+  {
+   "a": "binance",
+   "b": "deepcoin",
+   "quote": "USDT",
+   "n": 239,
+   "median_bps": 0.0,
+   "p95_bps": 0.01,
+   "max_bps": 0.71
+  },
+  {
+   "a": "deepcoin",
+   "b": "toobit",
+   "quote": "USDT",
+   "n": 162,
+   "median_bps": 0.0,
+   "p95_bps": 0.01,
+   "max_bps": 0.72
+  }
+ ]
+}

@@ -1,0 +1,304 @@
+<title>Borsa Websocket Anketi</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+:root {
+  --bg: #f2f5f6; --surface: #ffffff; --ink: #15222b; --muted: #5a6b76; --line: #d3dce1;
+  --accent: #0a6c74; --accent-soft: #d9eef0; --warn: #9a5a00; --warn-soft: #f8ead0; --bad: #a3332a;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e171c; --surface: #15222a; --ink: #e3eaee; --muted: #93a4ae; --line: #2a3c46;
+    --accent: #4cc2c9; --accent-soft: #123a3f; --warn: #e6a64a; --warn-soft: #3a2a10; --bad: #ef8a80; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e171c; --surface: #15222a; --ink: #e3eaee; --muted: #93a4ae; --line: #2a3c46;
+  --accent: #4cc2c9; --accent-soft: #123a3f; --warn: #e6a64a; --warn-soft: #3a2a10; --bad: #ef8a80; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.6; padding-inline: 16px; padding-block: 28px 64px; }
+main { max-width: 1040px; margin-inline: auto; display: grid; gap: 40px; }
+h1 { font-size: clamp(26px, 5vw, 36px); line-height: 1.15; margin: 0 0 12px; font-weight: 600; text-wrap: balance; }
+h2 { font-size: 20px; margin: 0 0 4px; font-weight: 600; text-wrap: balance; }
+h3 { font-size: 15px; margin: 0; font-weight: 600; }
+p { margin: 0; max-width: 72ch; }
+.lede { font-size: 17px; }
+.sub { color: var(--muted); }
+.small { font-size: 12.5px; color: var(--muted); }
+.eyebrow { font-family: var(--font-mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; }
+code, .mono { font-family: var(--font-mono); font-size: .92em; }
+section { display: grid; gap: 14px; min-width: 0; }
+a { color: var(--accent); }
+.cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; display: grid; gap: 6px; align-content: start; min-width: 0; }
+.card .v { font-family: var(--font-mono); font-size: 22px; font-variant-numeric: tabular-nums; }
+.card .l { color: var(--muted); font-size: 13px; }
+.scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+th { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 500; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.badge { display: inline-block; font-family: var(--font-mono); font-size: 11.5px; padding: 1px 8px; border-radius: 3px; white-space: nowrap; }
+.b-ok { background: var(--accent-soft); color: var(--accent); }
+.b-snip { background: var(--warn-soft); color: var(--warn); }
+.b-know { border: 1px solid var(--line); color: var(--muted); }
+.tA { background: var(--accent-soft); color: var(--accent); }
+.tB { background: var(--warn-soft); color: var(--warn); }
+.note { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 12px 14px; border-radius: 0 6px 6px 0; display: grid; gap: 6px; }
+.note h3 { color: var(--warn); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.chip:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lrow { display: grid; grid-template-columns: minmax(110px, 190px) 1fr 120px; gap: 10px; align-items: center; font-size: 13px; }
+.lrow i { color: var(--muted); font-style: normal; font-size: 12px; }
+.lbar { position: relative; height: 12px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.l99 { position: absolute; inset: 0 auto 0 0; background: var(--warn-soft); border-right: 2px solid var(--warn); }
+.l50 { position: absolute; inset: 0 auto 0 0; background: var(--accent); }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; background: var(--accent); }
+.legend span.p99::before { background: var(--warn-soft); border-right: 2px solid var(--warn); }
+ul.tight { margin: 0; padding-left: 18px; display: grid; gap: 6px; max-width: 76ch; }
+.grid2 { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.grid2 > * { min-width: 0; }
+@media (max-width: 560px) { .lrow { grid-template-columns: 96px 1fr 92px; font-size: 12px; } }
+@media (prefers-reduced-motion: no-preference) { .chip { transition: background .12s; } }
+
+</style>
+
+<main>
+  <header>
+    <div class="eyebrow">TGBot · 5 Ekim 2026 · ccxt 4.5.85</div>
+    <h1>Borsa websocket anketi ve arbitraj olabilirliği</h1>
+    <p class="lede">ccxt'nin websocket işlem akışı (<code>watchTrades</code>) desteklediği 68 borsanın hepsine anahtarsız bağlanıp BTC işlem akışını 4 dakika boyunca ölçtüm. Bu evden en iyi veri Binance, Bybit, Bitget ve KuCoin'den geliyor (tek yön ~135–150 ms). BTC spot'ta borsalar arası brüt fiyat farkı p95'te en fazla ~3,3 bps, yani tipik taker ücretlerinin altında.</p>
+  </header>
+
+  <section>
+    <div class="cards">
+      <div class="card"><div class="v">56 / 68</div><div class="l">borsada market yüklenip ölçüm başladı (kalanı anahtar ister, erişilemez ya da BTC çifti yok)</div></div>
+      <div class="card"><div class="v">32</div><div class="l">borsada 4 dakikada en az 20 işlem yakalandı (A: 17 akış, B: 29 akış)</div></div>
+      <div class="card"><div class="v">135–150 ms</div><div class="l">en iyi borsalarda tek yön gecikme (p50), p99 155–250 ms</div></div>
+      <div class="card"><div class="v">≤ 3,3 bps</div><div class="l">BTC spot brüt fiyat farkı p95 (aynı quote, son işlem, 3 sn'den bayat değil)</div></div>
+    </div>
+    <div class="note">
+      <h3>Bu sonuçların sınırları</h3>
+      <p>Tek bir pencere: 5 Ekim 2026 Pazartesi, 19:30 UTC civarı, 4 dakika, Türkiye'deki ev bağlantısı. Sadece BTC. Son işlem fiyatı kullanıldı, bid/ask kullanılmadı. Emir gönderme gecikmesi, ücretler ve para transferi ölçülmedi. Reddit'e erişemedim, bu rapor Reddit kanıtı içermiyor.</p>
+    </div>
+  </section>
+
+  <section>
+    <div>
+      <h2>Gecikme: kimden ne kadar çabuk geliyor</h2>
+      <p class="sub">Gecikme = yerel alım zamanı, borsa saatine kalibre edilmiş (en düşük RTT'li örnek) eksi işlem zaman damgası. Koyu çubuk p50, açık çubuk ve çizgi p99. Ölçek 700 ms'ye kırpıldı.</p>
+    </div>
+    <div class="legend"><span>p50</span><span class="p99">p99</span></div>
+    <div style="display:grid;gap:6px">
+<div class="lrow"><span>lighter <i>swap</i></span><div class="lbar"><div class="l99" style="width:29.1%"></div><div class="l50" style="width:3.3%"></div></div><span class="num">23 / 204 ms</span></div>
+<div class="lrow"><span>bingx <i>swap</i></span><div class="lbar"><div class="l99" style="width:30.4%"></div><div class="l50" style="width:14.0%"></div></div><span class="num">98 / 213 ms</span></div>
+<div class="lrow"><span>binance <i>swap</i></span><div class="lbar"><div class="l99" style="width:35.4%"></div><div class="l50" style="width:18.7%"></div></div><span class="num">131 / 248 ms</span></div>
+<div class="lrow"><span>binance <i>spot</i></span><div class="lbar"><div class="l99" style="width:22.1%"></div><div class="l50" style="width:19.3%"></div></div><span class="num">135 / 155 ms</span></div>
+<div class="lrow"><span>bybit <i>spot</i></span><div class="lbar"><div class="l99" style="width:23.6%"></div><div class="l50" style="width:20.1%"></div></div><span class="num">141 / 165 ms</span></div>
+<div class="lrow"><span>bybit <i>swap</i></span><div class="lbar"><div class="l99" style="width:25.1%"></div><div class="l50" style="width:20.1%"></div></div><span class="num">141 / 176 ms</span></div>
+<div class="lrow"><span>kucoin <i>spot</i></span><div class="lbar"><div class="l99" style="width:25.7%"></div><div class="l50" style="width:20.7%"></div></div><span class="num">145 / 180 ms</span></div>
+<div class="lrow"><span>bitget <i>spot</i></span><div class="lbar"><div class="l99" style="width:26.0%"></div><div class="l50" style="width:20.9%"></div></div><span class="num">146 / 182 ms</span></div>
+<div class="lrow"><span>bitget <i>swap</i></span><div class="lbar"><div class="l99" style="width:25.9%"></div><div class="l50" style="width:21.1%"></div></div><span class="num">148 / 181 ms</span></div>
+<div class="lrow"><span>gate <i>swap</i></span><div class="lbar"><div class="l99" style="width:46.9%"></div><div class="l50" style="width:24.3%"></div></div><span class="num">170 / 328 ms</span></div>
+<div class="lrow"><span>binanceusdm <i>swap</i></span><div class="lbar"><div class="l99" style="width:42.3%"></div><div class="l50" style="width:24.6%"></div></div><span class="num">172 / 296 ms</span></div>
+<div class="lrow"><span>mexc <i>spot</i></span><div class="lbar"><div class="l99" style="width:38.9%"></div><div class="l50" style="width:30.9%"></div></div><span class="num">216 / 272 ms</span></div>
+<div class="lrow"><span>deribit <i>swap</i></span><div class="lbar"><div class="l99" style="width:54.3%"></div><div class="l50" style="width:32.4%"></div></div><span class="num">227 / 380 ms</span></div>
+<div class="lrow"><span>hyperliquid <i>swap</i></span><div class="lbar"><div class="l99" style="width:65.1%"></div><div class="l50" style="width:32.6%"></div></div><span class="num">228 / 456 ms</span></div>
+<div class="lrow"><span>mexc <i>swap</i></span><div class="lbar"><div class="l99" style="width:83.9%"></div><div class="l50" style="width:35.9%"></div></div><span class="num">251 / 587 ms</span></div>
+<div class="lrow"><span>okx <i>spot</i></span><div class="lbar"><div class="l99" style="width:89.1%"></div><div class="l50" style="width:35.9%"></div></div><span class="num">251 / 624 ms</span></div>
+<div class="lrow"><span>okx <i>swap</i></span><div class="lbar"><div class="l99" style="width:100.0%"></div><div class="l50" style="width:36.1%"></div></div><span class="num">253 / 841 ms</span></div>
+<div class="lrow"><span>kucoinfutures <i>swap</i></span><div class="lbar"><div class="l99" style="width:22.4%"></div><div class="l50" style="width:20.6%"></div></div><span class="num">144 / 157 ms</span></div>
+<div class="lrow"><span>gate <i>spot</i></span><div class="lbar"><div class="l99" style="width:26.4%"></div><div class="l50" style="width:23.4%"></div></div><span class="num">164 / 185 ms</span></div>
+<div class="lrow"><span>htx <i>spot</i></span><div class="lbar"><div class="l99" style="width:91.9%"></div><div class="l50" style="width:25.4%"></div></div><span class="num">178 / 643 ms</span></div>
+<div class="lrow"><span>htx <i>swap</i></span><div class="lbar"><div class="l99" style="width:50.6%"></div><div class="l50" style="width:27.1%"></div></div><span class="num">190 / 354 ms</span></div>
+<div class="lrow"><span>weex <i>spot</i></span><div class="lbar"><div class="l99" style="width:100.0%"></div><div class="l50" style="width:28.0%"></div></div><span class="num">196 / 2643 ms</span></div>
+<div class="lrow"><span>hyperliquid <i>spot</i></span><div class="lbar"><div class="l99" style="width:45.7%"></div><div class="l50" style="width:28.3%"></div></div><span class="num">198 / 320 ms</span></div>
+<div class="lrow"><span>xt <i>swap</i></span><div class="lbar"><div class="l99" style="width:42.4%"></div><div class="l50" style="width:32.1%"></div></div><span class="num">225 / 297 ms</span></div>
+<div class="lrow"><span>xt <i>spot</i></span><div class="lbar"><div class="l99" style="width:41.7%"></div><div class="l50" style="width:32.7%"></div></div><span class="num">229 / 292 ms</span></div>
+<div class="lrow"><span>toobit <i>spot</i></span><div class="lbar"><div class="l99" style="width:100.0%"></div><div class="l50" style="width:39.0%"></div></div><span class="num">273 / 1285 ms</span></div>
+<div class="lrow"><span>aster <i>swap</i></span><div class="lbar"><div class="l99" style="width:72.4%"></div><div class="l50" style="width:45.0%"></div></div><span class="num">315 / 507 ms</span></div>
+<div class="lrow"><span>toobit <i>swap</i></span><div class="lbar"><div class="l99" style="width:64.4%"></div><div class="l50" style="width:45.1%"></div></div><span class="num">316 / 451 ms</span></div>
+<div class="lrow"><span>bullish <i>spot</i></span><div class="lbar"><div class="l99" style="width:71.6%"></div><div class="l50" style="width:46.1%"></div></div><span class="num">323 / 501 ms</span></div>
+<div class="lrow"><span>kraken <i>spot</i></span><div class="lbar"><div class="l99" style="width:58.3%"></div><div class="l50" style="width:49.1%"></div></div><span class="num">344 / 408 ms</span></div>
+
+    </div>
+    <p class="small">Saati kalibre edilemeyen (fetchTime yok) ya da zaman damgası bozuk olan borsalar bu grafikte yok: Coinbase, Kraken Futures, Crypto.com, Bitfinex, Bitstamp, Deepcoin, dYdX, backpack, LBank, whitebit. Onlar için sadece jitter (p99−p50) güvenilir.</p>
+  </section>
+
+  <section id="table">
+    <div>
+      <h2>Tüm akışlar</h2>
+      <p class="sub">A: saat kalibre, p50 ≤ 300 ms, BTC'de saniyede ≥ 1 işlem. B: kullanılabilir ama yavaş, seyrek ya da saati kalibre edilemedi. Ücretsiz = anahtarsız çalıştı. Hacim: milyar USD.</p>
+    </div>
+    <div class="chips" role="group" aria-label="Seviye filtresi">
+      <button class="chip" type="button" data-f="all" aria-pressed="true">Hepsi</button>
+      <button class="chip" type="button" data-f="A" aria-pressed="false">Sadece A</button>
+      <button class="chip" type="button" data-f="B" aria-pressed="false">Sadece B</button>
+    </div>
+    <div class="scroll">
+      <table style="min-width:860px">
+        <thead><tr><th>Borsa</th><th>Piyasa</th><th>Çift</th><th>Sev.</th><th class="num">işlem/sn</th><th class="num">p50 / p99 ms</th><th class="num">jitter ms</th><th class="num">BTC 24s bildirilen</th><th class="num">BTC/gün ölçülen*</th><th>Uyarı</th></tr></thead>
+        <tbody id="rows">
+<tr data-t="A"><td>lighter</td><td>swap</td><td class="mono">BTC/USDC:USDC</td><td><span class="badge tA">A</span></td><td class="num">8.14</td><td class="num">23 / 204</td><td class="num">181</td><td class="num">0.81</td><td class="num">0.65</td><td class="small"></td></tr>
+<tr data-t="A"><td>bingx</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tA">A</span></td><td class="num">5.83</td><td class="num">98 / 213</td><td class="num">115</td><td class="num">1.17</td><td class="num">1.54</td><td class="small"></td></tr>
+<tr data-t="A"><td>binance</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tA">A</span></td><td class="num">18.98</td><td class="num">131 / 248</td><td class="num">117</td><td class="num">15.08</td><td class="num">4.85</td><td class="small"></td></tr>
+<tr data-t="A"><td>binance</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tA">A</span></td><td class="num">19.61</td><td class="num">135 / 155</td><td class="num">20</td><td class="num">1.52</td><td class="num">0.58</td><td class="small"></td></tr>
+<tr data-t="A"><td>bybit</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tA">A</span></td><td class="num">6.45</td><td class="num">141 / 165</td><td class="num">24</td><td class="num">0.63</td><td class="num">0.22</td><td class="small"></td></tr>
+<tr data-t="A"><td>bybit</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tA">A</span></td><td class="num">5.93</td><td class="num">141 / 176</td><td class="num">35</td><td class="num">5.71</td><td class="num">0.98</td><td class="small"></td></tr>
+<tr data-t="A"><td>kucoin</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tA">A</span></td><td class="num">1.60</td><td class="num">145 / 180</td><td class="num">35</td><td class="num">0.25</td><td class="num">0.02</td><td class="small">bildirilen hacim ölçülenin 8 katından fazla</td></tr>
+<tr data-t="A"><td>bitget</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tA">A</span></td><td class="num">1.21</td><td class="num">146 / 182</td><td class="num">36</td><td class="num">0.23</td><td class="num">0.10</td><td class="small"></td></tr>
+<tr data-t="A"><td>bitget</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tA">A</span></td><td class="num">3.55</td><td class="num">148 / 181</td><td class="num">33</td><td class="num">3.59</td><td class="num">0.58</td><td class="small"></td></tr>
+<tr data-t="A"><td>gate</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tA">A</span></td><td class="num">2.04</td><td class="num">170 / 328</td><td class="num">158</td><td class="num">6.78</td><td class="num">–</td><td class="small">ölçülen hacim kontrat birimli, güvenilmez</td></tr>
+<tr data-t="A"><td>binanceusdm</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tA">A</span></td><td class="num">18.98</td><td class="num">172 / 296</td><td class="num">124</td><td class="num">15.08</td><td class="num">4.85</td><td class="small"></td></tr>
+<tr data-t="A"><td>mexc</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tA">A</span></td><td class="num">3.67</td><td class="num">216 / 272</td><td class="num">57</td><td class="num">0.71</td><td class="num">0.23</td><td class="small"></td></tr>
+<tr data-t="A"><td>deribit</td><td>swap</td><td class="mono">BTC/USDC:USDC</td><td><span class="badge tA">A</span></td><td class="num">2.19</td><td class="num">227 / 380</td><td class="num">153</td><td class="num">–</td><td class="num">–</td><td class="small"></td></tr>
+<tr data-t="A"><td>hyperliquid</td><td>swap</td><td class="mono">BTC/USDC:USDC</td><td><span class="badge tA">A</span></td><td class="num">1.37</td><td class="num">228 / 456</td><td class="num">228</td><td class="num">2.80</td><td class="num">0.13</td><td class="small">bildirilen hacim ölçülenin 8 katından fazla</td></tr>
+<tr data-t="A"><td>mexc</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tA">A</span></td><td class="num">2.87</td><td class="num">251 / 587</td><td class="num">336</td><td class="num">3.48</td><td class="num">–</td><td class="small">ölçülen hacim kontrat birimli, güvenilmez</td></tr>
+<tr data-t="A"><td>okx</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tA">A</span></td><td class="num">1.46</td><td class="num">251 / 624</td><td class="num">373</td><td class="num">0.55</td><td class="num">0.10</td><td class="small"></td></tr>
+<tr data-t="A"><td>okx</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tA">A</span></td><td class="num">5.86</td><td class="num">253 / 841</td><td class="num">588</td><td class="num">717.35</td><td class="num">244.22</td><td class="small"></td></tr>
+<tr data-t="B"><td>kucoinfutures</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tB">B</span></td><td class="num">0.25</td><td class="num">144 / 157</td><td class="num">13</td><td class="num">0.44</td><td class="num">–</td><td class="small">ölçülen hacim kontrat birimli, güvenilmez</td></tr>
+<tr data-t="B"><td>gate</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tB">B</span></td><td class="num">0.60</td><td class="num">164 / 185</td><td class="num">21</td><td class="num">0.73</td><td class="num">0.27</td><td class="small"></td></tr>
+<tr data-t="B"><td>htx</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tB">B</span></td><td class="num">0.17</td><td class="num">178 / 643</td><td class="num">465</td><td class="num">0.48</td><td class="num">0.11</td><td class="small"></td></tr>
+<tr data-t="B"><td>htx</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tB">B</span></td><td class="num">0.43</td><td class="num">190 / 354</td><td class="num">164</td><td class="num">0.01</td><td class="num">–</td><td class="small">ölçülen hacim kontrat birimli, güvenilmez</td></tr>
+<tr data-t="B"><td>weex</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tB">B</span></td><td class="num">0.74</td><td class="num">196 / 2643</td><td class="num">2447</td><td class="num">0.63</td><td class="num">0.22</td><td class="small"></td></tr>
+<tr data-t="B"><td>hyperliquid</td><td>spot</td><td class="mono">BTC/USDC</td><td><span class="badge tB">B</span></td><td class="num">0.17</td><td class="num">198 / 320</td><td class="num">122</td><td class="num">0.03</td><td class="num">0.00</td><td class="small">bildirilen hacim ölçülenin 8 katından fazla</td></tr>
+<tr data-t="B"><td>xt</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tB">B</span></td><td class="num">0.80</td><td class="num">225 / 297</td><td class="num">72</td><td class="num">1.78</td><td class="num">0.58</td><td class="small"></td></tr>
+<tr data-t="B"><td>xt</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tB">B</span></td><td class="num">0.82</td><td class="num">229 / 292</td><td class="num">63</td><td class="num">0.45</td><td class="num">0.17</td><td class="small"></td></tr>
+<tr data-t="B"><td>toobit</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tB">B</span></td><td class="num">0.33</td><td class="num">273 / 1285</td><td class="num">1012</td><td class="num">0.69</td><td class="num">0.29</td><td class="small"></td></tr>
+<tr data-t="B"><td>aster</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tB">B</span></td><td class="num">0.31</td><td class="num">315 / 507</td><td class="num">191</td><td class="num">0.63</td><td class="num">0.07</td><td class="small">bildirilen hacim ölçülenin 8 katından fazla</td></tr>
+<tr data-t="B"><td>toobit</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tB">B</span></td><td class="num">3.66</td><td class="num">316 / 451</td><td class="num">135</td><td class="num">8.92</td><td class="num">–</td><td class="small">ölçülen hacim kontrat birimli, güvenilmez</td></tr>
+<tr data-t="B"><td>bullish</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tB">B</span></td><td class="num">0.09</td><td class="num">323 / 501</td><td class="num">178</td><td class="num">–</td><td class="num">–</td><td class="small"></td></tr>
+<tr data-t="B"><td>kraken</td><td>spot</td><td class="mono">BTC/USD</td><td><span class="badge tB">B</span></td><td class="num">1.95</td><td class="num">344 / 408</td><td class="num">64</td><td class="num">0.22</td><td class="num">0.96</td><td class="small"></td></tr>
+<tr data-t="B"><td>bullish</td><td>swap</td><td class="mono">BTC/USDC:USDC</td><td><span class="badge tB">B</span></td><td class="num">0.36</td><td class="num">353 / 604</td><td class="num">251</td><td class="num">–</td><td class="num">–</td><td class="small"></td></tr>
+<tr data-t="B"><td>weex</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tB">B</span></td><td class="num">5.12</td><td class="num">395 / 801</td><td class="num">405</td><td class="num">3.96</td><td class="num">1.22</td><td class="small"></td></tr>
+<tr data-t="B"><td>apex</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tB">B</span></td><td class="num">0.19</td><td class="num">–</td><td class="num">107</td><td class="num">0.36</td><td class="num">0.34</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>bitfinex</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tB">B</span></td><td class="num">0.84</td><td class="num">–</td><td class="num">37</td><td class="num">0.06</td><td class="num">0.03</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>bitstamp</td><td>spot</td><td class="mono">BTC/USD</td><td><span class="badge tB">B</span></td><td class="num">0.33</td><td class="num">–</td><td class="num">46</td><td class="num">0.15</td><td class="num">0.08</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>blofin</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tB">B</span></td><td class="num">1.55</td><td class="num">–</td><td class="num">216</td><td class="num">280.48</td><td class="num">–</td><td class="small">ölçülen hacim kontrat birimli, güvenilmez; saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>coinbase</td><td>spot</td><td class="mono">BTC/USDC</td><td><span class="badge tB">B</span></td><td class="num">5.63</td><td class="num">–</td><td class="num">1206</td><td class="num">0.53</td><td class="num">0.51</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>cryptocom</td><td>spot</td><td class="mono">BTC/USD</td><td><span class="badge tB">B</span></td><td class="num">1.67</td><td class="num">–</td><td class="num">575</td><td class="num">0.38</td><td class="num">0.33</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>cryptocom</td><td>swap</td><td class="mono">BTC/USD:USD</td><td><span class="badge tB">B</span></td><td class="num">1.75</td><td class="num">–</td><td class="num">360</td><td class="num">0.45</td><td class="num">0.32</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>deepcoin</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tB">B</span></td><td class="num">0.97</td><td class="num">–</td><td class="num">339</td><td class="num">0.00</td><td class="num">–</td><td class="small">ölçülen hacim kontrat birimli, güvenilmez; saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>deepcoin</td><td>swap</td><td class="mono">BTC/USDT:USDT</td><td><span class="badge tB">B</span></td><td class="num">2.78</td><td class="num">–</td><td class="num">484</td><td class="num">0.27</td><td class="num">–</td><td class="small">ölçülen hacim kontrat birimli, güvenilmez; saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>dydx</td><td>swap</td><td class="mono">BTC/USDC:USDC</td><td><span class="badge tB">B</span></td><td class="num">4.17</td><td class="num">–</td><td class="num">7327850</td><td class="num">–</td><td class="num">–</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>extended</td><td>swap</td><td class="mono">BTC/USDC:USDC</td><td><span class="badge tB">B</span></td><td class="num">0.53</td><td class="num">–</td><td class="num">16</td><td class="num">0.11</td><td class="num">0.08</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>krakenfutures</td><td>swap</td><td class="mono">BTC/USD:USD</td><td><span class="badge tB">B</span></td><td class="num">1.93</td><td class="num">–</td><td class="num">1925</td><td class="num">0.49</td><td class="num">0.18</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>lbank</td><td>spot</td><td class="mono">BTC/USDT</td><td><span class="badge tB">B</span></td><td class="num">2.82</td><td class="num">–</td><td class="num">18499</td><td class="num">0.44</td><td class="num">0.21</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+<tr data-t="B"><td>pacifica</td><td>swap</td><td class="mono">BTC/USDC:USDC</td><td><span class="badge tB">B</span></td><td class="num">0.09</td><td class="num">–</td><td class="num">13</td><td class="num">0.45</td><td class="num">0.21</td><td class="small">saat kalibre edilemedi / zaman damgası bozuk</td></tr>
+
+        </tbody>
+      </table>
+    </div>
+    <p class="small">* 4 dakikalık işlem hacminin günlüğe çevrilmesi. Gün saatine bağlı olarak majörlerde bildirilenin yaklaşık 0,3–0,4 katı çıkıyor, bu beklenen bir sapma, wash trading işareti değil. Swap'larda ccxt bazı borsalarda kontrat birimiyle döndüğü için ölçülen rakam saçma çıkıyor ve gösterilmedi.</p>
+  </section>
+
+  <section>
+    <div>
+      <h2>Borsa hacmi (bildirilen)</h2>
+      <p class="sub">USDT/USD/USDC karşılıklı spot ve lineer swap piyasalarının 24 saatlik <code>quoteVolume</code> toplamı, milyar USD. Sadece mantık testini geçen borsalar. Borsaların kendi bildirdiği rakamdır, bağımsız doğrulanmadı.</p>
+    </div>
+    <div class="scroll"><table style="min-width:360px">
+      <thead><tr><th>Borsa</th><th class="num">Spot</th><th class="num">Lineer swap</th></tr></thead>
+      <tbody><tr><td>binance</td><td class="num">10.6</td><td class="num">60.5</td></tr><tr><td>binanceusdm</td><td class="num">0.0</td><td class="num">60.5</td></tr><tr><td>binanceus</td><td class="num">43.9</td><td class="num">0.0</td></tr><tr><td>toobit</td><td class="num">1.9</td><td class="num">20.1</td></tr><tr><td>gate</td><td class="num">1.9</td><td class="num">15.3</td></tr><tr><td>bybit</td><td class="num">1.8</td><td class="num">14.2</td></tr><tr><td>weex</td><td class="num">2.5</td><td class="num">10.8</td></tr><tr><td>mexc</td><td class="num">1.8</td><td class="num">11.2</td></tr><tr><td>whitebit</td><td class="num">0.8</td><td class="num">10.1</td></tr><tr><td>lbank</td><td class="num">2.1</td><td class="num">8.0</td></tr><tr><td>bingx</td><td class="num">0.6</td><td class="num">6.5</td></tr><tr><td>coinbase</td><td class="num">3.1</td><td class="num">0.0</td></tr><tr><td>kucoinfutures</td><td class="num">0.0</td><td class="num">2.5</td></tr><tr><td>htx</td><td class="num">1.3</td><td class="num">0.3</td></tr><tr><td>lighter</td><td class="num">0.0</td><td class="num">1.6</td></tr><tr><td>cryptocom</td><td class="num">0.9</td><td class="num">0.6</td></tr><tr><td>deepcoin</td><td class="num">0.0</td><td class="num">1.3</td></tr><tr><td>kraken</td><td class="num">1.2</td><td class="num">0.0</td></tr><tr><td>krakenfutures</td><td class="num">0.0</td><td class="num">0.9</td></tr><tr><td>pacifica</td><td class="num">0.0</td><td class="num">0.8</td></tr><tr><td>extended</td><td class="num">0.0</td><td class="num">0.5</td></tr><tr><td>apex</td><td class="num">0.0</td><td class="num">0.5</td></tr><tr><td>bitstamp</td><td class="num">0.4</td><td class="num">0.0</td></tr><tr><td>bitfinex</td><td class="num">0.3</td><td class="num">0.0</td></tr><tr><td>p2b</td><td class="num">0.3</td><td class="num">0.0</td></tr></tbody>
+    </table></div>
+    <p class="small">Mantık testinden geçemeyip çıkarılanlar: xt, okx, blofin, bitget, hyperliquid, kucoin, aster. Nedenleri: toplam swap hacmi 200 mlrd $ üstü (kontrat birimi), spot toplamı 100 mlrd $ üstü, ya da bildirilen BTC hacmi ölçülenin 8 katından fazla. Binance Futures'ın TradFi sözleşmeleri (altın, hisse) bu tabloda yok, o ayrı bir ölçüm gerektirir.</p>
+  </section>
+
+  <section>
+    <div>
+      <h2>Kim önde, kim geride</h2>
+      <p class="sub">Binance USDT-M perp'e göre BTC fiyat değişimlerinin 100 ms'lik çapraz korelasyonu, borsaların kendi işlem zaman damgalarıyla (yerel saat karışmıyor). Değer, borsanın Binance perp'in kaç ms sonrasında hareket ettiği.</p>
+    </div>
+    <div style="display:grid;gap:6px">
+<div class="lrow"><span>binance spot</span><div class="lbar"><div class="l50" style="width:0.8%"></div></div><span class="num">+0 ms</span></div>
+<div class="lrow"><span>bitget spot</span><div class="lbar"><div class="l50" style="width:0.8%"></div></div><span class="num">+0 ms</span></div>
+<div class="lrow"><span>bitget swap</span><div class="lbar"><div class="l50" style="width:0.8%"></div></div><span class="num">+0 ms</span></div>
+<div class="lrow"><span>bybit spot</span><div class="lbar"><div class="l50" style="width:0.8%"></div></div><span class="num">+0 ms</span></div>
+<div class="lrow"><span>bybit swap</span><div class="lbar"><div class="l50" style="width:0.8%"></div></div><span class="num">+0 ms</span></div>
+<div class="lrow"><span>cryptocom spot</span><div class="lbar"><div class="l50" style="width:0.8%"></div></div><span class="num">+0 ms</span></div>
+<div class="lrow"><span>cryptocom swap</span><div class="lbar"><div class="l50" style="width:0.8%"></div></div><span class="num">+0 ms</span></div>
+<div class="lrow"><span>kucoin spot</span><div class="lbar"><div class="l50" style="width:0.8%"></div></div><span class="num">+0 ms</span></div>
+<div class="lrow"><span>okx spot</span><div class="lbar"><div class="l50" style="width:0.8%"></div></div><span class="num">+0 ms</span></div>
+<div class="lrow"><span>weex swap</span><div class="lbar"><div class="l50" style="width:0.8%"></div></div><span class="num">+0 ms</span></div>
+<div class="lrow"><span>deribit swap</span><div class="lbar"><div class="l50" style="width:12.5%"></div></div><span class="num">+100 ms</span></div>
+<div class="lrow"><span>gate swap</span><div class="lbar"><div class="l50" style="width:12.5%"></div></div><span class="num">+100 ms</span></div>
+<div class="lrow"><span>krakenfutures swap</span><div class="lbar"><div class="l50" style="width:12.5%"></div></div><span class="num">+100 ms</span></div>
+<div class="lrow"><span>toobit swap</span><div class="lbar"><div class="l50" style="width:12.5%"></div></div><span class="num">+100 ms</span></div>
+<div class="lrow"><span>bingx swap</span><div class="lbar"><div class="l50" style="width:25.0%"></div></div><span class="num">+200 ms</span></div>
+<div class="lrow"><span>gate spot</span><div class="lbar"><div class="l50" style="width:62.5%"></div></div><span class="num">+500 ms</span></div>
+<div class="lrow"><span>weex spot</span><div class="lbar"><div class="l50" style="width:62.5%"></div></div><span class="num">+500 ms</span></div>
+<div class="lrow"><span>xt swap</span><div class="lbar"><div class="l50" style="width:62.5%"></div></div><span class="num">+500 ms</span></div>
+
+    </div>
+    <p class="small">Dört dakikalık örnek ve 100 ms çözünürlük, yani yön göstergesi, kesin ölçüm değil. Korelasyonu 0,2'nin altında kalanlar, Deepcoin (anlamsız ön gecikme) ve zaman damgası bozuk borsalar çıkarıldı. Binance spot ve perp aynı anda hareket ediyor (0 ms). Küçük borsaların spot piyasaları (XT, WEEX, Gate) 500–800 ms geriden geliyor.</p>
+  </section>
+
+  <section>
+    <div>
+      <h2>Brüt fiyat farkı ücretlerle kıyaslanınca</h2>
+      <p class="sub">BTC spot, aynı quote para birimi içinde, 1 sn'lik ızgarada yerel alım zamanına göre son işlem fiyatı (3 sn'den bayatsa atıldı). En geniş 10 çift. Ölçü baz puan (1 bps = %0,01). HTX çıkarıldı: her borsayla sabit ~8 bps farkı var, bu yerel bir fiyat sapması gibi duruyor, işlem yapılabilir fark değil.</p>
+    </div>
+    <div class="scroll"><table style="min-width:520px">
+      <thead><tr><th>Çift</th><th>Quote</th><th class="num">saniye</th><th class="num">medyan bps</th><th class="num">p95 bps</th><th class="num">maks bps</th></tr></thead>
+      <tbody><tr><td>bitstamp ↔ cryptocom</td><td>USD</td><td class="num">60</td><td class="num">1.60</td><td class="num">3.28</td><td class="num">3.46</td></tr><tr><td>cryptocom ↔ kraken</td><td>USD</td><td class="num">102</td><td class="num">2.33</td><td class="num">3.07</td><td class="num">3.26</td></tr><tr><td>bitfinex ↔ kucoin</td><td>USDT</td><td class="num">158</td><td class="num">1.58</td><td class="num">2.77</td><td class="num">3.25</td></tr><tr><td>bitfinex ↔ gate</td><td>USDT</td><td class="num">192</td><td class="num">1.89</td><td class="num">2.60</td><td class="num">3.09</td></tr><tr><td>bitfinex ↔ lbank</td><td>USDT</td><td class="num">193</td><td class="num">1.80</td><td class="num">2.53</td><td class="num">2.99</td></tr><tr><td>bitfinex ↔ okx</td><td>USDT</td><td class="num">210</td><td class="num">1.63</td><td class="num">2.35</td><td class="num">2.93</td></tr><tr><td>bitfinex ↔ bitget</td><td>USDT</td><td class="num">169</td><td class="num">1.53</td><td class="num">2.33</td><td class="num">2.69</td></tr><tr><td>bitfinex ↔ weex</td><td>USDT</td><td class="num">215</td><td class="num">1.40</td><td class="num">2.31</td><td class="num">2.80</td></tr><tr><td>bitfinex ↔ xt</td><td>USDT</td><td class="num">239</td><td class="num">1.49</td><td class="num">2.31</td><td class="num">2.80</td></tr><tr><td>binance ↔ bitfinex</td><td>USDT</td><td class="num">239</td><td class="num">1.40</td><td class="num">2.22</td><td class="num">2.80</td></tr></tbody>
+    </table></div>
+    <div class="note">
+      <h3>Ev sistemiyle arbitraj</h3>
+      <p>Brüt fark en geniş çiftte bile p95 ~3,3 bps. Spot taker ücretleri çoğu borsada taraf başına birkaç bps ile 10 bps arasında (bu rakamı bu raporda doğrulamadım, her borsanın ücret sayfasına bak). İki taraf (alış ve satış) için gidiş-dönüş maliyet farkın üstünde kalıyor. Gecikme tarafında da 135–250 ms tek yönlü veri yaşı, 1–10 ms'lik yerleşik (co-located) botların bulunduğu BTC majör piyasasında gecikme arbitrajına yer bırakmıyor. Bu sonuç yalnız BTC için, 4 dakikalık bir pencere için geçerli.</p>
+    </div>
+    <div>
+      <h3>Denemeye değer olanlar</h3>
+      <ul class="tight">
+        <li><b>Perp–spot baz ve funding farkları.</b> Saatler ölçeğinde yavaş. Ev gecikmesi sorun olmaz. Veri olarak mark fiyat ve funding serisi gerekir.</li>
+        <li><b>Orta ve küçük sembollerde borsalar arası fark.</b> BTC bu iş için temsili değil. Binance perp'in önde gittiği (yukarıdaki grafik) altcoin'lerde takipçi borsaların gecikmesi daha büyük olabilir. Önce veri toplamak gerekir.</li>
+        <li><b>Lead-lag araştırması.</b> Binance perp'in 100–800 ms önde olması bir sinyal olabilir. Ama sinyali ev gecikmesinden önce yakalayan olmayacağı için emir gecikmesi ölçülmeden fikir vermez.</li>
+        <li><b>DEX perp'leri</b> (Hyperliquid, Lighter) ile CEX karşılaştırması. Lighter feed'i 23 ms p50 gösterdi ama jitter yüksek (p99 204 ms).</li>
+      </ul>
+    </div>
+    <p class="small">Eksik olanlar: bid/ask (spread geçişi), derinlik, emir gecikmesi, borsalar arası para transferi süresi ve maliyeti, ücret katmanları.</p>
+  </section>
+
+  <section>
+    <div>
+      <h2>Websocket kuralları (resmi dokümandan)</h2>
+      <p class="sub">Belirtilen sayfaları okudum. Okunamayan alanı "okunamadı" yazdım.</p>
+    </div>
+    <div class="scroll"><table style="min-width:640px">
+      <thead><tr><th>Borsa</th><th>Anahtar gerekir mi (herkese açık işlem akışı)</th><th>Limitler</th><th>Kanıt</th></tr></thead>
+      <tbody><tr><td>Binance Futures</td><td>Hayır</td><td>1.024 stream/bağlantı, saniyede en fazla 10 gelen mesaj (aşılırsa kopar), bağlantı ömrü 24 saat, ping her 3 dk</td><td><span class='badge b-ok'>doküman</span></td></tr><tr><td>Bybit</td><td>Hayır</td><td>5 dk&#x27;da IP başına 500 bağlantı, spot&#x27;ta istek başına 10 arg, ping her 20 sn</td><td><span class='badge b-ok'>doküman</span></td></tr><tr><td>OKX</td><td>Hayır</td><td>IP başına saniyede 3 abonelik/giriş isteği, bağlantı başına saatte 480 abonelik isteği, 30 sn veri yoksa kopar</td><td><span class='badge b-ok'>doküman</span></td></tr><tr><td>Kraken (spot v2)</td><td>Hayır</td><td>IP başına 10 dk&#x27;da yaklaşık 150 bağlantı denemesi, ~1 dk boşta kalırsa kapanır</td><td><span class='badge b-ok'>doküman</span></td></tr><tr><td>Coinbase Advanced</td><td>Hayır (market_trades)</td><td>IP başına saniyede 8 bağlantı ve 8 kimliksiz mesaj, aboneliği 5 sn içinde yap</td><td><span class='badge b-ok'>doküman</span></td></tr><tr><td>Hyperliquid</td><td>Hayır</td><td>IP başına 10 bağlantı, dakikada 30 yeni bağlantı, 1.000 abonelik, dakikada 2.000 mesaj</td><td><span class='badge b-ok'>doküman</span></td></tr><tr><td>Gate</td><td>Hayır (spot.trades)</td><td>Limitleri okuduğum sayfada yok</td><td><span class='badge b-snip'>doküman (kısmi)</span></td></tr><tr><td>KuCoin</td><td>Evet, REST ile ücretsiz token (24 sa geçerli)</td><td>Ping 18 sn, zaman aşımı 10 sn. Spot ve futures token&#x27;ı ayrı. Limitler sayfada yok</td><td><span class='badge b-snip'>doküman (kısmi)</span></td></tr><tr><td>Deribit</td><td>Hayır (ölçümde çalıştı)</td><td>Kredi bazlı limit sayfası okundu ama WS abonelik limiti çıkmadı</td><td><span class='badge b-snip'>doküman (kısmi)</span></td></tr><tr><td>Bitget</td><td>Hayır (ölçümde çalıştı)</td><td>Doğru sayfayı bulamadım, limitler okunamadı</td><td><span class='badge b-know'>okunamadı</span></td></tr><tr><td>MEXC</td><td>Hayır (swap ölçümde çalıştı)</td><td>Sayfa limitleri vermiyor, okunamadı</td><td><span class='badge b-know'>okunamadı</span></td></tr></tbody>
+    </table></div>
+    <p class="small">Anahtar isteyenler: Alpaca, Luno (ölçülemedi). Ölçümde erişilemeyenler (REST zaman aşımı ya da bölgesel engel olabilir, bu ağdan): Bitrue, Coinone, Phemex, Poloniex ve ilk koşuda OKX.</p>
+  </section>
+
+  <section>
+    <h2>Yöntem</h2>
+    <ul class="tight">
+      <li>ccxt 4.5.85 <code>ccxt.pro</code>, <code>watchTrades</code>. Bölgesel alias'lar (bybitid, bybiteu, myokx, okxus, gateeu) çıkarıldı.</li>
+      <li>Her borsa için BTC spot ve lineer swap, 24 saatlik hacmine göre en likit çift seçildi.</li>
+      <li>Saat kalibrasyonu: 5 <code>fetchTime</code> örneğinden en düşük RTT'li. Desteklemeyen borsalar "kalibre edilemedi".</li>
+      <li>Abonelikten önceki işlem geçmişi (snapshot) sayılmadı.</li>
+      <li>MEXC ve Hyperliquid ilk koşuda REST zaman aşımına uğradığı için ayrıca 120 sn'lik ikinci koşuda ölçüldü. Fiyat farkı ve lead-lag analizlerine bu ikisi girmedi.</li>
+      <li>Ölçüm betikleri: <code>research/exchange_survey.py</code>, <code>research/analyze.py</code>, <code>research/leadlag.py</code>. Ham işlemler <code>research/survey_raw.json.gz</code>.</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+(function () {
+  var chips = document.querySelectorAll(".chip");
+  var rows = document.querySelectorAll("#rows tr");
+  chips.forEach(function (chip) {
+    chip.addEventListener("click", function () {
+      var f = chip.getAttribute("data-f");
+      chips.forEach(function (c) { c.setAttribute("aria-pressed", c === chip ? "true" : "false"); });
+      rows.forEach(function (r) { r.hidden = !(f === "all" || r.getAttribute("data-t") === f); });
+    });
+  });
+})();
+</script>

@@ -17,6 +17,9 @@ sink thread (batched) -> log | TimescaleDB
 - `tgbot/workers.py` – per-symbol state, agg-trade-id gap detection (drops partial bars after lost trades)
 - `tgbot/symbols.py` – universe + thresholds from 24h stats (`volume / bars_per_day`)
 - `tgbot/sink.py` – log / TimescaleDB sink
+- `tgbot/record/` – append-only WAL for raw trades (row-oriented, zstd frames) and hourly Parquet segments
+- `tgbot/replay/` – replays recorded trades into the same worker queues as the live feed (deterministic order)
+- `stress/` – shm capacity, CPU scaling and live ramp tests; `research/` – exchange survey and storage probe; `docs/` – decisions
 
 ## Run
 
@@ -35,3 +38,19 @@ python -m tgbot --db
 ```
 
 Thresholds are computed once at startup; restart to refresh them.
+
+## Bars
+
+`--bars` picks the kinds: `tick,volume,dollar` (default) and the run bars `tick_run,volume_run,dollar_run`
+(López de Prado, AFML 2.3.2.2: close when the longer buy/sell run exceeds its EWMA expectation; the first bar is a warm-up).
+
+## Record and replay
+
+```bash
+python -m tgbot --record C:\tgdata --tradfi --quiet-bars    # raw trades -> WAL, thresholds -> meta/
+python -m tgbot.record compact --root C:\tgdata             # closed hours -> Parquet segments
+python -m tgbot.replay --root C:\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-10-05T19:00 --end 2026-10-05T21:00 \
+       --thresholds C:\tgdata\meta\exchange=binance_futures\thresholds-<time>.json --bars tick,volume,tick_run --speed 0
+```
+
+Keep the data directory outside OneDrive. Why files and not a database server: `docs/db_decision.md`; sizes and cloud cost: `docs/storage_cost.md`.

@@ -1,0 +1,103 @@
+"""Read recorded trades back as the exact tuple the live feed produces, in deterministic order.
+
+Order is (ts, agg_id, symbol). Hours are processed one at a time, so memory is bounded by one hour of
+the selected symbols. A missing hour is logged and skipped (replay continues); a WAL hour that was
+never compacted is used when no segment exists.
+"""
+import logging
+import os
+import re
+from datetime import datetime, timezone
+from dataclasses import dataclass
+
+import numpy as np
+import pyarrow.parquet as pq
+
+from ..record.store import order_rows, segment_path
+from ..record.wal import HOUR_MS, ReadStats, hour_start, read_wal, wal_path
+
+log = logging.getLogger("tgbot.replay")
+
+
+@dataclass
+class SourceStats:
+    segments: int = 0
+    wal_hours: int = 0
+    missing_hours: list = None
+    rows: int = 0
+
+    def __post_init__(self):
+        self.missing_hours = []
+
+
+def iter_segment(path, symbols=None, start_ms=None, end_ms=None):
+    filters = []
+    if start_ms is not None:
+        filters.append(("ts", ">=", start_ms))
+    if end_ms is not None:
+        filters.append(("ts", "<", end_ms))
+    if symbols:
+        filters.append(("symbol", "in", sorted(symbols)))
+    t = pq.read_table(path, filters=filters or None)
+    if t.num_rows == 0:
+        return
+    sym = t["symbol"].to_numpy(zero_copy_only=False)
+    codes = np.unique(sym, return_inverse=True)[1]  # np.unique sorts, so codes follow alphabetical order
+    agg, ts = t["agg_id"].to_numpy(), t["ts"].to_numpy()
+    order = np.lexsort((codes, agg, ts))  # last key is primary: ts, then agg_id, then symbol
+    cols = [sym[order].tolist(), agg[order].tolist(), t["price"].to_numpy()[order].tolist(),
+            t["qty"].to_numpy()[order].tolist(), t["first_id"].to_numpy()[order].tolist(),
+            t["last_id"].to_numpy()[order].tolist(), ts[order].tolist(), t["is_sell"].to_numpy(zero_copy_only=False)[order].tolist()]
+    yield from zip(*cols)
+
+
+def _wal_rows(path, symbols, start_ms, end_ms, rstats):
+    rows = [r for r in read_wal(path, rstats)
+            if (not symbols or r[0] in symbols) and (start_ms is None or r[6] >= start_ms) and (end_ms is None or r[6] < end_ms)]
+    return order_rows(rows)
+
+
+def trade_stream(root, exchange, symbols=None, start_ms=None, end_ms=None, stats: SourceStats | None = None):
+    """Yield (symbol, agg_id, price, qty, first_id, last_id, ts, is_sell) in replay order.
+
+    start_ms/end_ms are a half-open ms interval; None means the oldest/newest recorded hour.
+    """
+    stats = stats if stats is not None else SourceStats()
+    symbols = {s.upper() for s in symbols} if symbols else None
+    first, last = _recorded_bounds(root, exchange)
+    start_ms = first if start_ms is None else start_ms
+    end_ms = last if end_ms is None else end_ms
+    hour = hour_start(start_ms)
+    while hour < end_ms:
+        seg = segment_path(root, exchange, hour)
+        wal = wal_path(root, exchange, hour)
+        if os.path.exists(seg):
+            stats.segments += 1
+            it = iter_segment(seg, symbols, start_ms, end_ms)
+        elif os.path.exists(wal):
+            stats.wal_hours += 1
+            it = iter(_wal_rows(wal, symbols, start_ms, end_ms, ReadStats()))
+        else:
+            stats.missing_hours.append(hour)
+            (log.warning if len(stats.missing_hours) <= 10 else log.debug)("no data for hour starting %d (ms); skipping", hour)
+            it = iter(())
+        for row in it:
+            stats.rows += 1
+            yield row
+        hour += HOUR_MS
+
+
+def _recorded_bounds(root, exchange) -> tuple[int, int]:
+    """(start of the oldest, end of the newest) recorded hour, segment or WAL; (0, 0) if nothing is recorded."""
+    pat = re.compile(r"date=(\d{4}-\d\d-\d\d)[\\/]hour=(\d\d)")
+    first, last = None, 0
+    for kind in ("trades", "wal"):
+        for dirpath, _, files in os.walk(os.path.join(root, kind, f"exchange={exchange}")):
+            for fn in files:
+                m = pat.search(os.path.join(dirpath, fn))
+                if m:
+                    dt = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H").replace(tzinfo=timezone.utc)
+                    ms = int(dt.timestamp() * 1000)
+                    first = ms if first is None else min(first, ms)
+                    last = max(last, ms + HOUR_MS)
+    return first or 0, last
