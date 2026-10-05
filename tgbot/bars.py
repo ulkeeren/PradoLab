@@ -12,6 +12,8 @@ Conventions
   atomic, so the bar closes on the aggTrade that crosses the threshold and the
   overflow is carried into the next bar.
 - When a trade is split, it is counted in `n_agg`/`n_trades` of the first bar only.
+- Run bars (AFML 2.3.2.2) close when the longer of the buy/sell runs exceeds its expectation,
+  estimated from EWMAs of previous bars. See `_RunBarBuilder`.
 """
 from dataclasses import dataclass
 
@@ -151,4 +153,98 @@ class DollarBarBuilder(_QtyBarBuilder):
         return price
 
 
-BUILDERS = {c.kind: c for c in (TickBarBuilder, VolumeBarBuilder, DollarBarBuilder)}
+class _RunBarBuilder(BarBuilder):
+    """Run bars (López de Prado, AFML 2.3.2.2).
+
+    theta = max(sum of buy weights, sum of sell weights) inside the bar. The bar closes when
+    theta >= E[T] * max(E[w_buy per tick], E[w_sell per tick]), where E[T] and the per-tick
+    expectations are EWMAs over previous bars (span `n_prev_bars`). Runs of one-sided flow
+    therefore produce shorter bars than balanced flow.
+
+    - `threshold` is the initial expected bar length E0[T], in actual trades. The first bar is a
+      warm-up that closes after E0[T] trades, because the per-tick expectations are unknown.
+    - After each bar `self.threshold` holds the theta target that closed it (recorded in `Bar.threshold`).
+    - E[T] is clamped to [lo, hi] * E0[T]; unbounded, run bars can collapse or explode (AFML warns of this).
+    - Trades are atomic: the bar closes on the aggTrade that crosses the target, no overflow is carried.
+    - Aggressor side comes from the exchange (`is_sell`), no tick rule needed.
+    - `reset()` (gap in the feed) drops only the partial bar and keeps the learned EWMAs.
+    """
+
+    def __init__(self, symbol, threshold, n_prev_bars=10, bounds=(0.1, 10.0)):
+        self._alpha = 2.0 / (n_prev_bars + 1)
+        self._t0 = float(threshold)
+        self._lo, self._hi = bounds[0] * self._t0, bounds[1] * self._t0
+        self._exp_t = self._t0
+        self._eb = self._es = None  # EWMA of buy/sell weight per tick; None until the warm-up bar closes
+        super().__init__(symbol, threshold)
+
+    def _weight(self, price, qty, n_trades) -> float:
+        raise NotImplementedError
+
+    def reset(self):
+        self._clear()
+        self._ticks = 0
+        self._w_buy = self._w_sell = 0.0
+
+    def state(self) -> dict:
+        return {"exp_t": self._exp_t, "eb": self._eb, "es": self._es}
+
+    def load_state(self, st: dict):
+        self._exp_t, self._eb, self._es = st["exp_t"], st["eb"], st["es"]
+
+    def update(self, ts, price, qty, n_trades, is_sell):
+        self._absorb(ts, price, qty, 1, n_trades, is_sell)
+        w = self._weight(price, qty, n_trades)
+        if is_sell:
+            self._w_sell += w
+        else:
+            self._w_buy += w
+        self._ticks += n_trades
+
+        if self._eb is None:  # warm-up
+            target, theta = self._exp_t, self._ticks
+        else:
+            target, theta = self._exp_t * max(self._eb, self._es), max(self._w_buy, self._w_sell)
+        if theta < target:
+            return []
+
+        self.threshold = target
+        n, a = self._ticks, self._alpha
+        obs_b, obs_s = self._w_buy / n, self._w_sell / n
+        self._eb = obs_b if self._eb is None else a * obs_b + (1 - a) * self._eb
+        self._es = obs_s if self._es is None else a * obs_s + (1 - a) * self._es
+        self._exp_t = min(max(a * n + (1 - a) * self._exp_t, self._lo), self._hi)
+        bar = self._close()
+        self.reset()
+        return [bar]
+
+
+class TickRunBarBuilder(_RunBarBuilder):
+    kind = "tick_run"
+
+    def _weight(self, price, qty, n_trades):
+        return n_trades
+
+
+class VolumeRunBarBuilder(_RunBarBuilder):
+    kind = "volume_run"
+
+    def _weight(self, price, qty, n_trades):
+        return qty
+
+
+class DollarRunBarBuilder(_RunBarBuilder):
+    kind = "dollar_run"
+
+    def _weight(self, price, qty, n_trades):
+        return qty * price
+
+
+BUILDERS = {
+    c.kind: c
+    for c in (
+        TickBarBuilder, VolumeBarBuilder, DollarBarBuilder,
+        TickRunBarBuilder, VolumeRunBarBuilder, DollarRunBarBuilder,
+    )
+}
+DEFAULT_KINDS = ("tick", "volume", "dollar")

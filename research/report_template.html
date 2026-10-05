@@ -1,0 +1,145 @@
+<title>Borsa Websocket Anketi</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+__CSS__
+</style>
+
+<main>
+  <header>
+    <div class="eyebrow">TGBot · 5 Ekim 2026 · ccxt 4.5.85</div>
+    <h1>Borsa websocket anketi ve arbitraj olabilirliği</h1>
+    <p class="lede">ccxt'nin websocket işlem akışı (<code>watchTrades</code>) desteklediği 68 borsanın hepsine anahtarsız bağlanıp BTC işlem akışını 4 dakika boyunca ölçtüm. Bu evden en iyi veri Binance, Bybit, Bitget ve KuCoin'den geliyor (tek yön ~135–150 ms). BTC spot'ta borsalar arası brüt fiyat farkı p95'te en fazla ~3,3 bps, yani tipik taker ücretlerinin altında.</p>
+  </header>
+
+  <section>
+    <div class="cards">
+      <div class="card"><div class="v">__NOK__ / 68</div><div class="l">borsada market yüklenip ölçüm başladı (kalanı anahtar ister, erişilemez ya da BTC çifti yok)</div></div>
+      <div class="card"><div class="v">__NLIVE__</div><div class="l">borsada 4 dakikada en az 20 işlem yakalandı (A: __NA__ akış, B: __NB__ akış)</div></div>
+      <div class="card"><div class="v">135–150 ms</div><div class="l">en iyi borsalarda tek yön gecikme (p50), p99 155–250 ms</div></div>
+      <div class="card"><div class="v">≤ 3,3 bps</div><div class="l">BTC spot brüt fiyat farkı p95 (aynı quote, son işlem, 3 sn'den bayat değil)</div></div>
+    </div>
+    <div class="note">
+      <h3>Bu sonuçların sınırları</h3>
+      <p>Tek bir pencere: 5 Ekim 2026 Pazartesi, 19:30 UTC civarı, 4 dakika, Türkiye'deki ev bağlantısı. Sadece BTC. Son işlem fiyatı kullanıldı, bid/ask kullanılmadı. Emir gönderme gecikmesi, ücretler ve para transferi ölçülmedi. Reddit'e erişemedim, bu rapor Reddit kanıtı içermiyor.</p>
+    </div>
+  </section>
+
+  <section>
+    <div>
+      <h2>Gecikme: kimden ne kadar çabuk geliyor</h2>
+      <p class="sub">Gecikme = yerel alım zamanı, borsa saatine kalibre edilmiş (en düşük RTT'li örnek) eksi işlem zaman damgası. Koyu çubuk p50, açık çubuk ve çizgi p99. Ölçek 700 ms'ye kırpıldı.</p>
+    </div>
+    <div class="legend"><span>p50</span><span class="p99">p99</span></div>
+    <div style="display:grid;gap:6px">
+__LAGCHART__
+    </div>
+    <p class="small">Saati kalibre edilemeyen (fetchTime yok) ya da zaman damgası bozuk olan borsalar bu grafikte yok: Coinbase, Kraken Futures, Crypto.com, Bitfinex, Bitstamp, Deepcoin, dYdX, backpack, LBank, whitebit. Onlar için sadece jitter (p99−p50) güvenilir.</p>
+  </section>
+
+  <section id="table">
+    <div>
+      <h2>Tüm akışlar</h2>
+      <p class="sub">A: saat kalibre, p50 ≤ 300 ms, BTC'de saniyede ≥ 1 işlem. B: kullanılabilir ama yavaş, seyrek ya da saati kalibre edilemedi. Ücretsiz = anahtarsız çalıştı. Hacim: milyar USD.</p>
+    </div>
+    <div class="chips" role="group" aria-label="Seviye filtresi">
+      <button class="chip" type="button" data-f="all" aria-pressed="true">Hepsi</button>
+      <button class="chip" type="button" data-f="A" aria-pressed="false">Sadece A</button>
+      <button class="chip" type="button" data-f="B" aria-pressed="false">Sadece B</button>
+    </div>
+    <div class="scroll">
+      <table style="min-width:860px">
+        <thead><tr><th>Borsa</th><th>Piyasa</th><th>Çift</th><th>Sev.</th><th class="num">işlem/sn</th><th class="num">p50 / p99 ms</th><th class="num">jitter ms</th><th class="num">BTC 24s bildirilen</th><th class="num">BTC/gün ölçülen*</th><th>Uyarı</th></tr></thead>
+        <tbody id="rows">
+__TBODY__
+        </tbody>
+      </table>
+    </div>
+    <p class="small">* 4 dakikalık işlem hacminin günlüğe çevrilmesi. Gün saatine bağlı olarak majörlerde bildirilenin yaklaşık 0,3–0,4 katı çıkıyor, bu beklenen bir sapma, wash trading işareti değil. Swap'larda ccxt bazı borsalarda kontrat birimiyle döndüğü için ölçülen rakam saçma çıkıyor ve gösterilmedi.</p>
+  </section>
+
+  <section>
+    <div>
+      <h2>Borsa hacmi (bildirilen)</h2>
+      <p class="sub">USDT/USD/USDC karşılıklı spot ve lineer swap piyasalarının 24 saatlik <code>quoteVolume</code> toplamı, milyar USD. Sadece mantık testini geçen borsalar. Borsaların kendi bildirdiği rakamdır, bağımsız doğrulanmadı.</p>
+    </div>
+    <div class="scroll"><table style="min-width:360px">
+      <thead><tr><th>Borsa</th><th class="num">Spot</th><th class="num">Lineer swap</th></tr></thead>
+      <tbody>__TOTROWS__</tbody>
+    </table></div>
+    <p class="small">Mantık testinden geçemeyip çıkarılanlar: __EXCLUDED__. Nedenleri: toplam swap hacmi 200 mlrd $ üstü (kontrat birimi), spot toplamı 100 mlrd $ üstü, ya da bildirilen BTC hacmi ölçülenin 8 katından fazla. Binance Futures'ın TradFi sözleşmeleri (altın, hisse) bu tabloda yok, o ayrı bir ölçüm gerektirir.</p>
+  </section>
+
+  <section>
+    <div>
+      <h2>Kim önde, kim geride</h2>
+      <p class="sub">Binance USDT-M perp'e göre BTC fiyat değişimlerinin 100 ms'lik çapraz korelasyonu, borsaların kendi işlem zaman damgalarıyla (yerel saat karışmıyor). Değer, borsanın Binance perp'in kaç ms sonrasında hareket ettiği.</p>
+    </div>
+    <div style="display:grid;gap:6px">
+__LLCHART__
+    </div>
+    <p class="small">Dört dakikalık örnek ve 100 ms çözünürlük, yani yön göstergesi, kesin ölçüm değil. Korelasyonu 0,2'nin altında kalanlar, Deepcoin (anlamsız ön gecikme) ve zaman damgası bozuk borsalar çıkarıldı. Binance spot ve perp aynı anda hareket ediyor (0 ms). Küçük borsaların spot piyasaları (XT, WEEX, Gate) 500–800 ms geriden geliyor.</p>
+  </section>
+
+  <section>
+    <div>
+      <h2>Brüt fiyat farkı ücretlerle kıyaslanınca</h2>
+      <p class="sub">BTC spot, aynı quote para birimi içinde, 1 sn'lik ızgarada yerel alım zamanına göre son işlem fiyatı (3 sn'den bayatsa atıldı). En geniş 10 çift. Ölçü baz puan (1 bps = %0,01). HTX çıkarıldı: her borsayla sabit ~8 bps farkı var, bu yerel bir fiyat sapması gibi duruyor, işlem yapılabilir fark değil.</p>
+    </div>
+    <div class="scroll"><table style="min-width:520px">
+      <thead><tr><th>Çift</th><th>Quote</th><th class="num">saniye</th><th class="num">medyan bps</th><th class="num">p95 bps</th><th class="num">maks bps</th></tr></thead>
+      <tbody>__PTABLE__</tbody>
+    </table></div>
+    <div class="note">
+      <h3>Ev sistemiyle arbitraj</h3>
+      <p>Brüt fark en geniş çiftte bile p95 ~3,3 bps. Spot taker ücretleri çoğu borsada taraf başına birkaç bps ile 10 bps arasında (bu rakamı bu raporda doğrulamadım, her borsanın ücret sayfasına bak). İki taraf (alış ve satış) için gidiş-dönüş maliyet farkın üstünde kalıyor. Gecikme tarafında da 135–250 ms tek yönlü veri yaşı, 1–10 ms'lik yerleşik (co-located) botların bulunduğu BTC majör piyasasında gecikme arbitrajına yer bırakmıyor. Bu sonuç yalnız BTC için, 4 dakikalık bir pencere için geçerli.</p>
+    </div>
+    <div>
+      <h3>Denemeye değer olanlar</h3>
+      <ul class="tight">
+        <li><b>Perp–spot baz ve funding farkları.</b> Saatler ölçeğinde yavaş. Ev gecikmesi sorun olmaz. Veri olarak mark fiyat ve funding serisi gerekir.</li>
+        <li><b>Orta ve küçük sembollerde borsalar arası fark.</b> BTC bu iş için temsili değil. Binance perp'in önde gittiği (yukarıdaki grafik) altcoin'lerde takipçi borsaların gecikmesi daha büyük olabilir. Önce veri toplamak gerekir.</li>
+        <li><b>Lead-lag araştırması.</b> Binance perp'in 100–800 ms önde olması bir sinyal olabilir. Ama sinyali ev gecikmesinden önce yakalayan olmayacağı için emir gecikmesi ölçülmeden fikir vermez.</li>
+        <li><b>DEX perp'leri</b> (Hyperliquid, Lighter) ile CEX karşılaştırması. Lighter feed'i 23 ms p50 gösterdi ama jitter yüksek (p99 204 ms).</li>
+      </ul>
+    </div>
+    <p class="small">Eksik olanlar: bid/ask (spread geçişi), derinlik, emir gecikmesi, borsalar arası para transferi süresi ve maliyeti, ücret katmanları.</p>
+  </section>
+
+  <section>
+    <div>
+      <h2>Websocket kuralları (resmi dokümandan)</h2>
+      <p class="sub">Belirtilen sayfaları okudum. Okunamayan alanı "okunamadı" yazdım.</p>
+    </div>
+    <div class="scroll"><table style="min-width:640px">
+      <thead><tr><th>Borsa</th><th>Anahtar gerekir mi (herkese açık işlem akışı)</th><th>Limitler</th><th>Kanıt</th></tr></thead>
+      <tbody>__WSROWS__</tbody>
+    </table></div>
+    <p class="small">Anahtar isteyenler: Alpaca, Luno (ölçülemedi). Ölçümde erişilemeyenler (REST zaman aşımı ya da bölgesel engel olabilir, bu ağdan): Bitrue, Coinone, Phemex, Poloniex ve ilk koşuda OKX.</p>
+  </section>
+
+  <section>
+    <h2>Yöntem</h2>
+    <ul class="tight">
+      <li>ccxt 4.5.85 <code>ccxt.pro</code>, <code>watchTrades</code>. Bölgesel alias'lar (bybitid, bybiteu, myokx, okxus, gateeu) çıkarıldı.</li>
+      <li>Her borsa için BTC spot ve lineer swap, 24 saatlik hacmine göre en likit çift seçildi.</li>
+      <li>Saat kalibrasyonu: 5 <code>fetchTime</code> örneğinden en düşük RTT'li. Desteklemeyen borsalar "kalibre edilemedi".</li>
+      <li>Abonelikten önceki işlem geçmişi (snapshot) sayılmadı.</li>
+      <li>MEXC ve Hyperliquid ilk koşuda REST zaman aşımına uğradığı için ayrıca 120 sn'lik ikinci koşuda ölçüldü. Fiyat farkı ve lead-lag analizlerine bu ikisi girmedi.</li>
+      <li>Ölçüm betikleri: <code>research/exchange_survey.py</code>, <code>research/analyze.py</code>, <code>research/leadlag.py</code>. Ham işlemler <code>research/survey_raw.json.gz</code>.</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+(function () {
+  var chips = document.querySelectorAll(".chip");
+  var rows = document.querySelectorAll("#rows tr");
+  chips.forEach(function (chip) {
+    chip.addEventListener("click", function () {
+      var f = chip.getAttribute("data-f");
+      chips.forEach(function (c) { c.setAttribute("aria-pressed", c === chip ? "true" : "false"); });
+      rows.forEach(function (r) { r.hidden = !(f === "all" || r.getAttribute("data-t") === f); });
+    });
+  });
+})();
+</script>

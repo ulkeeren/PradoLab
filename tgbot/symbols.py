@@ -14,6 +14,8 @@ class Thresholds:
     dollar: float
 
     def for_kind(self, kind: str) -> float:
+        if kind.endswith("_run"):  # run bars: initial expected bar length in trades
+            return self.tick
         return getattr(self, kind)
 
 

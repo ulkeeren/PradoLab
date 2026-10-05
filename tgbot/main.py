@@ -17,6 +17,8 @@ def parse_args():
     p.add_argument("--symbols", help="comma separated, e.g. btcusdt,ethusdt (default: whole universe)")
     p.add_argument("--top", type=int, default=0, help="only the N most liquid symbols (0 = all)")
     p.add_argument("--tradfi", action="store_true", help="also include Binance TradFi perps (gold, oil, equities, ETFs)")
+    p.add_argument("--bars", default="tick,volume,dollar",
+                   help="bar kinds: tick,volume,dollar,tick_run,volume_run,dollar_run")
     p.add_argument("--bars-per-day", type=int, default=50, help="target bars/day/symbol used to derive thresholds")
     p.add_argument("--workers", type=int, default=4, help="worker threads (each owns a fixed set of symbols)")
     p.add_argument("--streams-per-conn", type=int, default=200, help="symbols per websocket connection (max 1024)")
@@ -50,7 +52,7 @@ async def amain(args):
 
     sink = SinkThread(TimescaleSink() if args.db else PrintSink() if not args.quiet_bars else _NullSink())
     n_workers = max(1, min(args.workers, len(symbols)))
-    workers = [Worker(i, thresholds, sink.q) for i in range(n_workers)]
+    workers = [Worker(i, thresholds, sink.q, tuple(args.bars.split(','))) for i in range(n_workers)]
     # crc32 (not hash()) so the symbol -> worker mapping is stable across runs
     routes = {s: workers[zlib.crc32(s.encode()) % n_workers].q for s in symbols}
 

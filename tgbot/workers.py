@@ -3,14 +3,14 @@ import logging
 import queue
 import threading
 
-from .bars import BUILDERS
+from .bars import BUILDERS, DEFAULT_KINDS
 from .symbols import Thresholds
 
 log = logging.getLogger("tgbot.worker")
 
 
 class Worker(threading.Thread):
-    def __init__(self, idx: int, thresholds: dict[str, Thresholds], out: queue.SimpleQueue, kinds=tuple(BUILDERS)):
+    def __init__(self, idx: int, thresholds: dict[str, Thresholds], out: queue.SimpleQueue, kinds=DEFAULT_KINDS):
         super().__init__(name=f"worker-{idx}", daemon=True)
         self.q: queue.SimpleQueue = queue.SimpleQueue()
         self.out = out
