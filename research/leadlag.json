@@ -1,0 +1,198 @@
+[
+ {
+  "venue": "deepcoin|spot",
+  "lag_ms": -900,
+  "corr": 0.248,
+  "corr_lag0": -0.011,
+  "n": 234
+ },
+ {
+  "venue": "deepcoin|swap",
+  "lag_ms": -900,
+  "corr": 0.32,
+  "corr_lag0": 0.0,
+  "n": 667
+ },
+ {
+  "venue": "binance|spot",
+  "lag_ms": 0,
+  "corr": 0.504,
+  "corr_lag0": 0.504,
+  "n": 4707
+ },
+ {
+  "venue": "binance|swap",
+  "lag_ms": 0,
+  "corr": 1.0,
+  "corr_lag0": 1.0,
+  "n": 4554
+ },
+ {
+  "venue": "bitget|spot",
+  "lag_ms": 0,
+  "corr": 0.499,
+  "corr_lag0": 0.499,
+  "n": 291
+ },
+ {
+  "venue": "bitget|swap",
+  "lag_ms": 0,
+  "corr": 0.559,
+  "corr_lag0": 0.559,
+  "n": 852
+ },
+ {
+  "venue": "blofin|swap",
+  "lag_ms": 0,
+  "corr": 0.054,
+  "corr_lag0": 0.054,
+  "n": 371
+ },
+ {
+  "venue": "bybit|spot",
+  "lag_ms": 0,
+  "corr": 0.32,
+  "corr_lag0": 0.32,
+  "n": 1549
+ },
+ {
+  "venue": "bybit|swap",
+  "lag_ms": 0,
+  "corr": 0.271,
+  "corr_lag0": 0.271,
+  "n": 1423
+ },
+ {
+  "venue": "cryptocom|spot",
+  "lag_ms": 0,
+  "corr": 0.459,
+  "corr_lag0": 0.459,
+  "n": 401
+ },
+ {
+  "venue": "cryptocom|swap",
+  "lag_ms": 0,
+  "corr": 0.444,
+  "corr_lag0": 0.444,
+  "n": 419
+ },
+ {
+  "venue": "kucoin|spot",
+  "lag_ms": 0,
+  "corr": 0.231,
+  "corr_lag0": 0.231,
+  "n": 383
+ },
+ {
+  "venue": "okx|spot",
+  "lag_ms": 0,
+  "corr": 0.502,
+  "corr_lag0": 0.502,
+  "n": 351
+ },
+ {
+  "venue": "okx|swap",
+  "lag_ms": 0,
+  "corr": 0.178,
+  "corr_lag0": 0.178,
+  "n": 1407
+ },
+ {
+  "venue": "weex|swap",
+  "lag_ms": 0,
+  "corr": 0.815,
+  "corr_lag0": 0.815,
+  "n": 1228
+ },
+ {
+  "venue": "bitfinex|spot",
+  "lag_ms": 100,
+  "corr": 0.166,
+  "corr_lag0": 0.015,
+  "n": 201
+ },
+ {
+  "venue": "deribit|swap",
+  "lag_ms": 100,
+  "corr": 0.428,
+  "corr_lag0": 0.027,
+  "n": 525
+ },
+ {
+  "venue": "extended|swap",
+  "lag_ms": 100,
+  "corr": 0.196,
+  "corr_lag0": 0.092,
+  "n": 126
+ },
+ {
+  "venue": "gate|swap",
+  "lag_ms": 100,
+  "corr": 0.274,
+  "corr_lag0": 0.202,
+  "n": 490
+ },
+ {
+  "venue": "kraken|spot",
+  "lag_ms": 100,
+  "corr": 0.177,
+  "corr_lag0": 0.064,
+  "n": 468
+ },
+ {
+  "venue": "krakenfutures|swap",
+  "lag_ms": 100,
+  "corr": 0.287,
+  "corr_lag0": 0.094,
+  "n": 463
+ },
+ {
+  "venue": "toobit|swap",
+  "lag_ms": 100,
+  "corr": 0.372,
+  "corr_lag0": 0.256,
+  "n": 879
+ },
+ {
+  "venue": "bingx|swap",
+  "lag_ms": 200,
+  "corr": 0.415,
+  "corr_lag0": 0.051,
+  "n": 1398
+ },
+ {
+  "venue": "lighter|swap",
+  "lag_ms": 200,
+  "corr": 0.126,
+  "corr_lag0": 0.039,
+  "n": 1953
+ },
+ {
+  "venue": "gate|spot",
+  "lag_ms": 500,
+  "corr": 0.357,
+  "corr_lag0": 0.103,
+  "n": 144
+ },
+ {
+  "venue": "weex|spot",
+  "lag_ms": 500,
+  "corr": 0.319,
+  "corr_lag0": 0.025,
+  "n": 178
+ },
+ {
+  "venue": "xt|swap",
+  "lag_ms": 500,
+  "corr": 0.251,
+  "corr_lag0": 0.054,
+  "n": 193
+ },
+ {
+  "venue": "xt|spot",
+  "lag_ms": 800,
+  "corr": 0.188,
+  "corr_lag0": 0.0,
+  "n": 197
+ }
+]

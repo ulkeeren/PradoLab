@@ -1,0 +1,59 @@
+{
+ "symbols": 737,
+ "seconds": 600,
+ "agg_trades": 303431,
+ "actual_trades": 875192,
+ "reported_trades_24h": 147079504.0,
+ "formats": {
+  "csv": {
+   "raw": 20220532,
+   "zstd3": 5059210,
+   "zstd19": 3674997
+  },
+  "row_struct": {
+   "raw": 15474981,
+   "zstd3": 4853333,
+   "zstd19": 4004829
+  },
+  "col_delta": {
+   "raw": 8799499,
+   "zstd3": 1543768,
+   "zstd19": 1241436,
+   "encode_s": 0.286,
+   "symbols_not_exactly_scalable": 0,
+   "per_column_zstd3": {
+    "agg": 2891,
+    "n": 190201,
+    "ts": 432975,
+    "px": 231397,
+    "qty": 636049,
+    "side": 50255
+   },
+   "decode_s": 0.0122
+  },
+  "parquet_zstd3": {
+   "size": 3836864
+  },
+  "parquet_zstd19": {
+   "size": 3632820
+  },
+  "parquet_delta_zstd3": {
+   "size": 3116768
+  }
+ },
+ "duckdb_replay_order_read_s": 0.049,
+ "duckdb_rows": 303431,
+ "bars_generated": 129977,
+ "bar_parquet_bytes_per_row": 35.800987867084174,
+ "bar_raw_bytes_per_row": 120,
+ "actual_trades_per_aggtrade": 2.884,
+ "daily_agg_trades_est": 50992788.985987075,
+ "per_day_gb": {
+  "csv": 0.85,
+  "row_struct": 0.816,
+  "col_delta": 0.259,
+  "parquet_zstd3": 0.645,
+  "parquet_zstd19": 0.611,
+  "parquet_delta_zstd3": 0.524
+ }
+}
