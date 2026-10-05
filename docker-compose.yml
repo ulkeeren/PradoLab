@@ -1,0 +1,17 @@
+services:
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      POSTGRES_DB: CryptoData
+    ports: ["5432:5432"]
+    volumes: ["tsdata:/var/lib/postgresql/data"]
+  pgadmin:
+    image: dpage/pgadmin4
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@local.dev
+      PGADMIN_DEFAULT_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+    ports: ["5050:80"]
+    volumes: ["./pgadmin/server.json:/pgadmin4/servers.json"]
+volumes:
+  tsdata:

@@ -1,5 +1,7 @@
-shmListener\__pycache__
+__pycache__/
+*.pyc
 .vscode
 .env
 .external_docs
 test.ipynb
+deprecated/
