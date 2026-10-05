@@ -1,0 +1,227 @@
+<title>Tick Veri Kaynakları ve Stres Testi</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: tek sütun rapor; üstte sonuç, ortada filtrelenebilir kaynak tablosu, altta ölçüm sonuçları. */
+:root {
+  --bg: #f2f5f6;
+  --surface: #ffffff;
+  --ink: #15222b;
+  --muted: #5a6b76;
+  --line: #d3dce1;
+  --accent: #0a6c74;
+  --accent-soft: #d9eef0;
+  --warn: #9a5a00;
+  --warn-soft: #f8ead0;
+  --bad: #a3332a;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e171c; --surface: #15222a; --ink: #e3eaee; --muted: #93a4ae; --line: #27384192;
+    --accent: #4cc2c9; --accent-soft: #123a3f; --warn: #e6a64a; --warn-soft: #3a2a10; --bad: #ef8a80;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e171c; --surface: #15222a; --ink: #e3eaee; --muted: #93a4ae; --line: #27384192;
+  --accent: #4cc2c9; --accent-soft: #123a3f; --warn: #e6a64a; --warn-soft: #3a2a10; --bad: #ef8a80;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font-family: var(--font-body); font-size: 15px; line-height: 1.6; padding-inline: 16px; padding-block: 28px 64px; }
+main { max-width: 980px; margin-inline: auto; display: grid; gap: 40px; }
+h1 { font-size: clamp(26px, 5vw, 36px); line-height: 1.15; margin: 0 0 12px; font-weight: 600; text-wrap: balance; }
+h2 { font-size: 20px; margin: 0 0 4px; font-weight: 600; text-wrap: balance; }
+h3 { font-size: 15px; margin: 0; font-weight: 600; }
+p { margin: 0; max-width: 70ch; }
+.lede { font-size: 17px; color: var(--ink); }
+.sub { color: var(--muted); }
+.eyebrow { font-family: var(--font-mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px; }
+code, .mono { font-family: var(--font-mono); font-size: .92em; }
+section { display: grid; gap: 16px; min-width: 0; }
+a { color: var(--accent); }
+.finds { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.find { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 16px; display: grid; gap: 8px; align-content: start; min-width: 0; }
+.find .tag { font-family: var(--font-mono); font-size: 12px; color: var(--accent); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { font: inherit; font-size: 13px; padding: 5px 12px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 999px; cursor: pointer; }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.chip:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; min-width: 760px; font-size: 14px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+th { font-family: var(--font-mono); font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 500; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td:first-child { font-weight: 600; min-width: 150px; }
+.badge { display: inline-block; font-family: var(--font-mono); font-size: 11.5px; padding: 1px 8px; border-radius: 3px; white-space: nowrap; }
+.b-ok { background: var(--accent-soft); color: var(--accent); }
+.b-snip { background: var(--warn-soft); color: var(--warn); }
+.b-know { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+.note { border-left: 3px solid var(--warn); background: var(--warn-soft); padding: 12px 14px; border-radius: 0 6px 6px 0; display: grid; gap: 6px; }
+.note h3 { color: var(--warn); }
+.bars { display: grid; gap: 10px; }
+.bar-row { display: grid; grid-template-columns: 120px 1fr 96px; gap: 10px; align-items: center; font-size: 13px; }
+.bar-track { background: var(--line); height: 14px; border-radius: 2px; overflow: hidden; }
+.bar { height: 100%; background: var(--accent); }
+.bar.thr { background: var(--warn); }
+.num { font-family: var(--font-mono); text-align: right; font-variant-numeric: tabular-nums; }
+.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.kv > div { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; min-width: 0; }
+.kv .v { font-family: var(--font-mono); font-size: 19px; font-variant-numeric: tabular-nums; }
+.kv .l { color: var(--muted); font-size: 13px; }
+pre { margin: 0; padding: 12px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; overflow-x: auto; font-family: var(--font-mono); font-size: 13px; }
+ul.src { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13.5px; }
+@media (max-width: 520px) { .bar-row { grid-template-columns: 76px 1fr 78px; font-size: 12px; } }
+@media (prefers-reduced-motion: no-preference) { .chip { transition: background .12s; } }
+</style>
+
+<main>
+  <header>
+    <div class="eyebrow">TGBot · 5 Ekim 2026</div>
+    <h1>Tick veri kaynakları ve stres testi</h1>
+    <p class="lede">Binance zaten altın, gümüş, hisse ve ETF içeren 213 TradFi sözleşmesi sunuyor ve websocket kodun bunları <code>--tradfi</code> bayrağıyla dinliyor. Ücretsiz websocket veren başka kaynakların çoğunda sembol sayısı, gecikme ya da veri kalitesi ciddi şekilde kısıtlı.</p>
+  </header>
+
+  <section>
+    <h2>Önce bunlar</h2>
+    <div class="finds">
+      <div class="find">
+        <span class="tag">Kendi çağrımla doğruladım</span>
+        <h3>Binance TradFi perp'leri</h3>
+        <p><code>exchangeInfo</code> içinde <code>TRADIFI_PERPETUAL</code> tipinde 213 sözleşme var: XAU, XAG, platin, paladyum, bakır, Brent/WTI, doğalgaz, NVDA, TSLA, AAPL, SPY, QQQ ve bir de USDBRL. Aynı <code>aggTrade</code> akışı, anahtar yok, bar mantığın aynen çalışır. Gerçek işlem hacmi olduğu için volume/dollar bar'lar anlamlı.</p>
+      </div>
+      <div class="find">
+        <span class="tag">Doküman + arama</span>
+        <h3>Hyperliquid</h3>
+        <p>Herkese açık <code>trades</code>, <code>l2Book</code>, <code>allMids</code>, <code>candle</code> abonelikleri. HIP-3 ile hisse, altın, petrol, FX ve endeks perp'leri de aynı borsada. İkinci bir kaynak olarak Binance'i çapraz doğrulamak için iyi.</p>
+      </div>
+      <div class="find">
+        <span class="tag">Doküman</span>
+        <h3>Ücretsiz forex ve hisse zayıf</h3>
+        <p>Finnhub ücretsizde 50 sembol veriyor, Alpaca ücretsizde 30 sembol ve sadece IEX. Twelve Data ücretsizde websocketi sadece deneme için açıyor. Pyth Hermes artık API anahtarı istiyor.</p>
+      </div>
+    </div>
+    <div class="note">
+      <h3>Spot forex ve altın için hacim bar'ı çıkmaz</h3>
+      <p>Forex ve spot altın merkezi bir işlem kaydı olmayan OTC piyasa. Satıcılar bid/ask fiyatı akıtıyor, gerçek işlem hacmi akıtmıyor. Tick bar'lar yapılabilir ama volume ve dollar bar'lar (López de Prado) için gerçek işlem hacmi gerekiyor. Bu yüzden Binance/Hyperliquid perp'leri bu proje için en uygun yol.</p>
+    </div>
+  </section>
+
+  <section id="sources">
+    <div>
+      <h2>Kaynak tablosu</h2>
+      <p class="sub">CCXT hariç. Rozet, bilginin ne kadar güvenilir olduğunu gösteriyor.</p>
+    </div>
+    <div class="chips" role="group" aria-label="Varlık sınıfı filtresi">
+      <button class="chip" type="button" data-f="all" aria-pressed="true">Hepsi</button>
+      <button class="chip" type="button" data-f="crypto" aria-pressed="false">Kripto</button>
+      <button class="chip" type="button" data-f="metal" aria-pressed="false">Altın / emtia</button>
+      <button class="chip" type="button" data-f="fx" aria-pressed="false">Forex</button>
+      <button class="chip" type="button" data-f="equity" aria-pressed="false">Hisse</button>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Kaynak</th><th>Kapsam</th><th>Ücretsiz websocket</th><th>Kısıt</th><th>Kanıt</th></tr></thead>
+        <tbody id="rows">
+          <tr data-c="crypto metal equity fx"><td>Binance Futures TradFi</td><td>Altın, gümüş, platin, paladyum, bakır, petrol, doğalgaz, ~190 hisse/ETF, USDBRL</td><td>Evet, anahtarsız, işlem akışı (<code>aggTrade</code>)</td><td>Hisse perp'leri ince likidite olabilir. Hisse sözleşmeleri için bölgesel erişim kuralları geçerli olabilir.</td><td><span class="badge b-ok">kendi çağrım</span></td></tr>
+          <tr data-c="crypto metal equity fx"><td>Hyperliquid</td><td>Kripto + HIP-3: hisse, altın/gümüş, petrol, FX, endeks</td><td>Evet, herkese açık abonelikler</td><td>Abonelik/bağlantı limiti okuduğum sayfada yazmıyor. HIP-3 fiyatları oracle bazlı sentetik perp.</td><td><span class="badge b-ok">doküman</span> <span class="badge b-snip">arama</span></td></tr>
+          <tr data-c="equity fx crypto"><td>Finnhub</td><td>ABD hisse, forex, kripto</td><td>Evet, 50 sembole kadar trade akışı</td><td>60 çağrı/dk. Daha fazla sembol 49,99 $/ay'dan başlıyor. Gecikme iddiası satıcıdan.</td><td><span class="badge b-snip">arama özeti</span></td></tr>
+          <tr data-c="equity crypto"><td>Alpaca</td><td>ABD hisse, kripto</td><td>Evet, ama sadece IEX verisi ve 30 sembol</td><td>Tüm borsalar için 99 $/ay. IEX, ABD hacminin küçük bir kısmı, volume bar'larda yanlılık yaratır.</td><td><span class="badge b-ok">fiyat sayfası</span></td></tr>
+          <tr data-c="equity fx crypto metal"><td>Twelve Data</td><td>Hisse, forex, kripto, ETF, emtia</td><td>Ücretsizde yalnız "8 trial WS"</td><td>Asıl websocket 29 $/ay (Grow) ile başlıyor. Ort. ~170 ms gecikme iddiası satıcıdan.</td><td><span class="badge b-ok">fiyat sayfası</span></td></tr>
+          <tr data-c="crypto equity fx metal"><td>Pyth Hermes</td><td>Kripto, hisse, FX, metal fiyatı (oracle)</td><td>Hayır, 26 Ağustos 2026'dan beri API anahtarı şart</td><td>Deneme süresi var, devamı ücretli. İşlem değil fiyat akışı.</td><td><span class="badge b-ok">doküman</span> <span class="badge b-snip">arama</span></td></tr>
+          <tr data-c="equity fx crypto"><td>Tiingo</td><td>ABD hisse (IEX), forex, kripto</td><td>Doküman ücretsiz plan için net değil</td><td>Tam TOPS akışı için IEX ile ayrı sözleşme gerekir. Referans fiyat için gerekmez.</td><td><span class="badge b-ok">doküman (kısmi)</span></td></tr>
+          <tr data-c="fx metal"><td>OANDA v20</td><td>Forex, metal CFD'leri</td><td>Demo hesapla ücretsiz fiyat akışı</td><td>Kullanıcı başına 20 bağlantı. Quote akışı, işlem kaydı yok. Demo fiyatları canlıdan hafif farklı olabilir.</td><td><span class="badge b-snip">arama özeti</span></td></tr>
+          <tr data-c="equity fx crypto"><td>Polygon (Massive)</td><td>ABD hisse, opsiyon, forex, kripto</td><td>Hayır, gerçek zamanlı websocket ücretli</td><td>Ücretsizde 5 çağrı/dk.</td><td><span class="badge b-snip">arama özeti</span></td></tr>
+          <tr data-c="equity fx crypto metal"><td>AllTick</td><td>Hisse, forex, kripto, emtia, endeks</td><td>Ücretsiz anahtar var</td><td>~150 ms medyan iddiası satıcıdan. Ücretsiz limitleri netleştiremedim.</td><td><span class="badge b-snip">arama özeti</span></td></tr>
+          <tr data-c="fx crypto"><td>FCS API</td><td>Forex, kripto</td><td>Ücretsizde 10 sn'de bir güncelleme</td><td>Tick için kullanışsız.</td><td><span class="badge b-snip">arama özeti</span></td></tr>
+          <tr data-c="crypto"><td>Bybit, OKX, Coinbase, Kraken, Bitget, Deribit, BitMEX</td><td>Kripto</td><td>Genelde herkese açık işlem akışı, anahtarsız</td><td>Bu satırı kaynakla yeniden doğrulamadım. Her borsanın bağlantı ve abonelik limitini kendi dokümanından kontrol et.</td><td><span class="badge b-know">bilgi</span></td></tr>
+          <tr data-c="crypto"><td>Cryptofeed (GitHub)</td><td>30+ kripto borsası</td><td>Kütüphane, kaynak değil. Trades, L2/L3, funding, liquidation</td><td>asyncio, Python 3.13+, AGPL lisanslı. PostgreSQL, Kafka, QuestDB çıkışı var.</td><td><span class="badge b-ok">README</span></td></tr>
+          <tr data-c="crypto"><td>ccxws (GitHub)</td><td>38 kripto borsası</td><td>Kütüphane, JavaScript</td><td>Python projene doğrudan uymaz.</td><td><span class="badge b-snip">arama özeti</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="sub">Gecikme rakamları satıcı iddiasıdır, benim ölçümüm değil. Ücretsiz planların çoğu "gösterim/dağıtım" lisansıyla gelir. Veriyi kendi sisteminde işlemek genelde sorun değil ama yeniden dağıtmak olabilir.</p>
+  </section>
+
+  <section>
+    <div>
+      <h2>Stres testi: bu makinede ölçülenler</h2>
+      <p class="sub">4 fiziksel / 8 mantıksal çekirdek, 16 GiB RAM (testte ~4 GiB boş), 11 GiB pagefile, Python 3.14.</p>
+    </div>
+
+    <h3>1. İşlem hızı: thread mi process mi?</h3>
+    <p>300 bin sentetik aggTrade, 500 sembol, gerçek <code>Worker</code> kodu. Thread sayısı artınca hız sabit kalıyor, process sayısı artınca çekirdek sayısıyla doğrusal artıyor.</p>
+    <div class="bars" role="img" aria-label="Thread ve process sayısına göre işlenen trade/sn">
+      <div class="bar-row"><span>1 thread</span><div class="bar-track"><div class="bar thr" style="width:23.5%"></div></div><span class="num">364 bin/sn</span></div>
+      <div class="bar-row"><span>2 thread</span><div class="bar-track"><div class="bar thr" style="width:23.5%"></div></div><span class="num">365 bin/sn</span></div>
+      <div class="bar-row"><span>4 thread</span><div class="bar-track"><div class="bar thr" style="width:23.3%"></div></div><span class="num">361 bin/sn</span></div>
+      <div class="bar-row"><span>8 thread</span><div class="bar-track"><div class="bar thr" style="width:24.5%"></div></div><span class="num">381 bin/sn</span></div>
+      <div class="bar-row"><span>2 process</span><div class="bar-track"><div class="bar" style="width:47.9%"></div></div><span class="num">743 bin/sn</span></div>
+      <div class="bar-row"><span>4 process</span><div class="bar-track"><div class="bar" style="width:77.8%"></div></div><span class="num">1,21 M/sn</span></div>
+      <div class="bar-row"><span>8 process</span><div class="bar-track"><div class="bar" style="width:100%"></div></div><span class="num">1,55 M/sn</span></div>
+    </div>
+    <p>Canlıda Binance USDT perp'lerinin tamamı (525 sembol) ortalama yaklaşık 400 trade/sn getirdi. Tek thread bile bunun yaklaşık 900 katı kapasitede. Process'e geçmek için CPU değil, C++ planın bir sebep olabilir. Process ölçümünde süreçler arası veri taşıma maliyeti dahil değil.</p>
+
+    <h3>2. Paylaşımlı bellek kapasitesi</h3>
+    <div class="kv">
+      <div><div class="v">256 KiB</div><div class="l">sembol başına ring buffer (4096 satır × 64 bayt)</div></div>
+      <div><div class="v">4.095</div><div class="l">sembol / GiB</div></div>
+      <div><div class="v">~16 bin</div><div class="l">testteki 4 GiB boş RAM'e sığacak sembol (hesaplama)</div></div>
+      <div><div class="v">0,39 sn</div><div class="l">4.082 segmenti ayırma süresi</div></div>
+    </div>
+    <p>Boş RAM'in %25'i (1 GiB) ayrıldı, boş bellek 1.028 MiB düştü, yani Windows shm'de gizli ek yük yok. Sembol başına bar durumu ise yaklaşık 1 KB civarı (kaba RSS ölçümü). RAM bu proje için darboğaz değil. Asıl sınır borsanın sembol sayısı.</p>
+
+    <h3>3. Canlı kademeli test (gerçek Binance akışı)</h3>
+    <div class="scroll"><table style="min-width:520px">
+      <thead><tr><th>Sembol</th><th>msg/sn</th><th>Gecikme p50</th><th>Gecikme p99</th><th>Backlog</th><th>Gap</th><th>Reconnect</th></tr></thead>
+      <tbody><tr><td class="mono">25</td><td class="num">233</td><td class="num">164 ms</td><td class="num">479 ms</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td class="mono">100</td><td class="num">606</td><td class="num">168 ms</td><td class="num">173 ms</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td class="mono">250</td><td class="num">420</td><td class="num">166 ms</td><td class="num">170 ms</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td class="mono">525</td><td class="num">701</td><td class="num">170 ms</td><td class="num">219 ms</td><td class="num">3</td><td class="num">0</td><td class="num">0</td></tr></tbody>
+    </table></div>
+    <p>525 sembol (TradFi hariç) 701 msg/sn'ye kadar çıktı, hiçbir adımda gap ya da reconnect olmadı. TradFi dahil 737 sembolle ayrıca kısa bir koşu yaptım: ~450–560 msg/sn, gecikme p50 168 ms, backlog 0. İlk koşuda p50 683 ms çıkmıştı, bu tek seferlik saat farkı ölçümünün hatalıydı ve ölçümü düzelttim.</p>
+    <p class="sub">Gecikme: Binance olay zamanından, bilgisayar saati farkı düzeltilmiş şekilde Python'un mesajı ayrıştırmasına kadar. Ağ ve borsa tarafı dahil.</p>
+  </section>
+
+  <section>
+    <h2>Testi yeniden çalıştırmak</h2>
+<pre>python -m stress.shm_capacity --cap-pct 25
+python -m stress.pipeline_load --symbols 500 --trades 300000 --counts 1,2,4,8
+python -m stress.live_ramp --steps 25,100,250,0 --seconds 35</pre>
+  </section>
+
+  <section>
+    <h2>Kaynaklar</h2>
+    <ul class="src">
+      <li><a href="https://github.com/bmoscon/cryptofeed">Cryptofeed (GitHub)</a></li>
+      <li><a href="https://github.com/altangent/ccxws">ccxws (GitHub)</a></li>
+      <li><a href="https://github.com/alltick/alltick-realtime-forex-crypto-stock-tick-finance-websocket-api">AllTick (GitHub)</a></li>
+      <li><a href="https://alpaca.markets/data">Alpaca Market Data planları</a></li>
+      <li><a href="https://twelvedata.com/pricing">Twelve Data fiyatlandırma</a></li>
+      <li><a href="https://www.tiingo.com/documentation/websockets/iex">Tiingo IEX websocket</a></li>
+      <li><a href="https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/websocket/subscriptions">Hyperliquid websocket abonelikleri</a></li>
+      <li><a href="https://docs.pyth.network/price-feeds/core/fetch-price-updates">Pyth fiyat güncellemeleri</a></li>
+      <li><a href="https://finnhub.io/pricing-stock-api-market-data">Finnhub fiyatlandırma</a></li>
+      <li><a href="https://developer.oanda.com/rest-live-v20/best-practices/">OANDA v20 en iyi uygulamalar</a></li>
+      <li><a href="https://www.theblock.co/post/384743/binance-gold-silver-perpetual-contracts-usdt-settled">The Block: Binance TradFi perp'leri</a></li>
+      <li><a href="https://hyperliquidguide.com/guides/trading/hyperliquid-xyz-explained">Hyperliquid HIP-3 / XYZ rehberi</a></li>
+    </ul>
+  </section>
+</main>
+
+<script>
+(function () {
+  var chips = document.querySelectorAll(".chip");
+  var rows = document.querySelectorAll("#rows tr");
+  chips.forEach(function (chip) {
+    chip.addEventListener("click", function () {
+      var f = chip.getAttribute("data-f");
+      chips.forEach(function (c) { c.setAttribute("aria-pressed", c === chip ? "true" : "false"); });
+      rows.forEach(function (r) {
+        r.hidden = !(f === "all" || (" " + r.getAttribute("data-c") + " ").indexOf(" " + f + " ") !== -1);
+      });
+    });
+  });
+})();
+</script>

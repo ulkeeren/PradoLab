@@ -28,30 +28,43 @@ def _get(path: str, retries: int = 4):
             time.sleep(2**attempt)
 
 
-def clock_offset_ms() -> float:
-    """Binance server clock minus local clock (RTT/2 compensated), to make feed lag meaningful."""
-    t0 = time.time()
-    server = _get("/fapi/v1/time")["serverTime"]
-    t1 = time.time()
-    return server - (t0 + t1) / 2 * 1000
+def clock_offset_ms(samples: int = 7) -> float:
+    """Binance server clock minus local clock, to make feed lag meaningful.
+
+    Takes several samples and keeps the one with the smallest round trip, since the
+    RTT/2 assumption is least wrong when the RTT is small.
+    """
+    best_rtt, best_offset = float("inf"), 0.0
+    for _ in range(samples):
+        t0 = time.time()
+        server = _get("/fapi/v1/time")["serverTime"]
+        t1 = time.time()
+        if t1 - t0 < best_rtt:
+            best_rtt, best_offset = t1 - t0, server - (t0 + t1) / 2 * 1000
+    return best_offset
 
 
 def load_universe(
     bars_per_day: int = 50,
     top: int = 0,
     only: list[str] | None = None,
+    include_tradfi: bool = False,
 ) -> dict[str, Thresholds]:
     """Return {SYMBOL: Thresholds} for live USDT perpetuals.
+
+    `include_tradfi` adds Binance's TRADIFI_PERPETUAL contracts (gold, silver, oil,
+    equities, ETFs, ...), which `contractType == "PERPETUAL"` alone excludes.
 
     Thresholds are 24h totals / `bars_per_day`, so every symbol produces roughly
     the same number of bars per day regardless of its liquidity.
     `top` keeps only the N most liquid symbols (0 = all); `only` overrides both.
     """
     info = _get("/fapi/v1/exchangeInfo")
+    types = {"PERPETUAL", "TRADIFI_PERPETUAL"} if include_tradfi else {"PERPETUAL"}
     live = {
         s["symbol"]
         for s in info["symbols"]
-        if s["contractType"] == "PERPETUAL" and s["quoteAsset"] == "USDT" and s["status"] == "TRADING"
+        if s["contractType"] in types and s["quoteAsset"] == "USDT" and s["status"] == "TRADING"
     }
     rows = [t for t in _get("/fapi/v1/ticker/24hr") if t["symbol"] in live and float(t["volume"]) > 0]
     rows.sort(key=lambda t: float(t["quoteVolume"]), reverse=True)

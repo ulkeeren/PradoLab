@@ -16,6 +16,7 @@ def parse_args():
     p = argparse.ArgumentParser(prog="tgbot")
     p.add_argument("--symbols", help="comma separated, e.g. btcusdt,ethusdt (default: whole universe)")
     p.add_argument("--top", type=int, default=0, help="only the N most liquid symbols (0 = all)")
+    p.add_argument("--tradfi", action="store_true", help="also include Binance TradFi perps (gold, oil, equities, ETFs)")
     p.add_argument("--bars-per-day", type=int, default=50, help="target bars/day/symbol used to derive thresholds")
     p.add_argument("--workers", type=int, default=4, help="worker threads (each owns a fixed set of symbols)")
     p.add_argument("--streams-per-conn", type=int, default=200, help="symbols per websocket connection (max 1024)")
@@ -43,7 +44,7 @@ async def monitor(stats: FeedStats, workers: list[Worker], sink: SinkThread, eve
 
 async def amain(args):
     only = args.symbols.split(",") if args.symbols else None
-    thresholds = load_universe(args.bars_per_day, args.top, only)
+    thresholds = load_universe(args.bars_per_day, args.top, only, args.tradfi)
     symbols = list(thresholds)
     log.info("universe: %d symbols", len(symbols))
 
