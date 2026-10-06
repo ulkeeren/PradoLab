@@ -65,13 +65,40 @@ def compact_hour(root, exchange: str, hour_ms: int, delete_wal: bool = False) ->
         return 0
     stats = ReadStats()
     rows = list(read_wal_hour(root, exchange, hour_ms, stats))
-    n = write_segment(rows, segment_path(root, exchange, hour_ms))
+    path = segment_path(root, exchange, hour_ms)
+    n = write_segment(rows, path)
+    on_disk = segment_rows(path)
+    if on_disk != n:  # never trust a segment we could not read back
+        log.error("segment %s has %s rows on disk, expected %d: keeping WAL, removing segment", path, on_disk, n)
+        if os.path.exists(path):
+            os.remove(path)
+        return 0
     log.info("compacted %d WAL file(s) of hour %d: %d unique rows from %d (%d corrupt frames, %d torn tails)",
              len(wals), hour_ms, n, stats.rows, stats.corrupt_frames, stats.truncated_tails)
     if delete_wal and n:
         for w in wals:
             os.remove(w)
     return n
+
+
+def segment_rows(path: str):
+    try:
+        return pq.ParquetFile(path).metadata.num_rows
+    except Exception:
+        return None
+
+
+def wal_hours(root, exchange: str) -> list[int]:
+    """Every UTC hour (ms) that has at least one WAL file."""
+    hours = set()
+    for dirpath, _, files in os.walk(os.path.join(root, "wal", f"exchange={exchange}")):
+        m = re.search(r"date=(\d{4}-\d\d-\d\d)", dirpath)
+        for fn in files:
+            h = re.fullmatch(r"hour=(\d\d)(?:\.[A-Za-z0-9_-]+)?\.wal", fn)
+            if m and h:
+                dt = datetime.strptime(f"{m.group(1)} {h.group(1)}", "%Y-%m-%d %H").replace(tzinfo=timezone.utc)
+                hours.add(int(dt.timestamp() * 1000))
+    return sorted(hours)
 
 
 def compact_closed(root, exchange: str, now_ms: int | None = None, delete_wal: bool = False,
@@ -82,17 +109,29 @@ def compact_closed(root, exchange: str, now_ms: int | None = None, delete_wal: b
     """
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
     out = {}
-    hours = set()
-    base = os.path.join(root, "wal", f"exchange={exchange}")
-    for dirpath, _, files in os.walk(base):
-        m = re.search(r"date=(\d{4}-\d\d-\d\d)", dirpath)
-        for fn in files:
-            h = re.fullmatch(r"hour=(\d\d)(?:\.[A-Za-z0-9_-]+)?\.wal", fn)
-            if m and h:
-                dt = datetime.strptime(f"{m.group(1)} {h.group(1)}", "%Y-%m-%d %H").replace(tzinfo=timezone.utc)
-                hours.add(int(dt.timestamp() * 1000))
-    for hour_ms in sorted(hours):
+    for hour_ms in wal_hours(root, exchange):
         if hour_ms + HOUR_MS + grace_ms > now_ms or os.path.exists(segment_path(root, exchange, hour_ms)):
             continue
         out[hour_ms] = compact_hour(root, exchange, hour_ms, delete_wal)
     return out
+
+
+def cleanup_wal(root, exchange: str, keep_hours: float, now_ms: int | None = None) -> list[int]:
+    """Delete WAL files of hours that ended more than `keep_hours` ago, but only when a segment exists whose
+    row count equals the number of unique rows in the WAL (a stale or partial segment keeps its WAL)."""
+    now_ms = int(time.time() * 1000) if now_ms is None else now_ms
+    deleted = []
+    for hour_ms in wal_hours(root, exchange):
+        if hour_ms + HOUR_MS + int(keep_hours * HOUR_MS) > now_ms:
+            continue
+        seg = segment_path(root, exchange, hour_ms)
+        if not os.path.exists(seg):
+            continue
+        unique = len({(r[0], r[1]) for r in read_wal_hour(root, exchange, hour_ms)})
+        if segment_rows(seg) != unique:
+            log.warning("hour %d: segment rows %s != WAL unique rows %d, keeping WAL", hour_ms, segment_rows(seg), unique)
+            continue
+        for f in wal_files(root, exchange, hour_ms):
+            os.remove(f)
+        deleted.append(hour_ms)
+    return deleted

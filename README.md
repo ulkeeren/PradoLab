@@ -73,3 +73,11 @@ python -m tgbot.record compact --root E:\tgdata                          # close
   compaction and replay. Tested: no `agg_id` gaps across a handover.
 - Taking over an older recorder that has no control channel: `--retire-pid <pid>` on the supervisor.
 - Control files live in `<root>/control/` (`stop`, `stop-<pid>`, `supervisor-stop`, `reload`, `status-<pid>.json`).
+
+### Autostart and automatic compaction (Windows Task Scheduler)
+
+`powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1` registers `TGBot Recorder` (supervisor at logon)
+and `TGBot Compact` (hourly; closed hours + 5 min grace become Parquet; a WAL is deleted 48 h after its hour, only if
+its segment reads back with the same row count). Compaction log: `E:\tgdata\logs\compact.log`. Remove with
+`Unregister-ScheduledTask -TaskName 'TGBot Recorder' -Confirm:$false` (same for `TGBot Compact`).
+The tasks run while you are logged on (no admin rights needed); the machine must not sleep.

@@ -21,6 +21,7 @@ import sys
 import time
 
 from .control import Control, is_healthy, mtime, read_status, touch
+from .ctl import alive
 
 log = logging.getLogger("tgbot.supervisor")
 TAGS = ("A", "B")
@@ -42,7 +43,10 @@ def start_child(root, exchange, extra, tag) -> Child:
     logs = os.path.join(root, "logs")
     os.makedirs(logs, exist_ok=True)
     logfile = open(os.path.join(logs, f"tgbot-{tag}-{time.strftime('%Y%m%dT%H%M%S')}.log"), "ab")
-    cmd = [sys.executable, "-m", "tgbot", "--record", root, "--exchange-id", exchange, "--writer-tag", tag, *extra]
+    exe = sys.executable
+    if exe.lower().endswith("pythonw.exe"):  # children need a real stderr to log to; they are hidden by CREATE_NO_WINDOW anyway
+        exe = exe[: -len("pythonw.exe")] + "python.exe"
+    cmd = [exe, "-m", "tgbot", "--record", root, "--exchange-id", exchange, "--writer-tag", tag, *extra]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=logfile, creationflags=flags)
     log.info("started recorder pid %d (tag %s)", proc.pid, tag)
@@ -90,9 +94,31 @@ def main():
     root = args.root
     ctl = Control(root)  # also creates the control directory; its `started` is our start time
     os.makedirs(os.path.join(root, "logs"), exist_ok=True)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-                        handlers=[logging.FileHandler(os.path.join(root, "logs", "supervisor.log"), encoding="utf-8"),
-                                  logging.StreamHandler()])
+    handlers = [logging.FileHandler(os.path.join(root, "logs", "supervisor.log"), encoding="utf-8")]
+    if sys.stderr is not None:  # None under pythonw.exe
+        handlers.append(logging.StreamHandler())
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s", handlers=handlers)
+
+    pidfile = os.path.join(ctl.dir, "supervisor.pid")
+    try:
+        other = int(open(pidfile, encoding="ascii").read().strip())
+    except (OSError, ValueError):
+        other = None
+    if other and other != os.getpid() and alive(other):
+        log.error("another supervisor (pid %d) is already running for %s, exiting", other, root)
+        return
+    with open(pidfile, "w", encoding="ascii") as f:
+        f.write(str(os.getpid()))
+    try:
+        supervise(args, root, extra, ctl)
+    finally:
+        try:
+            os.remove(pidfile)
+        except OSError:
+            pass
+
+
+def supervise(args, root, extra, ctl):
     log.info("supervisor pid %d, root %s, args %s", os.getpid(), root, extra)
 
     stop_file = os.path.join(ctl.dir, "supervisor-stop")
