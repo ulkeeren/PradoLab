@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TGBot Lab</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://unpkg.com/lightweight-charts@5.2.1/dist/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+<aside>
+  <h1>TGBot <span>bars &amp; backtest</span></h1>
+  <form id="form" autocomplete="off">
+    <fieldset>
+      <legend>Data</legend>
+      <label>Exchange <select id="exchange"></select></label>
+      <label>Symbol <input id="symbol" list="symbols" spellcheck="false"></label>
+      <datalist id="symbols"></datalist>
+      <label>Start (UTC) <input id="start" type="datetime-local"></label>
+      <label>End (UTC) <input id="end" type="datetime-local"></label>
+      <p class="hint" id="range"></p>
+      <label>Bar type <select id="kind"></select></label>
+      <div class="grid2">
+        <label>Size by
+          <select id="size_mode">
+            <option value="bars_per_day">bars / day</option>
+            <option value="threshold">threshold</option>
+          </select>
+        </label>
+        <label><span id="size_label">bars / day</span> <input id="size" type="number" step="any" min="0" value="1000"></label>
+      </div>
+      <p class="hint" id="size_hint"></p>
+      <button type="button" id="show">Show bars</button>
+    </fieldset>
+    <fieldset>
+      <legend>Strategy</legend>
+      <label>Strategy <select id="strategy"></select></label>
+      <p class="doc" id="doc"></p>
+      <div class="grid2" id="params"></div>
+      <button type="button" class="link" id="defaults">reset parameters</button>
+      <label>Side <select id="side"></select></label>
+      <div class="grid2">
+        <label>Fee (bps) <input id="fee_bps" type="number" step="any" min="0" value="5"></label>
+        <label>Slippage (bps) <input id="slippage_bps" type="number" step="any" min="0" value="1"></label>
+        <label>Fill at <select id="execution"></select></label>
+        <label>Leverage <input id="leverage" type="number" step="any" min="0" value="1"></label>
+      </div>
+      <button type="submit" class="primary" id="run">Run backtest</button>
+      <button type="button" id="scan_all">Run on all symbols</button>
+    </fieldset>
+  </form>
+  <p class="hint">Root: <span id="root"></span><br>Fee and slippage apply to every fill. A signal at a bar's close
+    fills at the next bar's open unless "Fill at" says otherwise. Funding is not modelled.</p>
+</aside>
+<main>
+  <div id="status">Loading…</div>
+  <section id="scan"></section>
+  <div id="legend"></div>
+  <div id="chart"><div id="empty"></div></div>
+  <section id="metrics"></section>
+  <p class="hint" id="metrics_note"></p>
+  <section id="trades"></section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

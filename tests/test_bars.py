@@ -1,9 +1,10 @@
 import pytest
 
 from tgbot.bars import (
-    BUILDERS, DollarBarBuilder, DollarRunBarBuilder, TickBarBuilder, TickRunBarBuilder,
-    VolumeBarBuilder, VolumeRunBarBuilder,
+    BUILDERS, DollarBarBuilder, DollarImbalanceBarBuilder, DollarRunBarBuilder, TickBarBuilder,
+    TickImbalanceBarBuilder, TickRunBarBuilder, VolumeBarBuilder, VolumeImbalanceBarBuilder, VolumeRunBarBuilder,
 )
+from tgbot.symbols import Thresholds
 
 
 def feed(b, sides, price=100.0, qty=1.0, n_trades=1, t0=0):
@@ -65,6 +66,48 @@ def test_run_bar_registry_and_validation():
     assert {"tick_run", "volume_run", "dollar_run"} <= set(BUILDERS)
     with pytest.raises(ValueError):
         TickRunBarBuilder("X", 0)
+
+
+def test_imbalance_bar_warmup_learns_signed_flow_per_trade():
+    b = TickImbalanceBarBuilder("X", 20)
+    bars = feed(b, [False] * 15 + [True] * 5)  # warm-up: 20 trades, 15 buys - 5 sells
+    assert len(bars) == 1 and bars[0].n_trades == 20 and bars[0].threshold == 20
+    assert b.state() == {"exp_t": 20.0, "ei": pytest.approx(0.5)}
+
+
+def test_imbalance_bar_closes_on_signed_flow_in_either_direction():
+    b = TickImbalanceBarBuilder("X", 20)
+    feed(b, [False] * 15 + [True] * 5)  # target = E[T] * |E[b]| = 20 * 0.5 = 10
+    (bar,) = feed(b, [False] * 10, t0=100)
+    assert bar.n_trades == 10 and bar.threshold == pytest.approx(10) and bar.sell_qty == 0
+    sells = feed(b, [True] * 30, t0=200)  # |theta| counts: a sell run closes bars too
+    assert sells and sells[0].buy_qty == 0
+
+
+def test_imbalance_bar_balanced_flow_does_not_close():
+    b = TickImbalanceBarBuilder("X", 20)
+    feed(b, [False] * 15 + [True] * 5)
+    assert feed(b, [False, True] * 100, t0=100) == []  # |theta| never exceeds 1
+
+
+def test_imbalance_bar_weights_and_reset():
+    v = VolumeImbalanceBarBuilder("X", 10)
+    feed(v, [False] * 6 + [True] * 4, qty=2.0)
+    assert v.state()["ei"] == pytest.approx(0.4)  # (12 - 8) units over 10 trades
+    d = DollarImbalanceBarBuilder("X", 10)
+    feed(d, [False] * 6 + [True] * 4, price=50.0, qty=2.0)
+    assert d.state()["ei"] == pytest.approx(20.0)
+    learned = d.state()
+    assert feed(d, [False], t0=100, price=50.0, qty=2.0) == []  # $100 of buying, target is 10 * $20 = $200
+    d.reset()
+    assert d.state() == learned and d._theta == 0 and d._ticks == 0
+
+
+def test_imbalance_bar_registry_and_thresholds():
+    assert {"tick_imbalance", "volume_imbalance", "dollar_imbalance"} <= set(BUILDERS)
+    assert Thresholds(tick=500, volume=1, dollar=2).for_kind("dollar_imbalance") == 500
+    with pytest.raises(ValueError):
+        TickImbalanceBarBuilder("X", 0)
 
 
 def test_tick_bar_closes_on_actual_trades_and_carries_overflow():

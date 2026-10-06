@@ -1,0 +1,36 @@
+"""python -m tgbot.ui --root E:\\tgdata [--port 8050] [--open]
+
+Opens a local page (http://127.0.0.1:8050) that charts bars of any recorded or imported symbol and backtests the
+strategies in tgbot/backtest/strategies.py on them. The chart library is loaded from unpkg, so the browser needs
+internet access.
+"""
+import argparse
+import logging
+import webbrowser
+
+from .server import make_server
+
+
+def main():
+    p = argparse.ArgumentParser(prog="tgbot.ui")
+    p.add_argument("--root", required=True, help="data root (recorded and/or imported trades)")
+    p.add_argument("--port", type=int, default=8050)
+    p.add_argument("--open", action="store_true", help="open the page in the default browser")
+    args = p.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+
+    server = make_server(args.root, port=args.port)
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    logging.getLogger("tgbot.ui").info("serving %s on %s (Ctrl+C to stop)", args.root, url)
+    if args.open:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

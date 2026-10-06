@@ -41,8 +41,39 @@ Thresholds are computed once at startup; restart to refresh them.
 
 ## Bars
 
-`--bars` picks the kinds: `tick,volume,dollar` (default) and the run bars `tick_run,volume_run,dollar_run`
-(López de Prado, AFML 2.3.2.2: close when the longer buy/sell run exceeds its EWMA expectation; the first bar is a warm-up).
+`--bars` picks the kinds: `tick,volume,dollar` (default), the run bars `tick_run,volume_run,dollar_run`
+(López de Prado, AFML 2.3.2.2: close when the longer buy/sell run exceeds its EWMA expectation; the first bar is a warm-up)
+and the imbalance bars `tick_imbalance,volume_imbalance,dollar_imbalance` (AFML 2.3.2.1: close when the signed
+buy-minus-sell flow exceeds its EWMA expectation; same warm-up). Run and imbalance bars adapt their expected length
+E[T], clamped to 0.1-10x the initial one; on real data it often drifts to a bound (AFML warns about this).
+
+## Charts and backtests
+
+```bash
+python -m tgbot.ui --root E:	gdata --open          # http://127.0.0.1:8050: bar charts, strategies, backtests
+python -m tgbot.backtest --list                    # strategies and their parameters
+python -m tgbot.backtest --root E:	gdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --strategy sma_cross -p fast=10 -p slow=40
+python -m tgbot.backtest --root E:	gdata --symbol BTCUSDT --strategy rsi -p n=7,14 -p lower=20,30   # grid, sorted by Sharpe
+python -m tgbot.backtest --root E:	gdata --symbol all --strategy ema_cross                         # every recorded symbol
+```
+
+- `tgbot/backtest/data.py` – recorded trades -> the live bar builders (plus time bars), one pass per hour for all symbols
+- `tgbot/backtest/strategies.py` – SMA/EMA crossover, MACD, Donchian breakout (trend); Bollinger, RSI, z-score
+  (mean reversion). A strategy returns a target position per bar; tests re-run each one on truncated bars to prove it
+  never looks ahead.
+- `tgbot/backtest/engine.py` – fills a signal at the next bar's open, fee and slippage per fill, flips as two trades;
+  no funding or liquidation. `scan.py` runs one strategy on every symbol.
+- Bar size is an explicit threshold or a bars-per-day target; the target is derived from the selected range itself
+  (mild look-ahead), use a threshold when that matters.
+- The UI is a stdlib server bound to 127.0.0.1; the chart library (lightweight-charts) loads from unpkg.
+
+Three hours of recordings are too little for most strategies. Binance publishes every day's aggTrades; this imports
+them into `exchange=binance_futures_hist` (same layout, checked against the published SHA-256, about 15 MB/day for BTC):
+
+```bash
+python -m tgbot.record vision --root E:	gdata --symbols BTCUSDT,ETHUSDT --start 2026-09-01 --end 2026-10-01
+python -m tgbot.backtest --root E:	gdata --exchange binance_futures_hist --symbol BTCUSDT --strategy donchian
+```
 
 ## Record and replay
 

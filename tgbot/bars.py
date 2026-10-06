@@ -14,6 +14,8 @@ Conventions
 - When a trade is split, it is counted in `n_agg`/`n_trades` of the first bar only.
 - Run bars (AFML 2.3.2.2) close when the longer of the buy/sell runs exceeds its expectation,
   estimated from EWMAs of previous bars. See `_RunBarBuilder`.
+- Imbalance bars (AFML 2.3.2.1) close when the signed buy-minus-sell flow exceeds its expectation,
+  same EWMA scheme. See `_ImbalanceBarBuilder`.
 """
 from dataclasses import dataclass
 
@@ -240,11 +242,93 @@ class DollarRunBarBuilder(_RunBarBuilder):
         return qty * price
 
 
+class _ImbalanceBarBuilder(BarBuilder):
+    """Imbalance bars (López de Prado, AFML 2.3.2.1).
+
+    theta = sum of signed weights b * w inside the bar (b = +1 buy, -1 sell aggressor). The bar closes when
+    |theta| >= E[T] * |E[b w per tick]|, where E[T] and the per-tick expectation are EWMAs over previous bars
+    (span `n_prev_bars`). Flow that is more one-sided than usual reaches the target sooner, so bars come faster
+    when informed traders are active.
+
+    Same conventions as `_RunBarBuilder`: `threshold` is E0[T] in actual trades and the first bar is a warm-up of
+    E0[T] trades; after each bar `self.threshold` holds the target that closed it; E[T] is clamped to [lo, hi] * E0[T];
+    trades are atomic; `reset()` drops only the partial bar and keeps the learned EWMAs.
+    When buys and sells balance out, E[b w] goes to zero and so does the target, which shortens bars; the clamp on
+    E[T] is the only brake (AFML notes this instability too).
+    """
+
+    def __init__(self, symbol, threshold, n_prev_bars=10, bounds=(0.1, 10.0)):
+        self._alpha = 2.0 / (n_prev_bars + 1)
+        self._t0 = float(threshold)
+        self._lo, self._hi = bounds[0] * self._t0, bounds[1] * self._t0
+        self._exp_t = self._t0
+        self._ei = None  # EWMA of b*w per tick; None until the warm-up bar closes
+        super().__init__(symbol, threshold)
+
+    def _weight(self, price, qty, n_trades) -> float:
+        raise NotImplementedError
+
+    def reset(self):
+        self._clear()
+        self._ticks = 0
+        self._theta = 0.0
+
+    def state(self) -> dict:
+        return {"exp_t": self._exp_t, "ei": self._ei}
+
+    def load_state(self, st: dict):
+        self._exp_t, self._ei = st["exp_t"], st["ei"]
+
+    def update(self, ts, price, qty, n_trades, is_sell):
+        self._absorb(ts, price, qty, 1, n_trades, is_sell)
+        w = self._weight(price, qty, n_trades)
+        self._theta += -w if is_sell else w
+        self._ticks += n_trades
+
+        if self._ei is None:  # warm-up
+            target, theta = self._exp_t, self._ticks
+        else:
+            target, theta = self._exp_t * abs(self._ei), abs(self._theta)
+        if theta < target:
+            return []
+
+        self.threshold = target
+        n, a = self._ticks, self._alpha
+        obs = self._theta / n
+        self._ei = obs if self._ei is None else a * obs + (1 - a) * self._ei
+        self._exp_t = min(max(a * n + (1 - a) * self._exp_t, self._lo), self._hi)
+        bar = self._close()
+        self.reset()
+        return [bar]
+
+
+class TickImbalanceBarBuilder(_ImbalanceBarBuilder):
+    kind = "tick_imbalance"
+
+    def _weight(self, price, qty, n_trades):
+        return n_trades
+
+
+class VolumeImbalanceBarBuilder(_ImbalanceBarBuilder):
+    kind = "volume_imbalance"
+
+    def _weight(self, price, qty, n_trades):
+        return qty
+
+
+class DollarImbalanceBarBuilder(_ImbalanceBarBuilder):
+    kind = "dollar_imbalance"
+
+    def _weight(self, price, qty, n_trades):
+        return qty * price
+
+
 BUILDERS = {
     c.kind: c
     for c in (
         TickBarBuilder, VolumeBarBuilder, DollarBarBuilder,
         TickRunBarBuilder, VolumeRunBarBuilder, DollarRunBarBuilder,
+        TickImbalanceBarBuilder, VolumeImbalanceBarBuilder, DollarImbalanceBarBuilder,
     )
 }
 DEFAULT_KINDS = ("tick", "volume", "dollar")

@@ -1,0 +1,255 @@
+"""Local web UI over the recorded data: bar charts and backtests.
+
+Stdlib HTTP server bound to 127.0.0.1 (not reachable from other machines). `Api` holds the logic and is what the
+tests call; the handler only moves JSON. Bars built only from Parquet segments are cached (segments never change);
+anything that touched a WAL hour is rebuilt on every request, so the newest hour stays fresh.
+"""
+import json
+import logging
+import math
+import threading
+import time
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import numpy as np
+
+from ..backtest.data import KINDS, LoadStats, exchanges, load_bars, load_bars_all, recorded_range, recorded_symbols
+from ..backtest.engine import EXECUTIONS, backtest
+from ..backtest.scan import scan
+from ..backtest.strategies import SIDES, STRATEGIES
+
+log = logging.getLogger("tgbot.ui")
+
+STATIC = Path(__file__).with_name("static")
+FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+}
+
+
+def jsonable(v):
+    """numpy -> lists, NaN/inf -> None (JSON has neither)."""
+    if isinstance(v, np.ndarray):
+        if v.dtype.kind == "f":
+            return [x if math.isfinite(x) else None for x in v.tolist()]
+        return v.tolist()
+    if isinstance(v, dict):
+        return {k: jsonable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [jsonable(x) for x in v]
+    if isinstance(v, (np.floating, float)):
+        return float(v) if math.isfinite(v) else None
+    if isinstance(v, np.integer):
+        return int(v)
+    if isinstance(v, np.bool_):
+        return bool(v)
+    return v
+
+
+def _num(req: dict, key: str, default=None):
+    v = req.get(key, default)
+    if v is None or v == "":
+        return default
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        raise ValueError(f"{key} must be a number, got {v!r}") from None
+
+
+class Api:
+    def __init__(self, root, cache_size: int = 16):
+        self.root = root
+        self._cache: OrderedDict = OrderedDict()
+        self._cache_size = cache_size
+        self._lock = threading.Lock()
+
+    def meta(self) -> dict:
+        ex = {}
+        for e in exchanges(self.root):
+            start, end = recorded_range(self.root, e)
+            ex[e] = {"start": start, "end": end, "symbols": recorded_symbols(self.root, e)}
+        return {
+            "root": str(self.root),
+            "exchanges": ex,
+            "kinds": ["time", "tick", "volume", "dollar", "tick_run", "volume_run", "dollar_run", "tick_imbalance",
+                      "volume_imbalance", "dollar_imbalance"],
+            "sides": list(SIDES),
+            "executions": list(EXECUTIONS),
+            "strategies": [
+                {"name": s.name, "label": s.label, "family": s.family, "doc": s.doc,
+                 "params": [{"name": p.name, "default": p.default, "int": p.is_int, "min": p.min, "max": p.max}
+                            for p in s.params]}
+                for s in STRATEGIES.values()
+            ],
+        }
+
+    def _spec(self, req: dict) -> tuple:
+        """(exchange, start, end, kind, size mode, size) of a request, validated."""
+        exchange = req.get("exchange") or "binance_futures"
+        kind = req.get("kind") or "dollar"
+        if kind not in KINDS:
+            raise ValueError(f"unknown bar kind {kind!r}")
+        start, end = _num(req, "start"), _num(req, "end")
+        start, end = (None if start is None else int(start)), (None if end is None else int(end))
+        mode = req.get("size_mode") or "bars_per_day"
+        size = _num(req, "size")
+        if size is None or size <= 0:
+            raise ValueError("bar size must be a positive number")
+        if mode not in ("bars_per_day", "threshold"):
+            raise ValueError(f"unknown size mode {mode!r}")
+        return exchange, start, end, kind, mode, size
+
+    def _cached(self, key, build):
+        """build() -> (value, info, cacheable); results read only from segments are kept in a small LRU."""
+        with self._lock:
+            hit = self._cache.get(key)
+            if hit is not None:
+                self._cache.move_to_end(key)
+                return hit[0], {**hit[1], "cached": True}
+        value, info, cacheable = build()
+        if cacheable:
+            with self._lock:
+                self._cache[key] = (value, info)
+                while len(self._cache) > self._cache_size:
+                    self._cache.popitem(last=False)
+        return value, info
+
+    def bars(self, req: dict):
+        """(Bars, info) for the request's data fields, from the cache when possible."""
+        exchange, start, end, kind, mode, size = self._spec(req)
+        symbol = (req.get("symbol") or "").strip().upper()
+        if not symbol:
+            raise ValueError("symbol is required")
+
+        def build():
+            t0 = time.perf_counter()
+            stats = LoadStats()
+            bars = load_bars(self.root, exchange, symbol, start, end, kind,
+                             threshold=size if mode == "threshold" else None,
+                             bars_per_day=size if mode == "bars_per_day" else None, stats=stats)
+            info = {"exchange": exchange, "symbol": symbol, "kind": kind, "threshold": bars.threshold,
+                    "bars": len(bars), "trades": stats.trades, "hours": stats.hours, "gaps": stats.gaps,
+                    "missing_hours": len(stats.missing_hours), "wal_hours": stats.wal_hours,
+                    "seconds": round(time.perf_counter() - t0, 3), "cached": False}
+            log.info("%s %s %s bars: %d from %d trades in %.2f s", exchange, symbol, kind, len(bars), stats.trades,
+                     info["seconds"])
+            return bars, info, stats.from_segments_only
+
+        return self._cached((exchange, symbol, start, end, kind, mode, size), build)
+
+    def bars_all(self, req: dict):
+        """({SYMBOL: Bars}, info) for every recorded symbol, or the request's comma separated `symbols`."""
+        exchange, start, end, kind, mode, size = self._spec(req)
+        symbols = sorted({s.strip().upper() for s in (req.get("symbols") or "").split(",") if s.strip()}) or None
+
+        def build():
+            t0 = time.perf_counter()
+            stats = LoadStats()
+            bars = load_bars_all(self.root, exchange, symbols, start, end, kind,
+                                 threshold=size if mode == "threshold" else None,
+                                 bars_per_day=size if mode == "bars_per_day" else None, stats=stats)
+            info = {"exchange": exchange, "kind": kind, "symbols": len(bars), "trades": stats.trades,
+                    "hours": stats.hours, "gaps": stats.gaps, "missing_hours": len(stats.missing_hours),
+                    "seconds": round(time.perf_counter() - t0, 3), "cached": False,
+                    "per_symbol": {s: {"trades": st.trades, "gaps": st.gaps} for s, st in stats.symbols.items()}}
+            log.info("%s all symbols, %s bars: %d symbols from %d trades in %.2f s", exchange, kind, len(bars),
+                     stats.trades, info["seconds"])
+            return bars, info, stats.from_segments_only
+
+        return self._cached((exchange, tuple(symbols or ()), start, end, kind, mode, size, "all"), build)
+
+    def _engine_opts(self, req: dict) -> dict:
+        return dict(fee_bps=_num(req, "fee_bps", 5.0), slippage_bps=_num(req, "slippage_bps", 1.0),
+                    execution=req.get("execution") or "next_open", capital=_num(req, "capital", 10_000.0),
+                    leverage=_num(req, "leverage", 1.0))
+
+    def scan(self, req: dict) -> dict:
+        """The request's strategy on every symbol: one row of metrics per symbol plus a summary."""
+        name = req.get("strategy")
+        if name not in STRATEGIES:
+            raise ValueError(f"unknown strategy {name!r}")
+        bars, info = self.bars_all(req)
+        t0 = time.perf_counter()
+        out = scan(bars, STRATEGIES[name], req.get("params") or {}, req.get("side") or "long_short",
+                   int(_num(req, "min_bars", 50)), **self._engine_opts(req))
+        info = dict(info)
+        per_symbol = info.pop("per_symbol")
+        for r in out["rows"]:
+            r["agg_trades"] = per_symbol[r["symbol"]]["trades"]
+            r["gaps"] = per_symbol[r["symbol"]]["gaps"]
+        info["backtest_seconds"] = round(time.perf_counter() - t0, 3)
+        return jsonable({"info": info, **out})
+
+    def run(self, req: dict) -> dict:
+        """Bars, plus the strategy's signal and backtest when `strategy` is set."""
+        bars, info = self.bars(req)
+        out = {
+            "info": info,
+            "bars": {"t": bars.t_open, "tc": bars.t_close, "o": bars.open, "h": bars.high, "l": bars.low,
+                     "c": bars.close, "v": bars.volume, "n": bars.n_trades},
+            "signal": None,
+            "result": None,
+        }
+        name = req.get("strategy")
+        if name:
+            if name not in STRATEGIES:
+                raise ValueError(f"unknown strategy {name!r}")
+            if len(bars) < 2:
+                raise ValueError("not enough bars for a backtest: widen the range or make the bars smaller")
+            strat = STRATEGIES[name]
+            params = strat.resolve(req.get("params") or {})
+            sig = strat.run(bars, params, req.get("side") or "long_short")
+            res = backtest(bars, sig.position, **self._engine_opts(req))
+            out["signal"] = {"overlays": sig.overlays, "panel": sig.panel, "levels": list(sig.levels),
+                             "params": params}
+            out["result"] = {"equity": res.equity, "benchmark": res.benchmark, "position": res.position,
+                             "trades": res.trade_rows(), "metrics": res.metrics}
+        return jsonable(out)
+
+
+class Handler(BaseHTTPRequestHandler):
+    api: Api = None  # set by make_server
+
+    def log_message(self, fmt, *args):
+        log.debug("%s " + fmt, self.address_string(), *args)
+
+    def _send(self, code: int, body: bytes, ctype: str):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code: int, obj):
+        self._send(code, json.dumps(obj, allow_nan=False).encode(), "application/json")
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/api/meta":
+            return self._json(200, jsonable(self.api.meta()))
+        if path in FILES:
+            name, ctype = FILES[path]
+            return self._send(200, (STATIC / name).read_bytes(), ctype)
+        self._json(404, {"error": "not found"})
+
+    def do_POST(self):
+        routes = {"/api/run": self.api.run, "/api/scan": self.api.scan}
+        if self.path not in routes:
+            return self._json(404, {"error": "not found"})
+        try:
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            self._json(200, routes[self.path](req))
+        except ValueError as e:
+            self._json(400, {"error": str(e)})
+        except Exception as e:  # keep serving; the traceback goes to the console
+            log.exception("request failed")
+            self._json(500, {"error": f"{type(e).__name__}: {e}"})
+
+
+def make_server(root, host: str = "127.0.0.1", port: int = 8050) -> ThreadingHTTPServer:
+    handler = type("BoundHandler", (Handler,), {"api": Api(root)})
+    return ThreadingHTTPServer((host, port), handler)

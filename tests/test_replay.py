@@ -100,7 +100,8 @@ def test_replay_pushes_in_order_and_counts_unrouted():
 
 def test_record_then_replay_reproduces_live_bars_exactly(tmp_path):
     thresholds, trades = gen(12, 6000, seed=7)
-    kinds = ("tick", "volume", "dollar", "tick_run", "volume_run", "dollar_run")
+    kinds = ("tick", "volume", "dollar", "tick_run", "volume_run", "dollar_run", "tick_imbalance",
+             "volume_imbalance", "dollar_imbalance")
 
     live_out, tap = queue.SimpleQueue(), queue.SimpleQueue()
     live = Worker(0, thresholds, live_out, kinds, tap)  # never started, driven inline like pipeline_load

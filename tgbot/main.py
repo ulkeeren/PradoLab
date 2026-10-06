@@ -23,7 +23,8 @@ def parse_args(argv=None):
     p.add_argument("--top", type=int, default=0, help="only the N most liquid symbols (0 = all)")
     p.add_argument("--tradfi", action="store_true", help="also include Binance TradFi perps (gold, oil, equities, ETFs)")
     p.add_argument("--bars", default="tick,volume,dollar",
-                   help="bar kinds: tick,volume,dollar,tick_run,volume_run,dollar_run")
+                   help="bar kinds: tick,volume,dollar, tick_run,volume_run,dollar_run, "
+                        "tick_imbalance,volume_imbalance,dollar_imbalance")
     p.add_argument("--bars-per-day", type=int, default=50, help="target bars/day/symbol used to derive thresholds")
     p.add_argument("--workers", type=int, default=4, help="worker threads (each owns a fixed set of symbols)")
     p.add_argument("--streams-per-conn", type=int, default=200, help="symbols per websocket connection (max 1024)")

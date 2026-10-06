@@ -178,7 +178,7 @@ def main():
     # 6. bars: bytes per row (generate plenty of bars by using tiny thresholds)
     bars = []
     for sym, th in list(universe.items()):
-        builders = [BUILDERS[k](sym, th.for_kind(k) / 100 if not k.endswith("_run") else max(5.0, th.tick / 100)) for k in BUILDERS]
+        builders = [BUILDERS[k](sym, th.for_kind(k) / 100 if not k.endswith(("_run", "_imbalance")) else max(5.0, th.tick / 100)) for k in BUILDERS]
         for it in (i for i in items_time if i[0] == sym):
             for b in builders:
                 bars += b.update(it[6], it[2], it[3], it[5] - it[4] + 1, it[7])
