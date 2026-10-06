@@ -74,9 +74,9 @@ def test_uncompacted_wal_hour_is_replayed_and_missing_hour_skipped(tmp_path):
 
 def test_compact_closed_skips_current_hour_and_existing_segments(tmp_path):
     WalWriter(tmp_path, EX, fsync=False).write([trade("A", 1, T0 + 1), trade("A", 2, T0 + HOUR_MS + 1)])
-    done = compact_closed(tmp_path, EX, now_ms=T0 + HOUR_MS + 5)  # second hour is still open
+    done = compact_closed(tmp_path, EX, now_ms=T0 + HOUR_MS + 5, grace_ms=0)  # second hour is still open
     assert list(done) == [T0] and os.path.exists(segment_path(tmp_path, EX, T0))
-    assert compact_closed(tmp_path, EX, now_ms=T0 + 5 * HOUR_MS) == {T0 + HOUR_MS: 1}  # first already has a segment
+    assert compact_closed(tmp_path, EX, now_ms=T0 + 5 * HOUR_MS, grace_ms=0) == {T0 + HOUR_MS: 1}  # first already has a segment
     assert os.path.exists(wal_path(tmp_path, EX, T0))  # WAL never deleted unless asked
 
 

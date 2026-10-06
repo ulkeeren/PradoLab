@@ -14,7 +14,7 @@ import numpy as np
 import pyarrow.parquet as pq
 
 from ..record.store import order_rows, segment_path
-from ..record.wal import HOUR_MS, ReadStats, hour_start, read_wal, wal_path
+from ..record.wal import HOUR_MS, ReadStats, hour_start, read_wal_hour, wal_files
 
 log = logging.getLogger("tgbot.replay")
 
@@ -51,8 +51,8 @@ def iter_segment(path, symbols=None, start_ms=None, end_ms=None):
     yield from zip(*cols)
 
 
-def _wal_rows(path, symbols, start_ms, end_ms, rstats):
-    rows = [r for r in read_wal(path, rstats)
+def _wal_rows(root, exchange, hour, symbols, start_ms, end_ms, rstats):
+    rows = [r for r in read_wal_hour(root, exchange, hour, rstats)
             if (not symbols or r[0] in symbols) and (start_ms is None or r[6] >= start_ms) and (end_ms is None or r[6] < end_ms)]
     return order_rows(rows)
 
@@ -70,13 +70,13 @@ def trade_stream(root, exchange, symbols=None, start_ms=None, end_ms=None, stats
     hour = hour_start(start_ms)
     while hour < end_ms:
         seg = segment_path(root, exchange, hour)
-        wal = wal_path(root, exchange, hour)
+        wals = wal_files(root, exchange, hour)
         if os.path.exists(seg):
             stats.segments += 1
             it = iter_segment(seg, symbols, start_ms, end_ms)
-        elif os.path.exists(wal):
+        elif wals:
             stats.wal_hours += 1
-            it = iter(_wal_rows(wal, symbols, start_ms, end_ms, ReadStats()))
+            it = iter(_wal_rows(root, exchange, hour, symbols, start_ms, end_ms, ReadStats()))
         else:
             stats.missing_hours.append(hour)
             (log.warning if len(stats.missing_hours) <= 10 else log.debug)("no data for hour starting %d (ms); skipping", hour)

@@ -14,7 +14,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .wal import HOUR_MS, ReadStats, hour_start, read_wal, wal_path
+from .wal import HOUR_MS, ReadStats, hour_start, read_wal_hour, wal_files
 
 log = logging.getLogger("tgbot.record")
 
@@ -60,33 +60,39 @@ def write_segment(rows: list, path: str) -> int:
 
 def compact_hour(root, exchange: str, hour_ms: int, delete_wal: bool = False) -> int:
     """WAL hour -> Parquet segment. Returns rows written (0 if there is no WAL). Never deletes the WAL unless asked."""
-    wal = wal_path(root, exchange, hour_ms)
-    if not os.path.exists(wal):
+    wals = wal_files(root, exchange, hour_ms)
+    if not wals:
         return 0
     stats = ReadStats()
-    rows = list(read_wal(wal, stats))
+    rows = list(read_wal_hour(root, exchange, hour_ms, stats))
     n = write_segment(rows, segment_path(root, exchange, hour_ms))
-    log.info("compacted %s: %d rows (%d corrupt frames, %d torn tails)", wal, n, stats.corrupt_frames, stats.truncated_tails)
+    log.info("compacted %d WAL file(s) of hour %d: %d unique rows from %d (%d corrupt frames, %d torn tails)",
+             len(wals), hour_ms, n, stats.rows, stats.corrupt_frames, stats.truncated_tails)
     if delete_wal and n:
-        os.remove(wal)
+        for w in wals:
+            os.remove(w)
     return n
 
 
-def compact_closed(root, exchange: str, now_ms: int | None = None, delete_wal: bool = False) -> dict:
-    """Compact every WAL hour strictly before the current UTC hour that has no segment yet."""
+def compact_closed(root, exchange: str, now_ms: int | None = None, delete_wal: bool = False,
+                   grace_ms: int = 300_000) -> dict:
+    """Compact every WAL hour that ended at least `grace_ms` ago and has no segment yet.
+
+    The grace period lets an overlapping recorder (reload handover) finish writing the hour's last frames.
+    """
     now_ms = int(time.time() * 1000) if now_ms is None else now_ms
-    current = hour_start(now_ms)
     out = {}
+    hours = set()
     base = os.path.join(root, "wal", f"exchange={exchange}")
     for dirpath, _, files in os.walk(base):
+        m = re.search(r"date=(\d{4}-\d\d-\d\d)", dirpath)
         for fn in files:
-            m = re.search(r"date=(\d{4}-\d\d-\d\d)", dirpath)
-            h = re.fullmatch(r"hour=(\d\d)\.wal", fn)
-            if not (m and h):
-                continue
-            dt = datetime.strptime(f"{m.group(1)} {h.group(1)}", "%Y-%m-%d %H").replace(tzinfo=timezone.utc)
-            hour_ms = int(dt.timestamp() * 1000)
-            if hour_ms >= current or os.path.exists(segment_path(root, exchange, hour_ms)):
-                continue
-            out[hour_ms] = compact_hour(root, exchange, hour_ms, delete_wal)
+            h = re.fullmatch(r"hour=(\d\d)(?:\.[A-Za-z0-9_-]+)?\.wal", fn)
+            if m and h:
+                dt = datetime.strptime(f"{m.group(1)} {h.group(1)}", "%Y-%m-%d %H").replace(tzinfo=timezone.utc)
+                hours.add(int(dt.timestamp() * 1000))
+    for hour_ms in sorted(hours):
+        if hour_ms + HOUR_MS + grace_ms > now_ms or os.path.exists(segment_path(root, exchange, hour_ms)):
+            continue
+        out[hour_ms] = compact_hour(root, exchange, hour_ms, delete_wal)
     return out

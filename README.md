@@ -54,3 +54,22 @@ python -m tgbot.replay --root C:\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-1
 ```
 
 Keep the data directory outside OneDrive. Why files and not a database server: `docs/db_decision.md`; sizes and cloud cost: `docs/storage_cost.md`.
+
+## Running the recorder long term
+
+```bash
+python -m tgbot.supervisor --root E:\tgdata -- --tradfi --quiet-bars      # keeps one recorder alive, restarts on crash
+python -m tgbot.ctl status --root E:\tgdata                              # heartbeat of every recorder process
+python -m tgbot.ctl reload --root E:\tgdata                              # after a code update: zero-gap handover
+python -m tgbot.ctl stop   --root E:\tgdata                              # graceful stop (flushes queues and the WAL)
+python -m tgbot.record compact --root E:\tgdata                          # closed hours (+5 min grace) -> Parquet
+```
+
+- The symbol universe is re-read every 30 min (`--refresh-min`); new listings get their own websocket connection,
+  symbols missing twice in a row are dropped on the next reconnect. Changes are appended to
+  `meta/exchange=<id>/universe-changes.jsonl` and a fresh `thresholds-*.json` is written.
+- `reload` starts a second recorder next to the running one (separate tagged WAL file), waits until all its
+  connections are up and trades are being written, then stops the old one gracefully. The overlap is de-duplicated on
+  compaction and replay. Tested: no `agg_id` gaps across a handover.
+- Taking over an older recorder that has no control channel: `--retire-pid <pid>` on the supervisor.
+- Control files live in `<root>/control/` (`stop`, `stop-<pid>`, `supervisor-stop`, `reload`, `status-<pid>.json`).

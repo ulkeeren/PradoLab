@@ -10,10 +10,10 @@ log = logging.getLogger("tgbot.record")
 
 
 class TradeRecorder(threading.Thread):
-    def __init__(self, root, exchange: str, batch_rows: int = 5000, flush_s: float = 1.0, fsync: bool = True):
+    def __init__(self, root, exchange: str, batch_rows: int = 5000, flush_s: float = 1.0, fsync: bool = True, tag: str = ""):
         super().__init__(name="recorder", daemon=True)
         self.q: queue.SimpleQueue = queue.SimpleQueue()
-        self.writer = WalWriter(root, exchange, fsync=fsync)
+        self.writer = WalWriter(root, exchange, fsync=fsync, tag=tag)
         self.batch_rows, self.flush_s = batch_rows, flush_s
         self.written = self.failed = 0
 

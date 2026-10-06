@@ -22,6 +22,7 @@ class FeedStats:
         self.clock_offset_ms = clock_offset_ms
         self.msgs = 0
         self.reconnects = 0
+        self.bad_msgs = 0
         self.lag_ms: list[float] = []  # local receive time - exchange event time
 
     def drain_lag(self) -> list[float]:
@@ -33,11 +34,20 @@ class FeedShard:
     def __init__(self, shard_id: int, symbols: list[str], routes: dict, stats: FeedStats):
         """`routes` maps SYMBOL -> queue of the worker owning it."""
         self.shard_id = shard_id
-        self.symbols = symbols
+        self.symbols = list(symbols)
         self.routes = routes
         self.stats = stats
+        self.connected = False
+
+    @property
+    def url(self) -> str:
         # Always the /stream endpoint (even for 1 symbol) so messages are always wrapped in {"stream","data"}.
-        self.url = WS_BASE + "/".join(f"{s.lower()}@aggTrade" for s in symbols)
+        return WS_BASE + "/".join(f"{s.lower()}@aggTrade" for s in self.symbols)
+
+    def drop_symbols(self, symbols):
+        """Stop subscribing to these on the next (re)connect; the live connection keeps carrying them until then."""
+        gone = set(symbols)
+        self.symbols = [s for s in self.symbols if s not in gone]
 
     def _handle(self, raw):
         d = json.loads(raw).get("data")
@@ -51,18 +61,26 @@ class FeedShard:
     async def run(self):
         backoff = 1.0
         while True:
+            if not self.symbols:
+                log.info("shard %d has no symbols left, exiting", self.shard_id)
+                return
             try:
                 async with connect(self.url, max_size=None) as ws:
                     log.info("shard %d connected (%d streams)", self.shard_id, len(self.symbols))
+                    self.connected = True
                     backoff = 1.0
                     async for raw in ws:
-                        self._handle(raw)
+                        try:
+                            self._handle(raw)
+                        except (ValueError, KeyError):
+                            self.stats.bad_msgs += 1
             except asyncio.CancelledError:
                 raise
             except (WebSocketException, OSError, TimeoutError) as e:
                 log.warning("shard %d dropped: %r; reconnecting in %.0fs", self.shard_id, e, backoff)
             else:
                 log.warning("shard %d closed by server; reconnecting", self.shard_id)
+            self.connected = False
             self.stats.reconnects += 1
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 30.0)

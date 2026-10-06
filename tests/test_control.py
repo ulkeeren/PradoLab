@@ -1,0 +1,77 @@
+import os
+import time
+
+from tgbot.control import Control, is_healthy, read_status, touch
+from tgbot.feed import FeedShard, FeedStats
+from tgbot.record.store import compact_closed
+from tgbot.record.wal import HOUR_MS, WalWriter, wal_files, wal_path
+from tgbot.refresh import plan_refresh
+from tgbot.replay.source import trade_stream
+
+EX = "testex"
+T0 = 1_700_000_000_000 // HOUR_MS * HOUR_MS
+
+
+def trade(sym, agg, ts):
+    return (sym, agg, 100.0, 1.0, agg * 10, agg * 10, ts, False)
+
+
+def test_plan_refresh_adds_immediately_and_removes_only_after_two_misses():
+    tracked = {"A", "B", "C"}
+    added, removed, absent = plan_refresh(tracked, {"A", "B", "C", "D"}, {})
+    assert (added, removed, absent) == (["D"], [], {})
+    added, removed, absent = plan_refresh(tracked, {"A", "B"}, {})  # C missing once
+    assert (added, removed, absent) == ([], [], {"C": 1})
+    added, removed, absent = plan_refresh(tracked, {"A", "B", "C"}, absent)  # C is back: counter resets
+    assert (added, removed, absent) == ([], [], {})
+    _, _, absent = plan_refresh(tracked, {"A", "B"}, {})
+    added, removed, absent = plan_refresh(tracked, {"A", "B"}, absent)  # missing twice in a row
+    assert removed == ["C"] and absent == {}
+
+
+def test_stop_requests_only_affect_processes_started_before_them(tmp_path):
+    older = Control(tmp_path, pid=111)
+    assert not older.stop_requested()
+    time.sleep(0.05)
+    touch(os.path.join(older.dir, "stop-111"))
+    assert older.stop_requested()
+    assert not Control(tmp_path, pid=222).stop_requested()  # stop-111 is not for pid 222
+    touch(os.path.join(older.dir, "stop"))
+    assert older.stop_requested()
+    os.utime(os.path.join(older.dir, "stop"), (time.time() - 3600, time.time() - 3600))
+    assert not Control(tmp_path, pid=333).stop_requested()  # an old stop file must not stop a fresh process
+
+
+def test_status_roundtrip_and_health(tmp_path):
+    c = Control(tmp_path, pid=42)
+    c.write_status({"tag": "A", "shards_total": 4, "shards_connected": 4, "recorded": 10})
+    st = read_status(tmp_path, 42)
+    assert st["pid"] == 42 and is_healthy(st)
+    assert not is_healthy({**st, "shards_connected": 3})
+    assert not is_healthy({**st, "recorded": 0})
+    assert not is_healthy(st, now=st["updated"] + 60)  # stale heartbeat
+    assert not is_healthy(None)
+    c.clear_status()
+    assert read_status(tmp_path, 42) is None
+
+
+def test_feed_shard_drop_symbols_changes_next_connect_url():
+    sh = FeedShard(0, ["BTCUSDT", "ETHUSDT", "XRPUSDT"], {}, FeedStats())
+    assert "ethusdt@aggTrade" in sh.url
+    sh.drop_symbols(["ETHUSDT"])
+    assert sh.symbols == ["BTCUSDT", "XRPUSDT"] and "ethusdt" not in sh.url
+
+
+def test_two_overlapping_recorders_merge_and_dedupe(tmp_path):
+    rows_a = [trade("A", i, T0 + i) for i in range(1, 6)]
+    rows_b = [trade("A", i, T0 + i) for i in range(4, 9)]  # B started while A was still running: 4,5 overlap
+    WalWriter(tmp_path, EX, fsync=False).write(rows_a)  # an untagged (older) recorder
+    WalWriter(tmp_path, EX, fsync=False, tag="A").write(rows_a[2:])
+    WalWriter(tmp_path, EX, fsync=False, tag="B").write(rows_b)
+    assert len(wal_files(tmp_path, EX, T0)) == 3 and wal_path(tmp_path, EX, T0, "B") in wal_files(tmp_path, EX, T0)
+    # uncompacted: replay reads all files, de-duplicated and ordered
+    assert [r[1] for r in trade_stream(tmp_path, EX, start_ms=T0, end_ms=T0 + HOUR_MS)] == list(range(1, 9))
+    # compaction waits for the grace period, then merges everything into one segment
+    assert compact_closed(tmp_path, EX, now_ms=T0 + HOUR_MS + 60_000) == {}
+    assert compact_closed(tmp_path, EX, now_ms=T0 + HOUR_MS + 400_000) == {T0: 8}
+    assert [r[1] for r in trade_stream(tmp_path, EX, start_ms=T0, end_ms=T0 + HOUR_MS)] == list(range(1, 9))

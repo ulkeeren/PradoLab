@@ -1,0 +1,145 @@
+"""Keeps one recorder process alive and hands over to a fresh one without a gap.
+
+    python -m tgbot.supervisor --root E:\\tgdata -- --tradfi --quiet-bars
+    python -m tgbot.supervisor --root E:\\tgdata --retire-pid 5420 -- --tradfi --quiet-bars
+
+- crash / unexpected exit: restart with backoff
+- `python -m tgbot.ctl reload`: start a second recorder next to the running one (each writes its own tagged WAL
+  file), wait until it is healthy, then stop the old one gracefully. The overlap is de-duplicated when the hour
+  is compacted or replayed. Use this after updating the code.
+- `python -m tgbot.ctl stop`: stop the child gracefully, then exit.
+- `--retire-pid`: take over from an already running recorder that has no control channel (older version):
+  once the first child is healthy, that process is terminated.
+Everything after `--` is passed to `python -m tgbot`.
+"""
+import argparse
+import logging
+import os
+import signal
+import subprocess
+import sys
+import time
+
+from .control import Control, is_healthy, mtime, read_status, touch
+
+log = logging.getLogger("tgbot.supervisor")
+TAGS = ("A", "B")
+
+
+class Child:
+    def __init__(self, proc: subprocess.Popen, tag: str):
+        self.proc, self.tag = proc, tag
+
+    @property
+    def pid(self) -> int:
+        return self.proc.pid
+
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
+
+def start_child(root, exchange, extra, tag) -> Child:
+    logs = os.path.join(root, "logs")
+    os.makedirs(logs, exist_ok=True)
+    logfile = open(os.path.join(logs, f"tgbot-{tag}-{time.strftime('%Y%m%dT%H%M%S')}.log"), "ab")
+    cmd = [sys.executable, "-m", "tgbot", "--record", root, "--exchange-id", exchange, "--writer-tag", tag, *extra]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=logfile, creationflags=flags)
+    log.info("started recorder pid %d (tag %s)", proc.pid, tag)
+    return Child(proc, tag)
+
+
+def wait_healthy(root, child: Child, timeout_s: float = 240.0) -> bool:
+    end = time.time() + timeout_s
+    while time.time() < end:
+        if not child.alive():
+            log.error("recorder pid %d exited with code %s before becoming healthy", child.pid, child.proc.returncode)
+            return False
+        if is_healthy(read_status(root, child.pid)):
+            return True
+        time.sleep(2)
+    log.error("recorder pid %d not healthy after %.0fs", child.pid, timeout_s)
+    return False
+
+
+def stop_child(root, child: Child, timeout_s: float = 90.0) -> None:
+    """Graceful stop through the control directory; terminate only if it does not exit in time."""
+    touch(os.path.join(root, "control", f"stop-{child.pid}"))
+    try:
+        child.proc.wait(timeout_s)
+        log.info("recorder pid %d stopped gracefully (exit %s)", child.pid, child.proc.returncode)
+    except subprocess.TimeoutExpired:
+        log.error("recorder pid %d did not stop in %.0fs, terminating", child.pid, timeout_s)
+        child.proc.terminate()
+
+
+def other_tag(tag: str) -> str:
+    return TAGS[1] if tag == TAGS[0] else TAGS[0]
+
+
+def main():
+    argv = sys.argv[1:]
+    extra = argv[argv.index("--") + 1:] if "--" in argv else []
+    p = argparse.ArgumentParser(prog="tgbot.supervisor")
+    p.add_argument("--root", required=True)
+    p.add_argument("--exchange-id", default="binance_futures")
+    p.add_argument("--retire-pid", type=int, help="terminate this older recorder once the first child is healthy")
+    p.add_argument("--poll", type=float, default=2.0)
+    args = p.parse_args(argv[: argv.index("--")] if "--" in argv else argv)
+
+    root = args.root
+    ctl = Control(root)  # also creates the control directory; its `started` is our start time
+    os.makedirs(os.path.join(root, "logs"), exist_ok=True)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+                        handlers=[logging.FileHandler(os.path.join(root, "logs", "supervisor.log"), encoding="utf-8"),
+                                  logging.StreamHandler()])
+    log.info("supervisor pid %d, root %s, args %s", os.getpid(), root, extra)
+
+    stop_file = os.path.join(ctl.dir, "supervisor-stop")
+    reload_file = os.path.join(ctl.dir, "reload")
+    handled_reload = max(mtime(reload_file), ctl.started)
+    tag = TAGS[0]
+    child = start_child(root, args.exchange_id, extra, tag)
+    if args.retire_pid:
+        if wait_healthy(root, child):
+            log.info("new recorder is healthy, retiring old pid %d", args.retire_pid)
+            try:
+                os.kill(args.retire_pid, signal.SIGTERM)
+            except OSError as e:
+                log.warning("could not terminate pid %d: %r", args.retire_pid, e)
+        else:
+            log.error("new recorder is not healthy, leaving old pid %d running", args.retire_pid)
+    backoff = 5.0
+
+    while True:
+        time.sleep(args.poll)
+        if mtime(stop_file) > ctl.started:
+            log.info("supervisor-stop requested")
+            if child.alive():
+                stop_child(root, child)
+            break
+        if not child.alive():
+            log.error("recorder pid %d exited (code %s), restarting in %.0fs", child.pid, child.proc.returncode, backoff)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 120.0)
+            tag = other_tag(child.tag)
+            child = start_child(root, args.exchange_id, extra, tag)
+            continue
+        if mtime(reload_file) > handled_reload:
+            handled_reload = mtime(reload_file)
+            log.info("reload requested: starting a second recorder alongside pid %d", child.pid)
+            new = start_child(root, args.exchange_id, extra, other_tag(child.tag))
+            if wait_healthy(root, new):
+                old, child = child, new
+                backoff = 5.0
+                stop_child(root, old)
+                log.info("handover complete: pid %d (tag %s) is now the recorder", child.pid, child.tag)
+            else:
+                log.error("reload failed, keeping pid %d", child.pid)
+                if new.alive():
+                    new.proc.terminate()
+    log.info("supervisor exiting")
+
+
+if __name__ == "__main__":
+    main()
