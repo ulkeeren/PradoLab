@@ -50,29 +50,42 @@ E[T], clamped to 0.1-10x the initial one; on real data it often drifts to a boun
 ## Charts and backtests
 
 ```bash
-python -m tgbot.ui --root E:	gdata --open          # http://127.0.0.1:8050: bar charts, strategies, backtests
+python -m tgbot.ui --root E:\tgdata --open          # http://127.0.0.1:8050: bar charts, strategies, backtests
 python -m tgbot.backtest --list                    # strategies and their parameters
-python -m tgbot.backtest --root E:	gdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --strategy sma_cross -p fast=10 -p slow=40
-python -m tgbot.backtest --root E:	gdata --symbol BTCUSDT --strategy rsi -p n=7,14 -p lower=20,30   # grid, sorted by Sharpe
-python -m tgbot.backtest --root E:	gdata --symbol all --strategy ema_cross                         # every recorded symbol
+python -m tgbot.backtest --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --strategy sma_cross -p fast=10 -p slow=40
+python -m tgbot.backtest --root E:\tgdata --symbol BTCUSDT --strategy rsi -p n=7,14 -p lower=20,30   # grid, sorted by Sharpe
+python -m tgbot.backtest --root E:\tgdata --symbol all --strategy ema_cross                         # every recorded symbol
 ```
 
 - `tgbot/backtest/data.py` – recorded trades -> the live bar builders (plus time bars), one pass per hour for all symbols
 - `tgbot/backtest/strategies.py` – SMA/EMA crossover, MACD, Donchian breakout (trend); Bollinger, RSI, z-score
   (mean reversion). A strategy returns a target position per bar; tests re-run each one on truncated bars to prove it
   never looks ahead.
-- `tgbot/backtest/engine.py` – fills a signal at the next bar's open, fee and slippage per fill, flips as two trades;
-  no funding or liquidation. `scan.py` runs one strategy on every symbol.
+- `tgbot/backtest/engine.py` – fills a signal at the next bar's open, fee and slippage per fill, flips as two trades,
+  funding at every settlement, liquidation at Binance's maintenance margin (cross or isolated, on the mark price),
+  position limits of the leverage tier. `scan.py` runs one strategy on every symbol.
 - Bar size is an explicit threshold or a bars-per-day target; the target is derived from the selected range itself
   (mild look-ahead), use a threshold when that matters.
 - The UI is a stdlib server bound to 127.0.0.1; the chart library (lightweight-charts) loads from unpkg.
+
+Funding and liquidation need Binance's funding settlements, 1-minute mark prices and maintenance-margin brackets for
+the backtested range (`tgbot/record/futures.py`; stored under `<root>/futures/`, reruns only fetch what is missing):
+
+```bash
+python -m tgbot.record futures --root E:\tgdata                                  # the recording's range and symbols
+python -m tgbot.record futures --root E:\tgdata --exchange binance_futures_hist  # the imported history
+python -m tgbot.backtest --root E:\tgdata --symbol all --strategy ema_cross --leverage 10 --size 0.2 --margin isolated
+```
+
+Without that data funding is left out, liquidations are checked on trade prices with a 2.5% maintenance rate, and
+the output says so. "Before costs" in the results adds fees, slippage, funding and liquidation losses back.
 
 Three hours of recordings are too little for most strategies. Binance publishes every day's aggTrades; this imports
 them into `exchange=binance_futures_hist` (same layout, checked against the published SHA-256, about 15 MB/day for BTC):
 
 ```bash
-python -m tgbot.record vision --root E:	gdata --symbols BTCUSDT,ETHUSDT --start 2026-09-01 --end 2026-10-01
-python -m tgbot.backtest --root E:	gdata --exchange binance_futures_hist --symbol BTCUSDT --strategy donchian
+python -m tgbot.record vision --root E:\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-09-01 --end 2026-10-01
+python -m tgbot.backtest --root E:\tgdata --exchange binance_futures_hist --symbol BTCUSDT --strategy donchian
 ```
 
 ## Record and replay

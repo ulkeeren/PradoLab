@@ -43,14 +43,24 @@
         <label>Fee (bps) <input id="fee_bps" type="number" step="any" min="0" value="5"></label>
         <label>Slippage (bps) <input id="slippage_bps" type="number" step="any" min="0" value="1"></label>
         <label>Fill at <select id="execution"></select></label>
-        <label>Leverage <input id="leverage" type="number" step="any" min="0" value="1"></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Account</legend>
+      <div class="grid2">
+        <label>Leverage <input id="leverage" type="number" step="any" min="1" value="1"></label>
+        <label>Margin <select id="margin"></select></label>
+        <label>Margin used (% equity) <input id="size_pct" type="number" step="any" min="1" max="100" value="100"></label>
+        <label class="check"><input id="funding" type="checkbox" checked> Funding</label>
       </div>
       <button type="submit" class="primary" id="run">Run backtest</button>
       <button type="button" id="scan_all">Run on all symbols</button>
     </fieldset>
   </form>
-  <p class="hint">Root: <span id="root"></span><br>Fee and slippage apply to every fill. A signal at a bar's close
-    fills at the next bar's open unless "Fill at" says otherwise. Funding is not modelled.</p>
+  <p class="hint">Root: <span id="root"></span><br>Position notional = margin used × leverage. Fee and slippage apply
+    to every fill; a signal at a bar's close fills at the next bar's open unless "Fill at" says otherwise. Funding is
+    paid at each settlement; positions are liquidated at Binance's maintenance margin, on the mark price. Both need
+    <code>python -m tgbot.record futures</code> for the range.</p>
 </aside>
 <main>
   <div id="status">Loading…</div>

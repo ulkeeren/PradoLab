@@ -16,7 +16,8 @@ from pathlib import Path
 import numpy as np
 
 from ..backtest.data import KINDS, LoadStats, exchanges, load_bars, load_bars_all, recorded_range, recorded_symbols
-from ..backtest.engine import EXECUTIONS, backtest
+from ..backtest.engine import EXECUTIONS, MARGINS, backtest
+from ..backtest.market import load_markets, market_for
 from ..backtest.scan import scan
 from ..backtest.strategies import SIDES, STRATEGIES
 
@@ -78,6 +79,7 @@ class Api:
                       "volume_imbalance", "dollar_imbalance"],
             "sides": list(SIDES),
             "executions": list(EXECUTIONS),
+            "margins": list(MARGINS),
             "strategies": [
                 {"name": s.name, "label": s.label, "family": s.family, "doc": s.doc,
                  "params": [{"name": p.name, "default": p.default, "int": p.is_int, "min": p.min, "max": p.max}
@@ -164,7 +166,8 @@ class Api:
     def _engine_opts(self, req: dict) -> dict:
         return dict(fee_bps=_num(req, "fee_bps", 5.0), slippage_bps=_num(req, "slippage_bps", 1.0),
                     execution=req.get("execution") or "next_open", capital=_num(req, "capital", 10_000.0),
-                    leverage=_num(req, "leverage", 1.0))
+                    leverage=_num(req, "leverage", 1.0), size=_num(req, "size_pct", 100.0) / 100,
+                    margin=req.get("margin") or "cross")
 
     def scan(self, req: dict) -> dict:
         """The request's strategy on every symbol: one row of metrics per symbol plus a summary."""
@@ -173,8 +176,13 @@ class Api:
             raise ValueError(f"unknown strategy {name!r}")
         bars, info = self.bars_all(req)
         t0 = time.perf_counter()
+        nonempty = [b for b in bars.values() if len(b)]
+        markets = load_markets(self.root, info["exchange"], list(bars),
+                               min((int(b.t_open[0]) for b in nonempty), default=0),
+                               max((int(b.t_close[-1]) for b in nonempty), default=0),
+                               funding=req.get("funding", True) is not False)
         out = scan(bars, STRATEGIES[name], req.get("params") or {}, req.get("side") or "long_short",
-                   int(_num(req, "min_bars", 50)), **self._engine_opts(req))
+                   int(_num(req, "min_bars", 50)), markets=markets, **self._engine_opts(req))
         info = dict(info)
         per_symbol = info.pop("per_symbol")
         for r in out["rows"]:
@@ -202,7 +210,8 @@ class Api:
             strat = STRATEGIES[name]
             params = strat.resolve(req.get("params") or {})
             sig = strat.run(bars, params, req.get("side") or "long_short")
-            res = backtest(bars, sig.position, **self._engine_opts(req))
+            market = market_for(self.root, info["exchange"], bars, funding=req.get("funding", True) is not False)
+            res = backtest(bars, sig.position, market=market, **self._engine_opts(req))
             out["signal"] = {"overlays": sig.overlays, "panel": sig.panel, "levels": list(sig.levels),
                              "params": params}
             out["result"] = {"equity": res.equity, "benchmark": res.benchmark, "position": res.position,

@@ -5,6 +5,10 @@
 Many combinations tried on one sample will find something that looks good by chance: check the winner on a range it
 was not picked on. `--symbol all` (or a comma list) runs one parameter set on every recorded symbol instead, each
 sized to its own bars-per-day. `--list` prints the strategies and their parameters. The web UI is `python -m tgbot.ui`.
+
+Funding and liquidation use the data of `python -m tgbot.record futures` (run it for the same range first); without
+it funding is left out and liquidations are checked on trade prices with a default maintenance rate, and the output
+says so. `--leverage`, `--size` (share of equity used as margin) and `--margin cross|isolated` set the account.
 """
 import argparse
 import itertools
@@ -14,12 +18,13 @@ import time
 
 from ..replay.__main__ import parse_ts
 from .data import KINDS, LoadStats, load_bars, load_bars_all
-from .engine import EXECUTIONS, backtest
+from .engine import EXECUTIONS, MARGINS, backtest
+from .market import load_markets, market_for
 from .scan import scan
 from .strategies import SIDES, STRATEGIES
 
-PCT = {"total_return", "benchmark_return", "max_drawdown", "win_rate", "avg_trade", "best_trade", "worst_trade",
-       "exposure"}
+PCT = {"total_return", "benchmark_return", "return_before_costs", "max_drawdown", "win_rate", "avg_trade",
+       "best_trade", "worst_trade", "exposure"}
 
 
 def fmt(key: str, v) -> str:
@@ -68,7 +73,10 @@ def main():
     p.add_argument("--fee-bps", type=float, default=5.0, help="per fill, on notional (Binance USDT-M taker: 5)")
     p.add_argument("--slippage-bps", type=float, default=1.0)
     p.add_argument("--execution", default="next_open", choices=EXECUTIONS)
-    p.add_argument("--leverage", type=float, default=1.0)
+    p.add_argument("--leverage", type=float, default=1.0, help="Binance leverage setting")
+    p.add_argument("--size", type=float, default=1.0, help="share of equity used as margin per position (0-1]")
+    p.add_argument("--margin", default="cross", choices=MARGINS)
+    p.add_argument("--no-funding", action="store_true", help="leave funding payments out")
     p.add_argument("--capital", type=float, default=10_000.0)
     p.add_argument("--min-bars", type=int, default=50, help="multi-symbol: skip symbols with fewer bars")
     p.add_argument("--top", type=int, default=40, help="multi-symbol: rows to print (best and worst half each)")
@@ -82,7 +90,7 @@ def main():
 
     strat = STRATEGIES[args.strategy]
     opts = dict(fee_bps=args.fee_bps, slippage_bps=args.slippage_bps, execution=args.execution,
-                capital=args.capital, leverage=args.leverage)
+                capital=args.capital, leverage=args.leverage, size=args.size, margin=args.margin)
     if args.symbol.lower() == "all" or "," in args.symbol:
         return run_many(args, strat, opts)
 
@@ -96,23 +104,25 @@ def main():
     if len(bars) < 2:
         raise SystemExit("not enough bars: widen the range or make the bars smaller")
 
+    market = market_for(args.root, args.exchange, bars, funding=not args.no_funding)
     grid = parse_grid(args.param)
     combos = [dict(zip(grid, values)) for values in itertools.product(*grid.values())] or [{}]
     runs = []
     for combo in combos:
         params = strat.resolve(combo)
-        res = backtest(bars, strat.run(bars, params, args.side).position, **opts)
+        res = backtest(bars, strat.run(bars, params, args.side).position, market=market, **opts)
         runs.append((params, res.metrics))
+    print_data_notes(runs[0][1], args)
 
     if len(runs) == 1:
         params, m = runs[0]
-        print(f"\n{strat.label} {params} {args.side}, fee {args.fee_bps:g} bps, slippage {args.slippage_bps:g} bps, "
-              f"fill at {args.execution}")
+        print(f"\n{strat.label} {params} {args.side}, {args.leverage:g}x {args.margin}, size {args.size:g}, "
+              f"fee {args.fee_bps:g} bps, slippage {args.slippage_bps:g} bps, fill at {args.execution}")
         for k, v in m.items():
             print(f"  {k:<17}{fmt(k, v):>14}")
         return
 
-    cols = ["total_return", "max_drawdown", "sharpe", "trades", "win_rate", "profit_factor"]
+    cols = ["total_return", "max_drawdown", "sharpe", "trades", "win_rate", "liquidations"]
     runs.sort(key=lambda r: r[1]["sharpe"] if math.isfinite(r[1]["sharpe"]) else -math.inf, reverse=True)
     names = list(grid)
     print(f"\n{strat.label}, {len(runs)} combinations, sorted by Sharpe "
@@ -136,11 +146,16 @@ def run_many(args, strat, opts):
                          stats=stats)
     print(f"{len(bars)} symbols, {sum(len(b) for b in bars.values()):,} {args.bars} bars from {stats.trades:,} "
           f"aggTrades in {stats.hours} h; {stats.gaps} gap(s); {time.perf_counter() - t0:.1f} s")
-    out = scan(bars, strat, params, args.side, args.min_bars, **opts)
+    span = [min((int(b.t_open[0]) for b in bars.values() if len(b)), default=0),
+            max((int(b.t_close[-1]) for b in bars.values() if len(b)), default=0)]
+    markets = load_markets(args.root, args.exchange, list(bars), *span, funding=not args.no_funding)
+    out = scan(bars, strat, params, args.side, args.min_bars, markets=markets, **opts)
+    if out["rows"]:
+        print_data_notes(out["rows"][0], args)
     rows = sorted(out["rows"], key=lambda r: r["sharpe"] if math.isfinite(r["sharpe"]) else -math.inf, reverse=True)
     if len(rows) > args.top:
         rows = rows[:args.top // 2] + [None] + rows[-(args.top - args.top // 2):]
-    cols = ["bars", "total_return", "benchmark_return", "max_drawdown", "sharpe", "trades", "win_rate", "profit_factor"]
+    cols = ["bars", "total_return", "benchmark_return", "max_drawdown", "sharpe", "trades", "win_rate", "liquidations"]
     print(f"\n{strat.label} {out['params']} {args.side}, sorted by Sharpe; {len(out['skipped'])} symbol(s) with fewer "
           f"than {args.min_bars} bars skipped")
     print(f"{'symbol':<16}" + "".join(f"{c:>17}" for c in cols))
@@ -152,6 +167,24 @@ def run_many(args, strat, opts):
               f"buy & hold; equal-weight return {fmt('total_return', sm['equal_weight_return'])} (buy & hold "
               f"{fmt('total_return', sm['benchmark_mean_return'])}), median {fmt('total_return', sm['median_return'])}, "
               f"median Sharpe {fmt('sharpe', sm['median_sharpe'])}, {sm['trades']:,} trades")
+        print(f"costs: fees {sm['fees']:,.2f}, slippage {sm['slippage']:,.2f}, funding {sm['funding']:+,.2f}; "
+              f"{sm['liquidations']} liquidation(s) on {sm['liquidated_symbols']} symbol(s), "
+              f"{sm['ruined']} account(s) wiped out")
+        if sm["capped_symbols"] or sm["refused_symbols"]:
+            print(f"Binance position limits at {args.leverage:g}x: entries cut on {sm['capped_symbols']} symbol(s), "
+                  f"refused on {sm['refused_symbols']} (their first tier allows less leverage)")
+
+
+def print_data_notes(m: dict, args):
+    if args.no_funding:
+        print("funding: left out (--no-funding)")
+    elif not m["funding_data"]:
+        print("funding: no data for this range, left out; run: python -m tgbot.record futures --root "
+              f"{args.root} --exchange {args.exchange}")
+    if not m["mark_data"]:
+        print("liquidations: no mark prices, checked on trade prices (wicks further than the mark)")
+    if not m["bracket_data"]:
+        print("liquidations: no margin brackets, using a 2.5% maintenance rate")
 
 
 if __name__ == "__main__":

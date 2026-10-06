@@ -87,6 +87,9 @@ input, select {
 }
 input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+label.check { display: flex; align-items: center; gap: 6px; align-self: end; padding-bottom: 8px; }
+label.check input { width: auto; margin: 0; }
+code { font-size: 11px; }
 button {
   width: 100%; padding: 8px; margin-top: 2px;
   border: 1px solid var(--line); border-radius: 6px;
@@ -138,7 +141,7 @@ th.sortable { cursor: pointer; user-select: none; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; margin-bottom: 8px; }
 tbody tr:hover { background: var(--grid); }
 td.pos { color: var(--up); }
-td.neg { color: var(--down); }
+td.neg, b.neg { color: var(--down); }
 
 @media (max-width: 760px) {
   body { grid-template-columns: minmax(0, 1fr); }

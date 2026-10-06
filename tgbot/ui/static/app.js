@@ -6,7 +6,7 @@ const LWC = window.LightweightCharts;
 const $ = (id) => document.getElementById(id);
 const STORE = 'tgbot-ui-v1';
 const FIELDS = ['exchange', 'symbol', 'start', 'end', 'kind', 'size_mode', 'size', 'strategy', 'side', 'fee_bps',
-  'slippage_bps', 'execution', 'leverage'];
+  'slippage_bps', 'execution', 'leverage', 'margin', 'size_pct'];
 const UNITS = { time: 'seconds', tick: 'trades', volume: 'base qty', dollar: 'USDT', tick_run: 'trades (E0[T])',
   volume_run: 'trades (E0[T])', dollar_run: 'trades (E0[T])', tick_imbalance: 'trades (E0[T])',
   volume_imbalance: 'trades (E0[T])', dollar_imbalance: 'trades (E0[T])' };
@@ -51,6 +51,7 @@ function saveForm() {
   try {
     const s = { params: paramValues };
     FIELDS.forEach((f) => { s[f] = $(f).value; });
+    s.funding = $('funding').checked;
     localStorage.setItem(STORE, JSON.stringify(s));
   } catch (e) { /* storage unavailable: the form just isn't remembered */ }
 }
@@ -139,6 +140,7 @@ function request(withStrategy) {
     Object.assign(req, {
       strategy: $('strategy').value, params, side: $('side').value, execution: $('execution').value,
       fee_bps: Number($('fee_bps').value), slippage_bps: Number($('slippage_bps').value), leverage: Number($('leverage').value),
+      margin: $('margin').value, size_pct: Number($('size_pct').value), funding: $('funding').checked,
     });
   }
   return { req, barsKey };
@@ -276,10 +278,10 @@ function render(data, keepRange) {
         color: long ? C.up : C.down, text: text ? (long ? 'L' : 'S') : '',
       });
       if (t.exit_bar !== null) {
-        marks.push({
-          time: t.exit_bar, position: long ? 'aboveBar' : 'belowBar', shape: 'circle', color: C.bench,
-          text: text ? fmtPct(t.ret, 1) : '',
-        });
+        marks.push(t.liquidated
+          ? { time: t.exit_bar, position: long ? 'belowBar' : 'aboveBar', shape: 'square', color: C.down, text: 'LIQ' }
+          : { time: t.exit_bar, position: long ? 'aboveBar' : 'belowBar', shape: 'circle', color: C.bench,
+            text: text ? fmtPct(t.ret, 1) : '' });
       }
     });
     marks.sort((a, z) => a.time - z.time);
@@ -316,11 +318,13 @@ function render(data, keepRange) {
 
 // ---------------------------------------------------------------------------------------------------- results
 const METRICS = [
-  ['total_return', 'Return', 'pct', true], ['benchmark_return', 'Buy & hold', 'pct', true],
-  ['max_drawdown', 'Max drawdown', 'pct', true], ['sharpe', 'Sharpe', 'num'], ['sortino', 'Sortino', 'num'],
-  ['trades', 'Trades', 'int'], ['win_rate', 'Win rate', 'pct1'], ['profit_factor', 'Profit factor', 'num'],
-  ['avg_trade', 'Avg trade', 'pct', true], ['avg_bars_held', 'Avg bars held', 'num1'], ['exposure', 'Exposure', 'pct1'],
-  ['fees', 'Fees paid', 'money'], ['turnover', 'Turnover', 'x'], ['final_equity', 'Final equity', 'money'],
+  ['total_return', 'Return', 'pct', true], ['return_before_costs', 'Before costs', 'pct', true],
+  ['benchmark_return', 'Buy & hold', 'pct', true], ['max_drawdown', 'Max drawdown', 'pct', true],
+  ['sharpe', 'Sharpe', 'num'], ['sortino', 'Sortino', 'num'], ['trades', 'Trades', 'int'],
+  ['win_rate', 'Win rate', 'pct1'], ['profit_factor', 'Profit factor', 'num'], ['avg_trade', 'Avg trade', 'pct', true],
+  ['avg_bars_held', 'Avg bars held', 'num1'], ['exposure', 'Exposure', 'pct1'],
+  ['fees', 'Fees paid', 'money'], ['slippage', 'Slippage', 'money'], ['funding', 'Funding paid', 'money'],
+  ['liquidations', 'Liquidations', 'liq'], ['turnover', 'Turnover', 'x'], ['final_equity', 'Final equity', 'money'],
 ];
 
 function renderMetrics(data) {
@@ -340,20 +344,40 @@ function renderMetrics(data) {
       case 'num1': return fmtNum(v, 1);
       case 'money': return fmtNum(v, 2);
       case 'x': return `${fmtNum(v, 1)}×`;
+      case 'liq': return v ? `${v} (−${fmtNum(m.liquidation_losses, 0)})` : '0';
       default: return fmtNum(v, 2);
     }
   };
   $('metrics').innerHTML = METRICS.map(([k, label, kind, signed]) => {
     const v = m[k];
-    const cls = signed && v ? (v > 0 ? ' pos' : ' neg') : '';
+    const cls = (signed && v ? (v > 0 ? ' pos' : ' neg') : '') + (k === 'liquidations' && v ? ' neg' : '');
     const val = k === 'profit_factor' && v === null ? (m.trades ? '∞' : '–') : fmt(v, kind);
     return `<div class="card"><div class="k">${label}</div><div class="v${cls}">${val}</div></div>`;
   }).join('');
   const s = data.signal;
   const params = Object.entries(s.params).map(([k, v]) => `${k}=${v}`).join(', ');
-  $('metrics_note').textContent = `${$('strategy').selectedOptions[0].text} (${params}), ${SIDE_LABELS[$('side').value]}. `
-    + `${m.bars.toLocaleString('en-US')} bars over ${fmtNum(m.days, 2)} days; Sharpe/Sortino are annualised from per-bar returns. `
-    + `Buy & hold has no costs.${m.open_trade ? ' The last trade is still open (marked at the last close, not counted in the trade stats).' : ''}`;
+  $('metrics_note').textContent = `${$('strategy').selectedOptions[0].text} (${params}), ${SIDE_LABELS[$('side').value]}, `
+    + `${m.leverage}× ${$('margin').value} margin. ${m.bars.toLocaleString('en-US')} bars over ${fmtNum(m.days, 2)} days; `
+    + 'Sharpe/Sortino are annualised from per-bar returns. Buy & hold has no costs. "Before costs" adds back fees, '
+    + `slippage, funding and liquidation losses.${m.open_trade ? ' The last trade is still open (marked at the last close, not counted in the trade stats).' : ''}`
+    + dataNotes(m);
+}
+
+function dataNotes(m) {
+  const notes = [];
+  if (!$('funding').checked) notes.push('Funding is switched off.');
+  else if (!m.funding_data) notes.push('No funding data for this range: funding is left out.');
+  if (!m.mark_data) notes.push('No mark prices: liquidations are checked on trade prices, which wick further.');
+  if (!m.bracket_data) notes.push('No margin brackets: a 2.5% maintenance rate is assumed.');
+  if (m.orders_capped || m.orders_rejected) {
+    notes.push(`Binance's position limit for ${m.leverage}×: ${m.orders_capped} entr${m.orders_capped === 1 ? 'y was' : 'ies were'} cut `
+      + `and ${m.orders_rejected} refused (the wanted size allows at most ${m.max_leverage_allowed}×).`);
+  }
+  if (m.ruined) notes.push('The account was wiped out.');
+  if (notes.length && (!m.funding_data || !m.mark_data || !m.bracket_data)) {
+    notes.push('Fetch the data with: python -m tgbot.record futures --root <root>');
+  }
+  return notes.length ? ` ${notes.join(' ')}` : '';
 }
 
 function renderTrades(data) {
@@ -370,13 +394,14 @@ function renderTrades(data) {
       <td>${res.trades.length - Math.min(LIMIT, res.trades.length) + k + 1}</td>
       <td class="l">${t.side > 0 ? 'long' : 'short'}</td>
       <td class="l">${fmtTime(t.entry_ts)}</td><td>${fmtNum(t.entry_price, 4)}</td>
-      <td class="l">${open ? 'open' : fmtTime(t.exit_ts)}</td><td>${open ? '–' : fmtNum(t.exit_price, 4)}</td>
+      <td class="l">${open ? 'open' : fmtTime(t.exit_ts)}${t.liquidated ? ' <b class="neg">liquidated</b>' : ''}</td>
+      <td>${open ? '–' : fmtNum(t.exit_price, 4)}</td>
       <td>${open ? '–' : t.bars_held}</td><td class="${cls}">${fmtPct(t.ret)}</td><td class="${cls}">${fmtNum(t.pnl, 2)}</td>
-      <td>${fmtNum(t.fees, 2)}</td></tr>`;
+      <td>${fmtNum(t.fees, 2)}</td><td>${fmtNum(t.funding, 2)}</td></tr>`;
   });
   $('trades').innerHTML = `<div class="tablewrap"><table>
     <thead><tr><th>#</th><th class="l">Side</th><th class="l">Entry (UTC)</th><th>Entry</th><th class="l">Exit (UTC)</th>
-    <th>Exit</th><th>Bars</th><th>Return</th><th>PnL</th><th>Fees</th></tr></thead>
+    <th>Exit</th><th>Bars</th><th>Return</th><th>PnL</th><th>Fees</th><th>Funding</th></tr></thead>
     <tbody>${rows.join('')}</tbody></table></div>`
     + (res.trades.length > LIMIT ? `<p class="hint">Showing the last ${LIMIT} of ${res.trades.length} trades.</p>` : '');
   $('trades').querySelectorAll('tbody tr').forEach((tr) => tr.addEventListener('click', () => {
@@ -393,6 +418,7 @@ const SCAN_COLS = [
   ['symbol', 'Symbol', 'text'], ['bars', 'Bars', 'int'], ['total_return', 'Return', 'pct'],
   ['benchmark_return', 'Buy & hold', 'pct'], ['max_drawdown', 'Max DD', 'pct'], ['sharpe', 'Sharpe', 'num'],
   ['trades', 'Trades', 'int'], ['win_rate', 'Win rate', 'pct1'], ['profit_factor', 'PF', 'num'],
+  ['fees', 'Fees', 'num'], ['funding', 'Funding', 'num'], ['liquidations', 'Liq', 'int'],
   ['exposure', 'Exposure', 'pct1'], ['agg_trades', 'aggTrades', 'int'],
 ];
 let scanData = null;
@@ -459,6 +485,11 @@ function renderScan() {
     ['Median return', fmtPct(sm.median_return), sm.median_return],
     ['Median Sharpe', fmtNum(sm.median_sharpe, 2)],
     ['Trades', sm.trades.toLocaleString('en-US')],
+    ['Fees + slippage', fmtNum(sm.fees + sm.slippage, 0)],
+    ['Funding paid', fmtNum(sm.funding, 0)],
+    ['Liquidations', `${sm.liquidations} on ${sm.liquidated_symbols}`, sm.liquidations ? -1 : 0],
+    ['Accounts wiped out', String(sm.ruined), sm.ruined ? -1 : 0],
+    ['Size cut / refused', `${sm.capped_symbols} / ${sm.refused_symbols} symbols`],
   ].map(([k, v, signed]) => `<div class="card"><div class="k">${k}</div><div class="v${signed ? (signed > 0 ? ' pos' : ' neg') : ''}">${v}</div></div>`).join('') : '';
   box.innerHTML = `<div class="scanhead"><b>${esc($('strategy').selectedOptions[0].text)}</b> (${esc(params)}) on every symbol
       <button type="button" class="link" id="scan_close">close</button></div>
@@ -507,6 +538,8 @@ async function init() {
   setOptions($('kind'), META.kinds);
   setOptions($('side'), META.sides, SIDE_LABELS);
   setOptions($('execution'), META.executions, EXEC_LABELS);
+  setOptions($('margin'), META.margins);
+  if (saved.funding === false) $('funding').checked = false;
   const families = [...new Set(META.strategies.map((s) => s.family))];
   $('strategy').innerHTML = families.map((f) => `<optgroup label="${esc(f)}">${META.strategies.filter((s) => s.family === f)
     .map((s) => `<option value="${esc(s.name)}">${esc(s.label)}</option>`).join('')}</optgroup>`).join('');

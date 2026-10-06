@@ -14,16 +14,17 @@ from .strategies import Strategy
 
 
 def scan(bars_by_symbol: dict, strategy: Strategy, params: dict | None = None, side: str = "long_short",
-         min_bars: int = 50, **engine_opts) -> dict:
+         min_bars: int = 50, markets: dict | None = None, **engine_opts) -> dict:
     """{"rows": [per-symbol metrics], "skipped": [...], "summary": {...}}. Symbols with fewer than `min_bars` bars
-    are skipped (too short for the indicators to warm up)."""
+    are skipped (too short for the indicators to warm up). `markets` maps symbols to their funding/margin data."""
+    markets = markets or {}
     params = strategy.resolve(params)
     rows, skipped = [], []
     for symbol, bars in bars_by_symbol.items():
         if len(bars) < max(min_bars, 2):
             skipped.append({"symbol": symbol, "bars": len(bars)})
             continue
-        res = backtest(bars, strategy.run(bars, params, side).position, **engine_opts)
+        res = backtest(bars, strategy.run(bars, params, side).position, market=markets.get(symbol), **engine_opts)
         rows.append({"symbol": symbol, **res.metrics})
     return {"params": params, "rows": rows, "skipped": skipped, "summary": summarize(rows)}
 
@@ -45,4 +46,12 @@ def summarize(rows: list[dict]) -> dict:
         "median_sharpe": float(np.median(sharpe)) if len(sharpe) else math.nan,
         "trades": int(sum(r["trades"] for r in rows)),
         "worst_drawdown": float(min(r["max_drawdown"] for r in rows)),
+        "fees": float(sum(r["fees"] for r in rows)),
+        "slippage": float(sum(r["slippage"] for r in rows)),
+        "funding": float(sum(r["funding"] for r in rows)),
+        "liquidations": int(sum(r["liquidations"] for r in rows)),
+        "liquidated_symbols": int(sum(1 for r in rows if r["liquidations"])),
+        "ruined": int(sum(1 for r in rows if r["ruined"])),
+        "capped_symbols": int(sum(1 for r in rows if r["orders_capped"])),
+        "refused_symbols": int(sum(1 for r in rows if r["orders_rejected"])),
     }
