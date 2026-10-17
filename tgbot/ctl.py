@@ -45,7 +45,12 @@ def main():
         if not files:
             print("no recorder status files")
         for f in files:
-            st = json.load(open(f, encoding="utf-8"))
+            try:
+                with open(f, encoding="utf-8") as fh:
+                    st = json.load(fh)
+            except (OSError, ValueError) as e:  # e.g. zero bytes left by a power cut
+                print(f"{os.path.basename(f)}: unreadable ({type(e).__name__}), delete it if its process is gone")
+                continue
             age = time.time() - st["updated"]
             state = "running" if alive(st["pid"]) and age < 30 else "STALE (process gone?)"
             print(f'pid {st["pid"]} tag={st["tag"] or "-"} {state}: {st["symbols"]} symbols, '

@@ -51,6 +51,8 @@ class Control:
         tmp = self.status_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(status, f)
+            f.flush()
+            os.fsync(f.fileno())  # without it a power cut can leave the renamed file full of zero bytes
         os.replace(tmp, self.status_path)
 
     def clear_status(self) -> None:

@@ -29,6 +29,18 @@ def test_plan_refresh_adds_immediately_and_removes_only_after_two_misses():
     assert removed == ["C"] and absent == {}
 
 
+def test_ctl_status_skips_a_status_file_zeroed_by_a_power_cut(tmp_path, monkeypatch, capsys):
+    from tgbot import ctl
+
+    Control(tmp_path).write_status({"tag": "A", "symbols": 1, "shards_connected": 1, "shards_total": 1,
+                                    "recorded": 5, "reconnects": 0, "gaps": 0})
+    (tmp_path / "control" / "status-999999.json").write_bytes(b"\0" * 200)
+    monkeypatch.setattr("sys.argv", ["tgbot.ctl", "status", "--root", str(tmp_path)])
+    ctl.main()
+    out = capsys.readouterr().out
+    assert "status-999999.json: unreadable" in out and f"pid {os.getpid()} tag=A running" in out
+
+
 def test_stop_requests_only_affect_processes_started_before_them(tmp_path):
     older = Control(tmp_path, pid=111)
     assert not older.stop_requested()
