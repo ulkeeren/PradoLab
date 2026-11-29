@@ -8,3 +8,4 @@ deprecated/
 research/*.log
 research/_probe.parquet
 graphify-out/
+gofeed/*.exe

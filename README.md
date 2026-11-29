@@ -118,10 +118,25 @@ python -m tgbot.record compact --root E:\tgdata                          # close
 - Taking over an older recorder that has no control channel: `--retire-pid <pid>` on the supervisor.
 - Control files live in `<root>/control/` (`stop`, `stop-<pid>`, `supervisor-stop`, `reload`, `status-<pid>.json`).
 
+### Go listener (`gofeed/`)
+
+`gofeed/tgfeed.exe` records the same feed into the same WAL files (byte-identical rows, checked by `go test`), with the
+same flags and control files, so the supervisor, `ctl`, compaction, replay, backtest and UI work unchanged. It builds
+no bars (samplers read the recorded trades) and re-measures the clock offset every 10 min, so its lag figures stay
+honest on a drifting PC clock.
+
+```bash
+cd gofeed && go test ./... && go build -o tgfeed.exe .                                   # Go 1.23+
+gofeed\tgfeed.exe --record E:\tgdata --writer-tag G --tradfi                              # standalone
+python -m tgbot.supervisor --root E:\tgdata --feed-exe gofeed\tgfeed.exe -- --tradfi      # supervised; reload works
+```
+
 ### Autostart and automatic compaction (Windows Task Scheduler)
 
 `powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1` registers `TGBot Recorder` (supervisor at logon)
 and `TGBot Compact` (hourly; closed hours + 5 min grace become Parquet; a WAL is deleted 48 h after its hour, only if
 its segment reads back with the same row count). Compaction log: `E:\tgdata\logs\compact.log`. Remove with
 `Unregister-ScheduledTask -TaskName 'TGBot Recorder' -Confirm:$false` (same for `TGBot Compact`).
-The tasks run while you are logged on (no admin rights needed); the machine must not sleep.
+The tasks run while you are logged on (no admin rights needed); the machine must not sleep. `-Go` makes the recorder
+task run the Go listener. The recorder task runs at normal priority: Task Scheduler's default (below normal) let
+Windows throttle it into seconds of lag and disconnects.

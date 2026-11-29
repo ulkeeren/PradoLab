@@ -10,7 +10,8 @@
 - `python -m tgbot.ctl stop`: stop the child gracefully, then exit.
 - `--retire-pid`: take over from an already running recorder that has no control channel (older version):
   once the first child is healthy, that process is terminated.
-Everything after `--` is passed to `python -m tgbot`.
+Everything after `--` is passed to `python -m tgbot`, or to the Go listener given with `--feed-exe gofeed\\tgfeed.exe`
+(same flags, same WAL and control files; `reload` hands over between the two without a gap).
 """
 import argparse
 import logging
@@ -39,14 +40,15 @@ class Child:
         return self.proc.poll() is None
 
 
-def start_child(root, exchange, extra, tag) -> Child:
+def start_child(root, exchange, extra, tag, feed_exe=None) -> Child:
     logs = os.path.join(root, "logs")
     os.makedirs(logs, exist_ok=True)
     logfile = open(os.path.join(logs, f"tgbot-{tag}-{time.strftime('%Y%m%dT%H%M%S')}.log"), "ab")
     exe = sys.executable
     if exe.lower().endswith("pythonw.exe"):  # children need a real stderr to log to; they are hidden by CREATE_NO_WINDOW anyway
         exe = exe[: -len("pythonw.exe")] + "python.exe"
-    cmd = [exe, "-m", "tgbot", "--record", root, "--exchange-id", exchange, "--writer-tag", tag, *extra]
+    base = [feed_exe] if feed_exe else [exe, "-m", "tgbot"]
+    cmd = [*base, "--record", root, "--exchange-id", exchange, "--writer-tag", tag, *extra]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=logfile, creationflags=flags)
     log.info("started recorder pid %d (tag %s)", proc.pid, tag)
@@ -89,6 +91,7 @@ def main():
     p.add_argument("--exchange-id", default="binance_futures")
     p.add_argument("--retire-pid", type=int, help="terminate this older recorder once the first child is healthy")
     p.add_argument("--poll", type=float, default=2.0)
+    p.add_argument("--feed-exe", help="run this listener binary (e.g. gofeed\\tgfeed.exe) instead of python -m tgbot")
     args = p.parse_args(argv[: argv.index("--")] if "--" in argv else argv)
 
     root = args.root
@@ -125,7 +128,7 @@ def supervise(args, root, extra, ctl):
     reload_file = os.path.join(ctl.dir, "reload")
     handled_reload = max(mtime(reload_file), ctl.started)
     tag = TAGS[0]
-    child = start_child(root, args.exchange_id, extra, tag)
+    child = start_child(root, args.exchange_id, extra, tag, args.feed_exe)
     if args.retire_pid:
         if wait_healthy(root, child):
             log.info("new recorder is healthy, retiring old pid %d", args.retire_pid)
@@ -149,12 +152,12 @@ def supervise(args, root, extra, ctl):
             time.sleep(backoff)
             backoff = min(backoff * 2, 120.0)
             tag = other_tag(child.tag)
-            child = start_child(root, args.exchange_id, extra, tag)
+            child = start_child(root, args.exchange_id, extra, tag, args.feed_exe)
             continue
         if mtime(reload_file) > handled_reload:
             handled_reload = mtime(reload_file)
             log.info("reload requested: starting a second recorder alongside pid %d", child.pid)
-            new = start_child(root, args.exchange_id, extra, other_tag(child.tag))
+            new = start_child(root, args.exchange_id, extra, other_tag(child.tag), args.feed_exe)
             if wait_healthy(root, new):
                 old, child = child, new
                 backoff = 5.0
