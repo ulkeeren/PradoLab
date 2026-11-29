@@ -1,0 +1,4 @@
+# built binary and run outputs
+*.exe
+*.log
+*.txt
