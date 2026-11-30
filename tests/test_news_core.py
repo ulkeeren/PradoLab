@@ -183,13 +183,15 @@ def test_config_validation_errors():
         {"id": "d", "type": "bluesky"},
         {"id": "e", "type": "calendar", "url": "https://x", "format": "ics"},
         {"id": "f", "type": "bluesky", "keywords": ["x"], "interval": 5},
-    ], "topics": {"t": {"regex": ["("]}, "u": {}}, "sentiment": {"scorer": "gpt"}}
+        {"id": "g", "type": "rss", "url": "https://x", "trust": 500, "tz": 30},
+    ], "topics": {"t": {"regex": ["("]}, "u": {}}, "sentiment": {"scorer": "gpt"},
+        "service": {"max_response_mb": 0}}
     with pytest.raises(config.ConfigError) as e:
         config.validate(bad)
     msg = str(e.value)
     for needle in ("duplicate id", "unknown type 'nope'", "missing 'url'", "interval must be", "id must be",
                    "needs dids, handles", "format must be", "is a stream", "bad regex", "needs keywords",
-                   "scorer must be"):
+                   "scorer must be", "trust must be", "tz must be", "max_response_mb"):
         assert needle in msg, needle
 
 
@@ -272,3 +274,95 @@ def test_archive_appends_readable_gzip_members(tmp_path):
     assert a.flush() == 1
     lines = gzip.open(tmp_path / "raw-1970-01-01.jsonl.gz", "rt", encoding="utf-8").read().splitlines()
     assert [json.loads(x)["title"] for x in lines] == ["one", "two"]
+
+
+# ---- review regressions (990e623) --------------------------------------------------------------------------------
+
+def test_canonical_url_keeps_only_http_links():
+    for bad in ("javascript:alert(document.domain)", "JaVaScRiPt:alert(1)", "data:text/html,<script>1</script>",
+                "file:///C:/Windows/win.ini", "//evil.example/x", "vbscript:msgbox(1)", "https:///nohost"):
+        assert canonical_url(bad) == "", bad
+    assert normalize(raw("t", url="javascript:alert(1)", native="n1")).dedup_key.startswith("s:")
+
+
+def test_page_sets_href_only_for_http_urls():
+    from pathlib import Path
+
+    import tgbot.news
+    page = (Path(tgbot.news.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    href = 'href="${esc(it.url)}"'
+    assert page.count(href) == 1
+    assert "/^https?:/i.test(it.url" in page[page.index(href) - 200:page.index(href)]  # guarded right before
+
+
+def test_blank_fts_query_lists_everything():
+    st = Store(":memory:")
+    st.insert(enriched("Some story about markets today", url="https://x.com/1"))
+    assert len(st.query(q="  ")) == 1
+
+
+def test_symbols_no_false_match_on_acronyms():
+    lk = SymbolLinker(["BTCUSDT", "GMTUSDT", "AIUSDT", "NFPUSDT", "HFTUSDT", "GPSUSDT", "IPUSDT", "OPUSDT",
+                       "BBUSDT", "APRUSDT", "APYUSDT"], {})
+    for text in ("Fed decision due at 19:00 GMT on Wednesday", "Nvidia leads artificial intelligence (AI) rally",
+                 "US NFP beats estimates", "HFT firms pile into crypto",
+                 "Patent and intellectual property (IP) dispute",
+                 "GPS jamming hits shipping", "As the OP (original poster) said", "Price touches the upper BB band",
+                 "Earn up to 35% APR, 12% APY"):
+        assert lk.link(text) == [], text
+    assert lk.link("$GMT and IP/USDT rally") == ["GMTUSDT", "IPUSDT"]  # still linkable when explicit
+
+
+def test_dedup_keeps_numbers_whole():
+    assert tokens("Bitcoin tops $90,000; rates 4.25-4.50%, CPI 3.2%") == \
+        ["bitcoin", "tops", "90,000", "rates", "4.25", "4.50", "cpi", "3.2"]
+    d = Deduper()
+    d.add("a", "US CPI rises 3.2% in October", "", 0, "s1")
+    assert d.match("US CPI rises 2.3% in October", "", 1, "s2") is None
+    assert d.match("US CPI rises 3.2% in October", "", 1, "s2") == "a"
+
+
+def test_future_published_time_is_dropped():
+    t = 10_000_000
+    assert normalize(raw("t", received=t, published=t + 6 * 60_000)).published_at is None
+    assert normalize(raw("t", received=t, published=t + 4 * 60_000)).published_at == t + 4 * 60_000
+    assert normalize(raw("t", received=t, published=t - 3600_000)).published_at == t - 3600_000
+
+
+def test_topic_false_matches_from_review():
+    t = seed_topics()
+    assert "fed_rates" not in t.tag("Investors are fed up as mortgage rates climb")
+    assert "conferences" not in t.tag("Bitcoin 2025 in review: the year ETFs won")
+    assert "regulation" not in t.tag("Exchange restores service within 30 sec after outage")
+    assert "regulation" in t.tag("SEC sues exchange over unregistered offering")
+    assert "conferences" in t.tag("Saylor to speak at Bitcoin 2026 in Las Vegas")
+
+
+def test_archive_failed_flush_keeps_buffer_without_duplicates(tmp_path, monkeypatch):
+    import builtins
+
+    from tgbot.news import store as store_mod
+    a = Archive(str(tmp_path))
+    a.add(raw("day one", received=0))
+    a.add(raw("day two", received=86_400_000))
+    calls = []
+
+    def flaky_open(*args, **kw):
+        calls.append(args[0])
+        if len(calls) == 2:
+            raise OSError("file locked by another process")
+        return builtins.open(*args, **kw)
+
+    monkeypatch.setattr(store_mod, "open", flaky_open, raising=False)
+    with pytest.raises(OSError):
+        a.flush()
+    assert a.flush() == 1  # only the day that failed is retried
+    for day in ("1970-01-01", "1970-01-02"):
+        assert len(gzip.open(tmp_path / f"raw-{day}.jsonl.gz", "rt", encoding="utf-8").read().splitlines()) == 1
+
+
+def test_archive_buffer_is_bounded(tmp_path):
+    a = Archive(str(tmp_path / "missing" / "dir"), max_lines=3)
+    for i in range(5):
+        a.add(raw(f"t{i}", received=0))
+    assert sum(len(v) for v in a.buf.values()) == 3 and a.dropped == 2

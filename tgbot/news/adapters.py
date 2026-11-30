@@ -7,10 +7,12 @@ If-Modified-Since), a minimum gap between requests to the same host, and errors 
 import asyncio
 import calendar
 import email.utils
+import ipaddress
 import json
 import logging
 import random
 import re
+import socket
 import ssl
 import time
 from collections import OrderedDict
@@ -31,6 +33,43 @@ class SourceDisabled(Exception):
     """The source cannot run here (missing credentials or package); reported in health, not retried."""
 
 
+class ResponseTooLarge(Exception):
+    """A body (after decompression) over Http.max_bytes: a broken or hostile server, never a news page."""
+
+
+class UnsafeRedirect(Exception):
+    """A redirect to something other than a public http(s) address, or too many redirects."""
+
+
+MAX_REDIRECTS = 5
+
+
+def is_internal_host(host: str) -> bool:
+    """True when `host` is, or resolves to, a loopback, private, link-local, reserved or multicast address.
+    Unresolvable names count as internal (refused rather than guessed). Blocking: call it in a thread."""
+    try:
+        addrs = [ipaddress.ip_address(host.strip("[]"))]
+    except ValueError:
+        try:
+            addrs = [ipaddress.ip_address(ai[4][0].split("%")[0]) for ai in socket.getaddrinfo(host, None)]
+        except (OSError, UnicodeError, ValueError):
+            return True
+    return any(a.is_loopback or a.is_private or a.is_link_local or a.is_reserved or a.is_multicast
+               or a.is_unspecified for a in addrs)
+
+
+async def check_redirect_target(url: str, raise_: bool = True) -> bool:
+    """Redirects may only lead to public http(s) hosts: a feed must not make us fetch 127.0.0.1 or the LAN.
+    shortcut: the name is resolved here and again by the connector (a rebinding DNS could answer differently);
+    good enough for feed redirects, pin the resolved address if sources ever become untrusted input."""
+    p = urlsplit(url)
+    ok = (p.scheme in ("http", "https") and bool(p.hostname)
+          and not await asyncio.to_thread(is_internal_host, p.hostname))
+    if not ok and raise_:
+        raise UnsafeRedirect(f"redirect to {p.scheme or '?'}://{p.hostname or '?'} refused (not a public http host)")
+    return ok
+
+
 class HttpError(Exception):
     def __init__(self, status: int, host: str, retry_after: float | None = None):
         super().__init__(f"HTTP {status} from {host}")
@@ -49,16 +88,19 @@ def ssl_context() -> ssl.SSLContext:
 
 
 class Http:
-    def __init__(self, session: aiohttp.ClientSession, host_gap: float = 1.0, host_gaps: dict | None = None):
+    def __init__(self, session: aiohttp.ClientSession, host_gap: float = 1.0, host_gaps: dict | None = None,
+                 max_bytes: int = 10 * 2**20):
         self.session = session
         self.host_gap, self.host_gaps = host_gap, host_gaps or {}
+        self.max_bytes = max_bytes
         self.validators: dict[str, tuple[str | None, str | None]] = {}  # url -> (etag, last-modified)
         self._locks: dict[str, asyncio.Lock] = {}
         self._last: dict[str, float] = {}
 
     async def get(self, url: str, *, conditional: bool = True, headers: dict | None = None, timeout: float = 30,
                   params: dict | None = None) -> bytes | None:
-        """Body, or None on 304 Not Modified. Raises HttpError on 4xx/5xx (with Retry-After when sent)."""
+        """Body, or None on 304 Not Modified. Raises HttpError on 4xx/5xx (with Retry-After when sent),
+        ResponseTooLarge over max_bytes, UnsafeRedirect for a redirect to a non-public address or more than 5."""
         host = urlsplit(url).hostname or ""
         lock = self._locks.setdefault(host, asyncio.Lock())
         h = dict(headers or {})
@@ -72,18 +114,37 @@ class Http:
             if wait > 0:
                 await asyncio.sleep(wait)
             try:
-                async with self.session.get(url, headers=h, params=params,
-                                            timeout=aiohttp.ClientTimeout(total=timeout)) as r:
-                    if r.status == 304:
-                        return None
-                    if r.status >= 400:
-                        raise HttpError(r.status, host, _retry_after(r.headers.get("Retry-After")))
-                    body = await r.read()
-                    if conditional and (r.headers.get("ETag") or r.headers.get("Last-Modified")):
-                        self.validators[url] = (r.headers.get("ETag"), r.headers.get("Last-Modified"))
-                    return body
+                target = url
+                for _ in range(MAX_REDIRECTS + 1):  # redirects by hand, so each target is checked
+                    async with self.session.get(target, headers=h, params=params, allow_redirects=False,
+                                                timeout=aiohttp.ClientTimeout(total=timeout)) as r:
+                        if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+                            target, params = urljoin(str(r.url), r.headers["Location"]), None
+                            await check_redirect_target(target)
+                            continue
+                        if r.status == 304:
+                            return None
+                        if r.status >= 400:
+                            raise HttpError(r.status, host, _retry_after(r.headers.get("Retry-After")))
+                        body = await self._read(r, host)
+                        if conditional and (r.headers.get("ETag") or r.headers.get("Last-Modified")):
+                            self.validators[url] = (r.headers.get("ETag"), r.headers.get("Last-Modified"))
+                        return body
+                raise UnsafeRedirect(f"more than {MAX_REDIRECTS} redirects from {host}")
             finally:
                 self._last[host] = time.monotonic()
+
+    async def _read(self, r: aiohttp.ClientResponse, host: str) -> bytes:
+        """The decompressed body in chunks, stopping at max_bytes (a 100 KB gzip can inflate to 100 MB)."""
+        if r.content_length is not None and r.content_length > self.max_bytes:
+            raise ResponseTooLarge(f"{host} announced {r.content_length} bytes (limit {self.max_bytes})")
+        chunks, size = [], 0
+        async for chunk in r.content.iter_chunked(1 << 16):
+            size += len(chunk)
+            if size > self.max_bytes:
+                raise ResponseTooLarge(f"response from {host} is over {self.max_bytes} bytes")
+            chunks.append(chunk)
+        return b"".join(chunks)
 
 
 def _retry_after(v: str | None) -> float | None:
@@ -232,8 +293,8 @@ def html_text(fragment: str) -> str:
     return BeautifulSoup(fragment, "html.parser").get_text(" ", strip=True)
 
 
-def iso_ms(s: str | None) -> int | None:
-    """ISO 8601 (with Z or offset; naive = UTC) -> UTC ms."""
+def iso_ms(s: str | None, tz_hours: float = 0) -> int | None:
+    """ISO 8601 (with Z or offset) -> UTC ms. A naive time is read at UTC + tz_hours (a source's local time)."""
     if not s:
         return None
     try:
@@ -241,7 +302,7 @@ def iso_ms(s: str | None) -> int | None:
     except ValueError:
         return None
     if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
+        d = d.replace(tzinfo=timezone(timedelta(hours=tz_hours)))
     return int(d.timestamp() * 1000)
 
 
@@ -357,9 +418,11 @@ def parse_jetstream(msg: dict, source_id: str, keyword_re: re.Pattern | None = N
     did, rkey = msg.get("did", ""), c.get("rkey", "")
     post_url = f"https://bsky.app/profile/{did}/post/{rkey}"
     title = ext.get("title") or first_line(text)
+    uri = ext.get("uri") or ""
     return RawItem(
         source_id=source_id, source_type="bluesky", native_id=f"{did}/{rkey}", title=title, text=text,
-        url=ext.get("uri") or post_url,  # a news account's link card is the article itself
+        # a news account's link card is the article itself; anything but http(s) (javascript:...) is not a link
+        url=uri if uri.lower().startswith(("http://", "https://")) else post_url,
         author=did, lang=((rec.get("langs") or [""])[0])[:2], published_at=iso_ms(rec.get("createdAt")),
         raw={"did": did, "rkey": rkey, "post_url": post_url, "time_us": msg.get("time_us"),
              "external": {k: ext.get(k) for k in ("uri", "title", "description") if ext.get(k)}},
@@ -402,7 +465,7 @@ class Bluesky(Source):
             if cursor:
                 q += f"&cursor={cursor - 5_000_000}"  # rewind 5 s; duplicates are dropped by native id below
             try:
-                async with connect(f"{self.cfg.get('endpoint', self.ENDPOINT)}?{q}", max_size=2**21,
+                async with connect(f"{self.cfg.get('endpoint', self.ENDPOINT)}?{q}", max_size=2**21,  # 2 MiB/msg cap
                                    user_agent_header=self.http.session.headers.get("User-Agent")) as ws:
                     self.health.ok()
                     backoff.reset()
@@ -469,7 +532,8 @@ class Gdelt(PollSource):
 
 def parse_html_list(html: str | bytes, base_url: str, cfg: dict, source_id: str) -> list[RawItem]:
     """Sites without feeds. cfg: item (CSS, required), link (CSS inside item, default 'a'), title, text, time
-    (CSS inside item), time_attr (default: datetime attribute, else the element text)."""
+    (CSS inside item), time_attr (default: datetime attribute, else the element text), tz (hours east of UTC for
+    times without an offset, default 0). Links that are not http(s) after resolving are skipped."""
     from bs4 import BeautifulSoup
     soup = BeautifulSoup(html, "html.parser")
     out = []
@@ -481,10 +545,12 @@ def parse_html_list(html: str | bytes, base_url: str, cfg: dict, source_id: str)
         if not href or not title:
             continue
         url = urljoin(base_url, href)
+        if urlsplit(url).scheme not in ("http", "https"):
+            continue
         published = None
         if cfg.get("time") and (t := el.select_one(cfg["time"])):
             v = t.get(cfg.get("time_attr", "datetime")) or t.get_text(strip=True)
-            published = iso_ms(v) or tr_date_ms(v)
+            published = iso_ms(v, cfg.get("tz", 0)) or tr_date_ms(v)
         xel = el.select_one(cfg["text"]) if cfg.get("text") else None
         out.append(RawItem(source_id=source_id, source_type="html", native_id=url, title=title,
                            text=xel.get_text(" ", strip=True) if xel else "", url=url, lang=cfg.get("lang", ""),
@@ -585,6 +651,8 @@ class Calendar(PollSource):
     type = "calendar"
     interval = 900.0
 
+    max_known = 5000  # ~a year of weekly calendars; older events drop out of memory (they stay in the store)
+
     def __init__(self, cfg, http, secrets=None):
         super().__init__(cfg, http, secrets)
         self.known: dict[str, Event] = {}
@@ -606,7 +674,10 @@ class Calendar(PollSource):
             out.append(e)
             if old is not None and e.actual and not old.actual:
                 out.append(actual_item(e, self.id))
-            self.known[e.id] = e
+            self.known.pop(e.id, None)
+            self.known[e.id] = e  # most recently seen last
+        while len(self.known) > self.max_known:
+            del self.known[next(iter(self.known))]
         return out
 
 
@@ -634,7 +705,8 @@ def parse_json_api(body: bytes, cfg: dict, source_id: str) -> list[RawItem]:
         if not native or not title:
             continue
         p = dig(x, f["published"])
-        published = (int(p * 1000 if p < 1e11 else p) if isinstance(p, (int, float)) else iso_ms(p))
+        published = (int(p * 1000 if p < 1e11 else p) if isinstance(p, (int, float))
+                     else iso_ms(p, cfg.get("tz", 0)))
         out.append(RawItem(source_id=source_id, source_type="json_api", native_id=native, title=str(title),
                            text=html_text(str(dig(x, f["text"]) or "")), url=url, author=str(dig(x, f["author"]) or ""),
                            lang=cfg.get("lang", ""), published_at=published, raw=x))

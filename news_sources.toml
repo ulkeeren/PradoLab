@@ -9,6 +9,10 @@ user_agent = "TGBot-news/0.1"     # generic; never a person's name or email
 host_gap_s = 1.0                  # minimum gap between two requests to the same host
 dedup_window_h = 24               # same-title / near-duplicate stories merge inside this window
 near_dup_threshold = 0.6          # Jaccard similarity of the headline words
+max_response_mb = 10              # larger (decompressed) responses are refused
+# Each [[source]] may set trust = 0..100: when sources carry the same story, the most trusted copy's title, text,
+# author and sentiment are kept (first-seen time and source stay). Defaults: calendar 80, rss/html 60, json_api 50,
+# gdelt/telegram 40, x 30, bluesky 20. html and json_api sources may set tz = <hours east of UTC> for naive times.
 
 [service.host_gaps]
 "api.gdeltproject.org" = 6.0      # GDELT asks for at most one request per 5 s
@@ -21,6 +25,7 @@ scorer = "lexicon"                # or "finbert": only if transformers + ProsusA
 [[source]]
 id = "fed_press"
 type = "rss"
+trust = 90                        # official source: its copy of a story wins
 url = "https://www.federalreserve.gov/feeds/press_all.xml"   # includes FOMC statements
 interval = 30
 lang = "en"
@@ -28,6 +33,7 @@ lang = "en"
 [[source]]
 id = "fed_speeches"
 type = "rss"
+trust = 90
 url = "https://www.federalreserve.gov/feeds/speeches.xml"
 interval = 300
 lang = "en"
@@ -35,6 +41,7 @@ lang = "en"
 [[source]]
 id = "ecb_press"
 type = "rss"
+trust = 90
 url = "https://www.ecb.europa.eu/rss/press.html"
 interval = 120
 lang = "en"
@@ -42,6 +49,7 @@ lang = "en"
 [[source]]
 id = "tcmb_ppk"                   # TCMB monetary policy committee (rate) decisions
 type = "rss"
+trust = 90
 url = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Bottom+Menu/Diger/RSS/PPK+Kararlari"
 interval = 60
 lang = "tr"
@@ -49,6 +57,7 @@ lang = "tr"
 [[source]]
 id = "tcmb_press"
 type = "rss"
+trust = 90
 url = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Bottom+Menu/Diger/RSS/Basin+Duyurulari"
 interval = 120
 lang = "tr"
@@ -56,6 +65,7 @@ lang = "tr"
 [[source]]
 id = "tcmb_speeches"
 type = "rss"
+trust = 90
 url = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Bottom+Menu/Diger/RSS/Baskanin+Konusmalari"
 interval = 600
 lang = "tr"
@@ -63,6 +73,7 @@ lang = "tr"
 [[source]]
 id = "resmi_gazete"               # today's Official Gazette index; appointments are tagged by the topic rules
 type = "html"
+trust = 90
 url = "https://www.resmigazete.gov.tr/"
 item = "#html-content .fihrist-item"
 link = "a"
@@ -102,6 +113,7 @@ lang = "en"
 [[source]]
 id = "binance_announcements"      # Binance's official channel (binance.com disallows its /bapi/ in robots.txt)
 type = "telegram_web"
+trust = 90
 channel = "binance_announcements"
 interval = 20
 lang = "en"
@@ -208,7 +220,7 @@ interval = 600
 [topics.fed_rates]
 keywords = ["FOMC", "federal funds rate", "fed funds", "Powell", "dot plot", "Beige Book"]
 # "Federal Reserve" alone also tags enforcement actions and surveys: require rate words close after it.
-regex = ['\bFed(eral Reserve)?\b.{0,60}?\b(rates?|interest|cuts?|cutting|hikes?|hiking|holds?|pause[sd]?|easing|tightening|basis points|bps)\b']
+regex = ['(?-i:\bFed(eral Reserve)?\b).{0,60}?\b(rates?|interest|cuts?|cutting|hikes?|hiking|holds?|pause[sd]?|easing|tightening|basis points|bps)\b']
 
 [topics.central_banks]
 keywords = ["ECB", "European Central Bank", "Lagarde", "TCMB", "Merkez Bankası", "Karahan", "Bank of Japan", "BoJ",
@@ -224,11 +236,12 @@ keywords = ["nominat*", "appointed", "appointment*", "appoints", "confirmation h
 keywords = ["conference*", "summit*", "Jackson Hole", "Davos", "annual meeting*", "testimony", "testif*", "keynote",
             "fireside chat", "speech", "speaks", "remarks", "Token2049", "konferans*", "zirve*", "sunum*",
             "konuşma*"]
-regex = ['\bConsensus 20\d\d\b', '\bBitcoin 20\d\d\b']
+regex = ['\b(at|for|during|from|ahead of) (Consensus|Bitcoin) 20\d\d\b']  # not "Bitcoin 2025 in review"
 
 [topics.regulation]
-keywords = ["SEC", "CFTC", "regulat*", "MiCA", "lawsuit*", "sanction*", "stablecoin bill", "GENIUS Act",
+keywords = ["CFTC", "regulat*", "MiCA", "lawsuit*", "sanction*", "stablecoin bill", "GENIUS Act",
             "CLARITY Act", "enforcement", "SPK", "Sermaye Piyasası Kurulu", "BDDK", "MASAK", "düzenleme*"]
+regex = ['(?-i:\bSEC\b)']           # capitals only: "30 sec" is not the regulator
 
 [topics.listings]
 keywords = ["listing*", "will list", "delist*", "Launchpool", "HODLer Airdrops", "perpetual contract*",

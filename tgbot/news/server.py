@@ -6,6 +6,9 @@ GET /api/news/stream?topic&symbol&source&q              SSE, one `item` event pe
 GET /api/sources                                        per-source health
 GET /api/events?from&to                                 calendar events (default: now .. +7 days)
 GET /api/topics                                         topic names from the config (for the page's filter)
+
+Only requests whose Host header is 127.0.0.1:<port> or localhost:<port> are served (403 otherwise), so a web page
+cannot read the API through DNS rebinding.
 """
 import asyncio
 import json
@@ -20,11 +23,24 @@ from .service import Filters
 PAGE = Path(__file__).with_name("static") / "index.html"
 
 
+MAX_MS = 10**15  # ~ year 33658: anything larger is a typo, and SQLite integers end at 2**63
+
+
+def _int(v: str | None) -> int | None:
+    """A plain ASCII integer ('²'.isdigit() is True, int('²') fails), else None."""
+    if v and v.isascii() and v.lstrip("-").isdigit():
+        return int(v)
+    return None
+
+
 def _time(v, name):
     if v is None or v == "":
         return None
-    if v.lstrip("-").isdigit():
-        return int(v)
+    n = _int(v)
+    if n is not None:
+        if abs(n) > MAX_MS:
+            raise web.HTTPBadRequest(text=f"{name}: {v[:30]}... is out of range")
+        return n
     ms = iso_ms(v)
     if ms is None:
         raise web.HTTPBadRequest(text=f"{name}: expected UTC ms or ISO 8601, got {v!r}")
@@ -65,21 +81,30 @@ def make_app(svc) -> web.Application:
         await resp.prepare(req)
         q = svc.subscribe()  # subscribe before the replay query so nothing falls between them
         try:
-            last = req.headers.get("Last-Event-ID") or req.query.get("after")
+            last = _int(req.headers.get("Last-Event-ID") or req.query.get("after"))
             sent = 0
-            if last and last.isdigit():
-                for it in svc.store.query(after_seq=int(last), limit=500, **f.kwargs()):
-                    await resp.write(sse(it))
-                    sent = it["seq"]
+            if last is not None and 0 <= last <= MAX_MS:
+                sent = last
+                while True:  # page through everything after `last`, not just the first 500
+                    batch = svc.store.query(after_seq=sent, limit=500, **f.kwargs())
+                    for it in batch:
+                        await resp.write(sse(it))
+                    if batch:
+                        sent = batch[-1]["seq"]
+                    if len(batch) < 500:
+                        break
             await resp.write(b": connected\n\n")
-            while True:
+            while not q.dropped:
                 try:
                     it = await asyncio.wait_for(q.get(), 15)
                 except TimeoutError:
                     await resp.write(b": ping\n\n")  # keeps proxies and the browser from timing out
                     continue
+                if q.dropped:  # fell behind: end the stream; the client reconnects and replays from its last id
+                    break
                 if it["seq"] > sent and f.match(it):
                     await resp.write(sse(it))
+                    sent = it["seq"]
         except (ConnectionResetError, asyncio.CancelledError):
             pass
         finally:
@@ -97,7 +122,14 @@ def make_app(svc) -> web.Application:
     async def topics(_):
         return _json({"topics": sorted(svc.cfg.get("topics", {}))})
 
-    app = web.Application()
+    @web.middleware
+    async def local_host_only(req, handler):
+        port = (req.transport.get_extra_info("sockname") or (None, None))[1] if req.transport else None
+        if req.headers.get("Host", "") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            raise web.HTTPForbidden(text="this API answers only to 127.0.0.1 / localhost")
+        return await handler(req)
+
+    app = web.Application(middlewares=[local_host_only])
     app.add_routes([web.get("/", page), web.get("/api/news", news), web.get("/api/news/stream", stream),
                     web.get("/api/sources", sources), web.get("/api/events", events), web.get("/api/topics", topics)])
     return app

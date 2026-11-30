@@ -23,6 +23,14 @@ TYPES = {
     "telegram_mtproto": (("channels",), None),
 }
 CALENDAR_FORMATS = ("ff_json", "fomc_html")
+# Who wins when sources carry the same story: a copy from a higher rank takes over title, text, author and sentiment.
+# Per source `trust = 0..100` overrides these defaults (official feeds get 90 in news_sources.toml).
+DEFAULT_TRUST = {"calendar": 80, "rss": 60, "html": 60, "json_api": 50, "gdelt": 40, "telegram_web": 40,
+                 "telegram_mtproto": 40, "x": 30, "bluesky": 20}
+
+
+def trust_rank(source: dict) -> int:
+    return int(source.get("trust", DEFAULT_TRUST.get(source.get("type"), 0)))
 _ID = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,63}$")
 
 
@@ -75,6 +83,10 @@ def validate(cfg: dict) -> None:
                 errors.append(f"{where}: interval must be a number >= {min_interval} s")
         if not isinstance(s.get("enabled", True), bool):
             errors.append(f"{where}: enabled must be true or false")
+        if "trust" in s and not (isinstance(s["trust"], int) and 0 <= s["trust"] <= 100):
+            errors.append(f"{where}: trust must be an integer 0..100")
+        if "tz" in s and not (isinstance(s["tz"], (int, float)) and -12 <= s["tz"] <= 14):
+            errors.append(f"{where}: tz must be hours east of UTC (-12..14)")
         if t == "calendar" and s.get("format") not in CALENDAR_FORMATS:
             errors.append(f"{where}: format must be one of {CALENDAR_FORMATS}")
         if t == "bluesky" and not (s.get("dids") or s.get("handles") or s.get("keywords")):
@@ -93,6 +105,9 @@ def validate(cfg: dict) -> None:
                 re.compile(rx)
             except re.error as e:
                 errors.append(f"topic {name!r}: bad regex {rx!r}: {e}")
+    mb = cfg.get("service", {}).get("max_response_mb", 10)
+    if not (isinstance(mb, (int, float)) and 0 < mb <= 200):
+        errors.append("[service] max_response_mb must be a number in (0, 200]")
     aliases = cfg.get("symbols", {}).get("aliases", {})
     if not all(isinstance(v, str) for v in aliases.values()):
         errors.append("[symbols.aliases] values must be tickers (strings)")

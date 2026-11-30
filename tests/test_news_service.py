@@ -393,3 +393,235 @@ def test_api_query_and_sse_delivers_new_item():
     assert item["topics"] == ["fed_rates"] and item["published_at"] == 999_000
     assert replayed == b"event: item\n"  # reconnect replays items after Last-Event-ID
     assert topics == {"topics": ["fed_rates"]}
+
+
+# ---- review regressions (990e623) --------------------------------------------------------------------------------
+
+def test_bluesky_link_card_must_be_http():
+    msg = {"kind": "commit", "did": "did:plc:x", "time_us": 1, "commit": {
+        "operation": "create", "collection": "app.bsky.feed.post", "rkey": "r1", "record": {
+            "text": "$BTC to the moon", "createdAt": "2026-11-30T10:00:00Z",
+            "embed": {"external": {"uri": "javascript:alert(document.domain)", "title": "Big BTC news"}}}}}
+    it = adapters.parse_jetstream(msg, "bsky")
+    assert it.url == "https://bsky.app/profile/did:plc:x/post/r1"
+
+
+def test_api_rejects_bad_numbers_and_accepts_blank_query():
+    p = pipeline()
+
+    async def go():
+        await p.ingest(raw("Story one about markets today", "a", "https://a/1"))
+        async with TestClient(TestServer(make_app(p))) as c:
+            out = {}
+            for name, params in (("blank_q", {"q": "  "}), ("sup_digit", {"since": "²"}),
+                                 ("huge", {"since": "9" * 23}), ("neg_huge", {"until": "-" + "9" * 23})):
+                r = await c.get("/api/news", params=params)
+                out[name] = (r.status, (await r.json())["items"] if r.status == 200 else None)
+            r = await c.get("/api/news/stream", headers={"Last-Event-ID": "²"})
+            out["sse_bad_id"] = r.status
+            r.close()
+            return out
+
+    out = asyncio.run(go())
+    assert out["blank_q"][0] == 200 and len(out["blank_q"][1]) == 1
+    assert out["sup_digit"][0] == out["huge"][0] == out["neg_huge"][0] == 400
+    assert out["sse_bad_id"] == 200  # a bad Last-Event-ID is ignored, not a 500
+
+
+def test_slow_sse_client_is_closed_and_resumes_from_last_event_id():
+    p = pipeline()
+    p.queue_size = 5
+
+    async def go():
+        async with TestClient(TestServer(make_app(p))) as c:
+            r = await c.get("/api/news/stream", params={"after": "0"})
+            assert await asyncio.wait_for(r.content.readuntil(b": connected\n\n"), 2)
+            for i in range(12):  # no await inside ingest: the client cannot read in between, like a stuck reader
+                await p.ingest(raw(f"burst story number {i} about markets", "a", f"https://a/{i}"))
+            first = []
+            while True:  # the server must end this stream (not keep pinging) so EventSource reconnects
+                line = await asyncio.wait_for(r.content.readline(), 3)
+                if not line:
+                    break
+                if line.startswith(b"id: "):
+                    first.append(int(line[4:]))
+            r.close()
+            last = str(first[-1]) if first else "0"
+            r2 = await c.get("/api/news/stream", headers={"Last-Event-ID": last})
+            second = []
+            while len(first) + len(second) < 12:
+                line = await asyncio.wait_for(r2.content.readline(), 3)
+                if line.startswith(b"id: "):
+                    second.append(int(line[4:]))
+            r2.close()
+            return first, second
+
+    first, second = asyncio.run(go())
+    assert first + second == list(range(1, 13))  # nothing lost, nothing twice
+
+
+def test_sse_replay_pages_past_500():
+    p = pipeline()
+
+    async def go():
+        for i in range(620):
+            await p.ingest(raw(f"replay story number {i} about markets", "a", f"https://a/{i}"))
+        async with TestClient(TestServer(make_app(p))) as c:
+            r = await c.get("/api/news/stream", headers={"Last-Event-ID": "0"})
+            ids = []
+            while True:
+                line = await asyncio.wait_for(r.content.readline(), 3)
+                if line == b": connected\n":
+                    break
+                if line.startswith(b"id: "):
+                    ids.append(int(line[4:]))
+            r.close()
+            return ids
+
+    assert asyncio.run(go()) == list(range(1, 621))
+
+
+def _serve(handlers: dict):
+    app = web.Application()
+    for path, h in handlers.items():
+        app.router.add_get(path, h)
+    return TestServer(app)
+
+
+def test_http_caps_response_size():
+    import gzip as gz
+    bomb = gz.compress(b"\0" * (50 * 1024 * 1024), 9)
+
+    async def bomb_h(_):
+        return web.Response(body=bomb, headers={"Content-Encoding": "gzip"})
+
+    async def big_h(_):
+        return web.Response(body=b"x" * 3_000_000)
+
+    async def ok_h(_):
+        return web.Response(body=b"x" * 1000)
+
+    async def go():
+        async with _serve({"/bomb": bomb_h, "/big": big_h, "/ok": ok_h}) as srv, ClientSession() as s:
+            http = adapters.Http(s, 0, max_bytes=2_000_000)
+            out = []
+            for path in ("/bomb", "/big"):
+                with pytest.raises(adapters.ResponseTooLarge):
+                    await http.get(str(srv.make_url(path)))
+            out.append(len(await http.get(str(srv.make_url("/ok")))))
+            return out
+
+    assert asyncio.run(go()) == [1000]
+
+
+def test_http_redirects_checked_and_bounded(monkeypatch):
+    async def to_loopback(req):
+        raise web.HTTPFound(f"http://127.0.0.1:{req.url.port}/internal")
+
+    async def to_file(_):
+        raise web.HTTPFound("file:///C:/Windows/win.ini")
+
+    async def internal(_):
+        return web.Response(text="internal admin page")
+
+    async def hop(req):
+        n = int(req.query.get("n", "0"))
+        if n >= 3:
+            return web.Response(text="arrived")
+        raise web.HTTPFound(f"/hop?n={n + 1}")
+
+    async def loop_(_):
+        raise web.HTTPFound("/loop")
+
+    async def go():
+        async with _serve({"/r": to_loopback, "/f": to_file, "/internal": internal, "/hop": hop,
+                           "/loop": loop_}) as srv, ClientSession() as s:
+            http = adapters.Http(s, 0)
+            for path in ("/r", "/f"):
+                with pytest.raises(adapters.UnsafeRedirect):
+                    await http.get(str(srv.make_url(path)))
+            # the test server is itself on loopback: allow it to check hop following and the hop limit
+            monkeypatch.setattr(adapters, "is_internal_host", lambda host: False)
+            arrived = await http.get(str(srv.make_url("/hop")))
+            with pytest.raises(adapters.UnsafeRedirect, match="redirects"):
+                await http.get(str(srv.make_url("/loop")))
+            return arrived
+
+    assert asyncio.run(go()) == b"arrived"
+
+
+def test_is_internal_host():
+    for h in ("127.0.0.1", "localhost", "10.1.2.3", "192.168.1.1", "172.16.0.1", "169.254.169.254", "[::1]", "0.0.0.0"):
+        assert asyncio.run(adapters.check_redirect_target(f"http://{h}/x", raise_=False)) is False, h
+    assert asyncio.run(adapters.check_redirect_target("http://8.8.8.8/x", raise_=False)) is True
+
+
+def test_archive_errors_do_not_stop_the_service(tmp_path):
+    from tgbot.news.service import Service
+
+    def boom():
+        raise OSError("archive locked")
+
+    svc = Service({"source": []}, str(tmp_path))
+    svc.archive.flush = boom
+    with pytest.raises(TimeoutError):  # the flush loop keeps running instead of raising
+        asyncio.run(asyncio.wait_for(svc.flush_archive(every=0.01), 0.2))
+
+    svc2 = Service({"source": []}, str(tmp_path))
+    svc2.archive.flush = boom
+    svc2.store.save_health = lambda rows: boom()
+    with pytest.raises(TimeoutError):  # shutdown steps are guarded one by one; the store still closes
+        asyncio.run(asyncio.wait_for(svc2.run(port=0), 0.5))
+    import sqlite3
+    with pytest.raises(sqlite3.ProgrammingError):
+        svc2.store.db.execute("SELECT 1")
+
+
+def test_trusted_source_takes_over_story():
+    cfg = dict(CFG, source=[{"id": "bsky", "type": "bluesky", "keywords": ["$BTC"]},
+                            {"id": "coindesk", "type": "rss", "url": "https://coindesk.com/rss"},
+                            {"id": "tg", "type": "telegram_web", "channel": "x"}])
+    p = Pipeline(cfg, Store(":memory:"), universe=["BTCUSDT", "ETHUSDT"])
+
+    def item(source, title, text, author, received):
+        return RawItem(source_id=source, source_type="rss", native_id=f"{source}-1", title=title, text=text,
+                       url="https://www.coindesk.com/markets/eth-etf?utm_source=bsky", author=author,
+                       received_at=received, published_at=received - 50)
+
+    async def go():
+        first = await p.ingest(item("bsky", "$BTC to the moon, buy now", "$BTC to the moon", "did:plc:rando", 1000))
+        await p.ingest(item("coindesk", "Ether ETF inflows hit record as ETH rallies", "Spot ether funds took in",
+                            "CoinDesk", 2000))
+        await p.ingest(item("tg", "lol scam pump", "lol", "anon", 3000))  # lower trust: no takeover
+        return first
+
+    first = asyncio.run(go())
+    [row] = p.store.query()
+    assert row["id"] == first.id and row["received_at"] == 1000 and row["first_seen_source"] == "bsky"
+    assert (row["source_id"], row["author"], row["title"]) == ("coindesk", "CoinDesk",
+                                                               "Ether ETF inflows hit record as ETH rallies")
+    assert row["symbols"] == ["ETHUSDT"] and row["sentiment"]["label"] == "positive"
+    assert [s["source"] for s in row["also_seen_in"]] == ["coindesk", "tg"]
+    assert p.store.query(q="moon") == [] and p.store.query(q="inflows")[0]["id"] == first.id  # FTS follows
+
+
+def test_api_rejects_foreign_host_header():
+    p = pipeline()
+
+    async def go():
+        async with TestClient(TestServer(make_app(p))) as c:
+            port = c.server.port
+            ok = (await c.get("/api/topics")).status
+            local = (await c.get("/api/topics", headers={"Host": f"localhost:{port}"})).status
+            evil = (await c.get("/api/topics", headers={"Host": f"evil.example:{port}"})).status
+            other_port = (await c.get("/api/topics", headers={"Host": "127.0.0.1:1"})).status
+            return ok, local, evil, other_port
+
+    assert asyncio.run(go()) == (200, 200, 403, 403)
+
+
+def test_calendar_memory_is_bounded():
+    src = adapters.Calendar({"id": "cal", "url": "u", "format": "ff_json"}, None)
+    src.max_known = 100
+    src.diff([Event(id=f"e{i}", source_id="cal", ts=i, title="x") for i in range(250)])
+    assert len(src.known) == 100 and "e249" in src.known and "e0" not in src.known

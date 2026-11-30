@@ -49,7 +49,9 @@ function row(it, fresh) {
   if (fresh) li.className = "new";
   const lat = it.published_at ? `${Math.round((it.received_at - it.published_at) / 1000)} s` : "n/a";
   const s = it.sentiment || {};
-  li.innerHTML = `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>
+  const title = /^https?:/i.test(it.url || "")  // never a javascript:/data: link, even if the server let one through
+    ? `<a href="${esc(it.url)}" target="_blank" rel="noopener noreferrer">${esc(it.title)}</a>` : esc(it.title);
+  li.innerHTML = `${title}
     <div class="meta">${new Date(it.received_at).toLocaleTimeString()} · ${esc(it.first_seen_source)}
     ${it.also_seen_in.length ? `(+${it.also_seen_in.map((x) => esc(x.source)).join(", ")})` : ""} · latency ${lat}
     · <span class="${esc(s.label)}">${esc(s.label)} ${s.score ?? ""}</span>

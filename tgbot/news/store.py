@@ -35,6 +35,10 @@ END;
 CREATE TRIGGER IF NOT EXISTS items_ad AFTER DELETE ON items BEGIN
     INSERT INTO items_fts(items_fts, rowid, title, text) VALUES ('delete', old.seq, old.title, old.text);
 END;
+CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE OF title, text ON items BEGIN
+    INSERT INTO items_fts(items_fts, rowid, title, text) VALUES ('delete', old.seq, old.title, old.text);
+    INSERT INTO items_fts(rowid, title, text) VALUES (new.seq, new.title, new.text);
+END;
 CREATE TABLE IF NOT EXISTS sources (
     id TEXT PRIMARY KEY, type TEXT, status TEXT, last_ok INTEGER, last_error TEXT, last_error_at INTEGER,
     errors INTEGER, items INTEGER, dups INTEGER, updated_at INTEGER
@@ -106,9 +110,27 @@ class Store:
         with self.db:
             self.db.execute("UPDATE items SET also_seen_in = ? WHERE id = ?", (json.dumps(seen), item_id))
 
+    def source_of(self, item_id: str) -> str | None:
+        r = self.db.execute("SELECT source_id FROM items WHERE id = ?", (item_id,)).fetchone()
+        return r[0] if r else None
+
+    def take_over(self, item_id: str, item: Item) -> None:
+        """A more trusted copy replaces the content (title, text, author, sentiment, links) of a stored story;
+        id, received_at, first_seen_source and also_seen_in stay."""
+        s = item.sentiment or {}
+        with self.db:
+            self.db.execute(
+                "UPDATE items SET source_id=?, source_type=?, url=COALESCE(NULLIF(?, ''), url), title=?, text=?, "
+                "author=?, lang=?, published_at=?, symbols=?, topics=?, sentiment_score=?, sentiment_label=?, "
+                "sentiment_model=?, raw=? WHERE id=?",
+                (item.source_id, item.source_type, item.url, item.title, item.text, item.author, item.lang,
+                 item.published_at, json.dumps(item.symbols), json.dumps(item.topics), s.get("score"),
+                 s.get("label"), s.get("model"), json.dumps(item.raw, ensure_ascii=False, default=str), item_id))
+
     def query(self, since=None, until=None, topic=None, symbol=None, source=None, q=None, limit=100,
               after_seq=None) -> list[dict]:
         """Newest first (oldest first when after_seq is given, for stream replay)."""
+        q = (q or "").strip() or None  # a blank FTS query is a syntax error; it means "no text filter"
         where, args = [], []
         if since is not None:
             where.append("received_at >= ?"); args.append(int(since))
@@ -190,25 +212,40 @@ def row_to_dict(r: sqlite3.Row) -> dict:
 
 
 class Archive:
-    """Every raw item as received (duplicates included), one gzip member per flush: a crash can lose only the
-    unflushed buffer (the items themselves are already in SQLite), never corrupt what was written."""
+    """Every raw item as received (duplicates included), one gzip member per day per flush: a crash can lose only
+    the unflushed buffer (the items themselves are already in SQLite), never corrupt what was written.
+    A failed write (file locked, disk gone) keeps that day's lines for the next flush; days already written are
+    not written twice. While writes keep failing, the buffer holds at most `max_lines` (oldest dropped first)."""
 
-    def __init__(self, directory):
-        self.dir = directory
+    def __init__(self, directory, max_lines: int = 200_000):
+        self.dir, self.max_lines = directory, max_lines
         os.makedirs(directory, exist_ok=True)
         self.buf: dict[str, list[str]] = {}
+        self.size = 0
+        self.dropped = 0
 
     def add(self, r: RawItem) -> None:
         day = time.strftime("%Y-%m-%d", time.gmtime(r.received_at / 1000))
         self.buf.setdefault(day, []).append(json.dumps(asdict(r), ensure_ascii=False, default=str))
+        self.size += 1
+        while self.size > self.max_lines:
+            oldest = min(self.buf)
+            self.buf[oldest].pop(0)
+            if not self.buf[oldest]:
+                del self.buf[oldest]
+            self.size -= 1
+            self.dropped += 1
 
     def flush(self) -> int:
         n = 0
-        for day, lines in self.buf.items():
+        for day in sorted(self.buf):
+            lines = self.buf[day]
+            os.makedirs(self.dir, exist_ok=True)
             with open(os.path.join(self.dir, f"raw-{day}.jsonl.gz"), "ab") as f:
                 f.write(gzip.compress(("\n".join(lines) + "\n").encode("utf-8")))
                 f.flush()
                 os.fsync(f.fileno())
+            del self.buf[day]
+            self.size -= len(lines)
             n += len(lines)
-        self.buf.clear()
         return n

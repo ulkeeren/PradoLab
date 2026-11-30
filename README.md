@@ -172,17 +172,23 @@ python -m venv .venv
 API: `GET /api/news?since&until&topic&symbol&source&q&limit` (times in UTC ms or ISO 8601, `q` is an FTS5 query),
 `GET /api/news/stream` (Server-Sent Events, same filters, resumes after `Last-Event-ID`), `GET /api/sources`
 (status, last success, errors, items/h, p50/p95 latency), `GET /api/events?from&to` (calendar), `GET /api/topics`.
+The server answers only when the Host header is `127.0.0.1:<port>` or `localhost:<port>` (no DNS rebinding). A
+stream client that falls 1000 items behind is disconnected; its EventSource reconnects with `Last-Event-ID` and gets
+the gap from the database.
 
 Each item has `id, source_id, source_type, url (canonical), title, text, author, lang, published_at, received_at`
 (UTC ms; latency = received − published), `symbols, topics, sentiment {score, label, model}, dedup_key,
 first_seen_source, also_seen_in, raw`. Items from a source's first poll are marked `backfill` and left out of latency
-figures.
+figures. `url` is always http(s) or empty. A `published_at` more than 5 min after `received_at` (a poster's clock, a
+local time read as UTC) is set to null.
 
 - **Dedup:** the canonical URL (or the source's post id) is a unique key forever. Inside a 24 h window, a title from
   another source with the same normalized words, or a Jaccard similarity of at least 0.6, is the same story; both
-  need identical numbers (TCMB "(2025-63)" and "(2024-70)" are different announcements). The first copy keeps its
-  time; later sources are listed in `also_seen_in`. Simhash was dropped: on 10-word headlines one changed word
-  flips ~10 of 64 bits.
+  need identical numbers, each kept whole (TCMB "(2025-63)" vs "(2024-70)", CPI "3.2%" vs "2.3%"). The first copy
+  keeps its time and `first_seen_source`; later sources are listed in `also_seen_in`. When a later copy comes from a
+  source with a higher `trust` (official feeds 90, RSS 60, Telegram 40, Bluesky 20 by default), it takes over
+  `source_id`, title, text, author, links and sentiment, so a random post linking to a CoinDesk article cannot stand
+  in for CoinDesk. Simhash was dropped: on 10-word headlines one changed word flips ~10 of 64 bits.
 - **Symbols:** from the newest `meta/exchange=binance_futures/thresholds-*.json` (reloaded when the recorder writes a
   new one): `$BTC`, pairs (`BTC/USDT`), tickers in capitals of 3+ letters, `(GS)` in parentheses, and names from
   `[symbols.aliases]` (`bitcoin = "BTC"`). Tickers that are words (ONE, OPEN, HOME, TRUMP …) link only as `$X` or a
@@ -230,6 +236,8 @@ url = "https://example.com/news"
 item = "article.news"
 link = "a"
 time = "time"                   # optional; `time_attr` defaults to datetime
+tz = 3                          # optional: hours east of UTC for times without an offset (here Istanbul)
+trust = 60                      # optional: 0..100, the most trusted copy of a story wins
 
 [[source]]                      # calendar: "ff_json" (weekly macro JSON) or "fomc_html" (Fed meeting calendar)
 id = "calendar_example"
@@ -275,6 +283,9 @@ Both adapters are built and unit-tested with fakes, but **not live-tested**. Cre
 - The ECB's certificate chains to a root that the Windows store here lacks; `certifi` is loaded next to the system
   store to fix it.
 - Resmî Gazete's index gives no time per entry, so its items have no latency. Bluesky authors are DIDs, not handles.
+- Every fetch is capped at `[service] max_response_mb` (10 MB, measured after decompression), and redirects are
+  followed by hand (at most 5), only to public http(s) hosts: a feed cannot make the service fetch 127.0.0.1 or the
+  LAN. A failing raw-archive write (a locked file, a missing disk) is logged and retried; it never stops the sources.
 - The lexicon scorer is fast but crude (unigrams, no sarcasm or context); use it as a tag, not a signal, until it is
   checked against price moves.
 - Sources that ask for a contact User-Agent (SEC EDGAR) need `[service] user_agent` set by you; the default is the

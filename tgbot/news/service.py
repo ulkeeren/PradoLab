@@ -12,7 +12,7 @@ import time
 import aiohttp
 
 from . import adapters
-from .config import MissingSecret, Secrets
+from .config import MissingSecret, Secrets, trust_rank
 from .enrich import SymbolLinker, TopicTagger, latest_universe, make_scorer
 from .model import Deduper, Event, Item, RawItem, normalize, now_ms
 from .store import Archive, Store, news_dir
@@ -25,7 +25,7 @@ class Filters:
 
     def __init__(self, topic=None, symbol=None, source=None, q=None):
         self.topic, self.symbol, self.source = topic or None, (symbol or "").upper() or None, source or None
-        self.q = q or None
+        self.q = (q or "").strip() or None  # blank means no text filter (a blank FTS query is a syntax error)
         self.words = [w.casefold() for w in (q or "").split()]
 
     @classmethod
@@ -48,8 +48,15 @@ class Filters:
         return {"topic": self.topic, "symbol": self.symbol, "source": self.source, "q": self.q}
 
 
+class Subscriber(asyncio.Queue):
+    """A live-stream client's queue. `dropped` is set when it fell `queue_size` items behind: the server then ends
+    that stream and the browser's EventSource reconnects with Last-Event-ID, replaying the gap from the store."""
+    dropped = False
+
+
 class Pipeline:
     """Ingest logic without any I/O besides the store: what the tests drive directly."""
+    queue_size = 1000
 
     def __init__(self, cfg: dict, store: Store, root=None, archive: Archive | None = None, universe=None):
         self.cfg, self.store, self.root, self.archive = cfg, store, root, archive
@@ -66,7 +73,8 @@ class Pipeline:
         self.linker = SymbolLinker(universe or [], self.aliases)
         if universe is None:
             self.reload_universe()
-        self.subscribers: set[asyncio.Queue] = set()
+        self.subscribers: set[Subscriber] = set()
+        self.trust = {s["id"]: trust_rank(s) for s in cfg.get("source", [])}
         self.health: dict[str, adapters.Health] = {}
         self.new_items = 0
         self.dups = 0
@@ -96,14 +104,14 @@ class Pipeline:
             self.dups += 1
             if h:
                 h.dups += 1
+            # A more trusted source's copy (CoinDesk's RSS after a random post linking to it) takes over the content;
+            # the first-seen time and source stay. The live stream already carried the first version: not resent.
+            if self.trust.get(x.source_id, 0) > self.trust.get(self.store.source_of(dup), 0):
+                await self.enrich(item)
+                self.store.take_over(dup, item)
+                self.deduper.add(dup, item.title, item.text, item.received_at, item.source_id)
             return None
-        body = f"{item.title}\n{item.text}"
-        item.topics = self.tagger.tag(body)
-        item.symbols = self.linker.link(body)
-        if self.scorer.blocking:
-            item.sentiment = await asyncio.to_thread(self.scorer.score, item.title, item.text)
-        else:
-            item.sentiment = self.scorer.score(item.title, item.text)
+        await self.enrich(item)
         if self.store.insert(item) is None:  # same URL arrived in the meantime
             return None
         self.deduper.add(item.id, item.title, item.text, item.received_at, item.source_id)
@@ -116,12 +124,22 @@ class Pipeline:
         for q in list(self.subscribers):
             try:
                 q.put_nowait(d)
-            except asyncio.QueueFull:  # a stuck client: drop it rather than grow memory
+            except asyncio.QueueFull:  # a stuck client: drop it rather than grow memory; its stream ends
+                q.dropped = True
                 self.subscribers.discard(q)
         return item
 
-    def subscribe(self) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue(maxsize=1000)
+    async def enrich(self, item: Item) -> None:
+        body = f"{item.title}\n{item.text}"
+        item.topics = self.tagger.tag(body)
+        item.symbols = self.linker.link(body)
+        if self.scorer.blocking:
+            item.sentiment = await asyncio.to_thread(self.scorer.score, item.title, item.text)
+        else:
+            item.sentiment = self.scorer.score(item.title, item.text)
+
+    def subscribe(self) -> Subscriber:
+        q = Subscriber(maxsize=self.queue_size)
         self.subscribers.add(q)
         return q
 
@@ -202,9 +220,21 @@ class Service(Pipeline):
                 log.exception("monitor housekeeping failed")
 
     async def flush_archive(self, every: float = 5.0) -> None:
+        """Never stops the service: a locked file (antivirus, OneDrive) or a lost disk keeps the lines buffered
+        (bounded) for the next try."""
+        failing = False
         while True:
             await asyncio.sleep(every)
-            self.archive.flush()
+            try:
+                self.archive.flush()
+                if failing:
+                    log.info("raw archive writes work again")
+                failing = False
+            except Exception as e:
+                if not failing:
+                    log.warning("raw archive flush failed (%s: %s); keeping %s lines for the next try",
+                                type(e).__name__, e, getattr(self.archive, "size", "?"))
+                failing = True
 
     async def run(self, port: int = 8070, host: str = "127.0.0.1") -> None:
         from aiohttp import web
@@ -214,7 +244,8 @@ class Service(Pipeline):
         ua = svc.get("user_agent", "TGBot-news/0.1")
         conn = aiohttp.TCPConnector(ssl=adapters.ssl_context(), limit_per_host=4)
         async with aiohttp.ClientSession(headers={"User-Agent": ua}, connector=conn) as session:
-            http = adapters.Http(session, float(svc.get("host_gap_s", 1.0)), svc.get("host_gaps", {}))
+            http = adapters.Http(session, float(svc.get("host_gap_s", 1.0)), svc.get("host_gaps", {}),
+                                 max_bytes=int(float(svc.get("max_response_mb", 10)) * 2**20))
             self.sources = self.build_sources(http)
             runner = web.AppRunner(make_app(self), access_log=None)  # the page polls; keep the monitor log readable
             await runner.setup()
@@ -228,9 +259,17 @@ class Service(Pipeline):
                 for t in tasks:
                     t.cancel()
                 await asyncio.gather(*tasks, return_exceptions=True)
-                self.archive.flush()
-                self.store.save_health(self.health_rows())
-                await runner.cleanup()
+                # each step on its own: a failing archive write must not leave the store or the web server open
+                for what, step in (("archive flush", self.archive.flush),
+                                   ("health save", lambda: self.store.save_health(self.health_rows()))):
+                    try:
+                        step()
+                    except Exception:
+                        log.exception("shutdown: %s failed", what)
+                try:
+                    await runner.cleanup()
+                except Exception:
+                    log.exception("shutdown: web server cleanup failed")
                 self.store.close()
 
 

@@ -26,6 +26,8 @@ CROSS CTO DATA DEEP DOGS EDGE EPS ERA ETF EU FED FIGHT FLEX FLOW FOMC FOR FORM G
 JOE KITE LAB LAYER LIGHT LIT LITE MAGIC MASK ME MEGA MEME MET MOVE NET NEW NIGHT NOT NOW OF ON ONE OPEN OR ORDER
 PEOPLE PLAY POWER PROVE PUMP RARE RE RED REZ RIVER ROBO SAFE SAGA SEC SHELL SIGN SIREN SKY SPACE SPELL STABLE STAR
 SUN SUPER TAG TAKE TEAM THE TO TOWN TREE TRUMP TRUST TRUTH TURBO TURTLE UK UN US USA USUAL USELESS VELVET WEN WET
+AI AML API APR APY ATH ATL AUM BB BOE BOJ CET CEX COO DAO DEX DOJ ECB EST ET EV FBI FTC GBP GMT GPS HFT IMF IP IRS
+JPY KYC MOM NATO NFP NFT OP OPEC OTC PCE PMI PPI PST QOQ TVL USD UTC YOY
 """.split())
 
 _MULT = re.compile(r"^(1000000|1000|1M)(?=[A-Z])")
@@ -35,8 +37,8 @@ class SymbolLinker:
     """Text -> our symbols (BTCUSDT ...) from cashtags, pairs, upper-case tickers and coin/company names.
 
     Bare tickers must be written in capitals, at least 3 characters (2 inside parentheses: "(GS)"), not in STOP,
-    and not on a mostly-capitals line ("TRUMP SAYS ..."), which keeps common words from matching. `aliases` maps lower-case names to a ticker or
-    symbol ({"bitcoin": "BTC", "pepe": "1000PEPE"}).
+    and not on a mostly-capitals line ("TRUMP SAYS ..."), which keeps common words from matching. `aliases` maps
+    lower-case names to a ticker or symbol ({"bitcoin": "BTC", "pepe": "1000PEPE"}).
     """
 
     def __init__(self, symbols, aliases: dict | None = None):

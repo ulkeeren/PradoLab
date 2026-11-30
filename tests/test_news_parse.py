@@ -96,3 +96,19 @@ def test_fomc_calendar():
     assert jan.actual == "statement released"
     assert jan.url == "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260128a.htm"
     assert dec.ts == utc_ms(2026, 12, 9, 19) and dec.actual == "" and "projections" in dec.title
+
+
+def test_html_list_drops_non_http_links():
+    html = (b'<ul><li><a href="javascript:alert(1)">Click me now please</a></li>'
+            b'<li><a href="/ok">Fine story</a></li></ul>')
+    items = parse_html_list(html, "https://x.org/", {"item": "li"}, "h")
+    assert [i.url for i in items] == ["https://x.org/ok"]
+
+
+def test_html_list_naive_time_in_source_timezone():
+    html = '<div class="n"><a href="/a">Story</a><time datetime="2026-11-30T15:00:00">15:00</time></div>'
+    cfg = {"item": "div.n", "time": "time", "tz": 3}  # Istanbul local time
+    [it] = parse_html_list(html, "https://x.org/", cfg, "h")
+    assert it.published_at == utc_ms(2026, 11, 30, 12)
+    [utc] = parse_html_list(html, "https://x.org/", {"item": "div.n", "time": "time"}, "h")
+    assert utc.published_at == utc_ms(2026, 11, 30, 15)  # default: naive = UTC

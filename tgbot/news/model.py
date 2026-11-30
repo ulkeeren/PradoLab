@@ -84,13 +84,14 @@ _TRACKING = re.compile(r"^(utm_\w+|fbclid|gclid|dclid|msclkid|mc_cid|mc_eid|ref|
 
 
 def canonical_url(url: str) -> str:
-    """https, lower-case host without www., no fragment, no tracking params, sorted query, no trailing slash."""
+    """https, lower-case host without www., no fragment, no tracking params, sorted query, no trailing slash.
+    Anything but an absolute http(s) URL becomes "": a javascript:/data: link would run in the page."""
     url = (url or "").strip()
     if not url:
         return ""
     p = urlsplit(url)
-    if not p.netloc:
-        return url
+    if p.scheme.lower() not in ("http", "https") or not p.hostname:
+        return ""
     host = p.netloc.lower().removeprefix("www.").removeprefix("m.")
     query = urlencode(sorted((k, v) for k, v in parse_qsl(p.query, keep_blank_values=True) if not _TRACKING.match(k)))
     path = p.path.rstrip("/") or "/"
@@ -108,7 +109,7 @@ def fold(text: str) -> str:
 
 _URL_RE = re.compile(r"https?://\S+")
 _PREFIX = re.compile(r"^\W*(breaking( news)?|just in|latest|update|flash|alert|son dakika)\s*[:\-–—|]+\s*", re.I)
-_WORD = re.compile(r"\w+")
+_WORD = re.compile(r"\d+(?:[.,]\d+)*(?!\w)|\w+")  # numbers stay whole: 3.2 and 2.3 must not both be {2, 3}
 
 
 def tokens(text: str) -> list[str]:
@@ -188,14 +189,21 @@ class Deduper:
         self.by_title.setdefault(self._key(toks), (item_id, source_id))
 
 
+FUTURE_SLACK_MS = 5 * 60_000
+
+
 def normalize(r: RawItem) -> Item:
-    """RawItem -> Item without enrichment (symbols, topics and sentiment are added by the service)."""
+    """RawItem -> Item without enrichment (symbols, topics and sentiment are added by the service).
+    A publish time more than 5 min after we received the item is wrong (a poster's clock, a local time read as
+    UTC) and would give a negative latency: it becomes None."""
     url = canonical_url(r.url)
     item_id = short_hash(f"{r.source_id}|{r.native_id}")
+    published = r.published_at if r.published_at is None or r.published_at <= r.received_at + FUTURE_SLACK_MS \
+        else None
     return Item(
         id=item_id, source_id=r.source_id, source_type=r.source_type, url=url,
         title=" ".join((r.title or "").split())[:500], text=(r.text or "").strip()[:20000],
-        author=r.author or "", lang=(r.lang or "").lower()[:8], published_at=r.published_at,
+        author=r.author or "", lang=(r.lang or "").lower()[:8], published_at=published,
         received_at=r.received_at, dedup_key="u:" + short_hash(url) if url else "s:" + item_id,
         first_seen_source=r.source_id, raw=r.raw, backfill=r.backfill,
     )
