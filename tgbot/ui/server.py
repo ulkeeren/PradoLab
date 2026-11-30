@@ -1,8 +1,10 @@
-"""Local web UI over the recorded data: bar charts and backtests.
+"""Local web UI over the recorded data: bar charts, backtests and gradient-boosting runs (the ML tab).
 
 Stdlib HTTP server bound to 127.0.0.1 (not reachable from other machines). `Api` holds the logic and is what the
 tests call; the handler only moves JSON. Bars built only from Parquet segments are cached (segments never change);
-anything that touched a WAL hour is rebuilt on every request, so the newest hour stays fresh.
+anything that touched a WAL hour is rebuilt on every request, so the newest hour stays fresh. ML training runs as a
+background job (tgbot/ml/jobs.py) that the page polls; the ML packages are imported only by that job, so the server
+starts without them and the ML tab explains how to set up the venv.
 """
 import json
 import logging
@@ -12,6 +14,7 @@ import time
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import numpy as np
 
@@ -20,6 +23,9 @@ from ..backtest.engine import EXECUTIONS, MARGINS, backtest
 from ..backtest.market import load_markets, market_for
 from ..backtest.scan import scan
 from ..backtest.strategies import SIDES, STRATEGIES
+from ..ml import config as ml_config, dataset as ml_dataset, models as ml_models, registry as ml_registry
+from ..ml.features import FEATURES
+from ..ml.jobs import Jobs
 
 log = logging.getLogger("tgbot.ui")
 
@@ -27,6 +33,7 @@ STATIC = Path(__file__).with_name("static")
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/ml.js": ("ml.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 
@@ -66,6 +73,7 @@ class Api:
         self._cache: OrderedDict = OrderedDict()
         self._cache_size = cache_size
         self._lock = threading.Lock()
+        self.jobs = Jobs()
 
     def meta(self) -> dict:
         ex = {}
@@ -218,6 +226,49 @@ class Api:
                              "trades": res.trade_rows(), "metrics": res.metrics}
         return jsonable(out)
 
+    # --- ML tab -----------------------------------------------------------------------------------------------------
+
+    def ml_meta(self) -> dict:
+        gone = ml_models.missing()
+        return jsonable({"missing": gone, "setup": ml_models.SETUP, "versions": None if gone else ml_registry.versions(),
+                         "models": list(ml_config.MODELS), "params": ml_config.meta(), "features": list(FEATURES),
+                         "holdout": ml_config.HOLDOUT, "valid": ml_config.VALID, "jobs": self.jobs.active()})
+
+    def ml_dataset(self, req: dict) -> dict:
+        """Sample count, label balance and split sizes for the request's data and label settings."""
+        cfg = ml_config.resolve(req)
+        bars, info = self.bars(req)
+        ds = ml_dataset.build(bars, **cfg)
+        sp = ml_dataset.split(ds.t0, ds.t1, cfg["folds"], cfg["embargo"])
+        return jsonable({"info": info, "dataset": ml_dataset.summary(ds, sp, bars), "experiment": cfg["experiment"]})
+
+    def ml_train(self, req: dict) -> dict:
+        """Start a training job; returns {"job": id} at once (poll /api/ml/job)."""
+        cfg = ml_config.resolve(req)
+        self._spec(req)
+        if not (req.get("symbol") or "").strip():
+            raise ValueError("symbol is required")
+        ml_models.require()
+
+        def work(progress):
+            from ..ml import train
+            progress("building bars", 0.01)
+            bars, info = self.bars(req)
+            market = market_for(self.root, info["exchange"], bars)
+            data = {k: info[k] for k in ("exchange", "trades", "hours", "gaps")}
+            return train.run(bars, cfg, self.root, data, market, progress)["id"]
+
+        return {"job": self.jobs.submit(work, model=cfg["model"], experiment=cfg["experiment"])}
+
+    def ml_job(self, jid) -> dict:
+        return jsonable(self.jobs.get(jid))
+
+    def ml_runs(self) -> dict:
+        return jsonable({"runs": ml_registry.list_runs(self.root)})
+
+    def ml_run(self, run_id) -> dict:
+        return jsonable(ml_registry.load(self.root, run_id))
+
 
 class Handler(BaseHTTPRequestHandler):
     api: Api = None  # set by make_server
@@ -237,21 +288,29 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, json.dumps(obj, allow_nan=False).encode(), "application/json")
 
     def do_GET(self):
-        path = self.path.split("?", 1)[0]
-        if path == "/api/meta":
-            return self._json(200, jsonable(self.api.meta()))
+        path, _, query = self.path.partition("?")
+        q = {k: v[-1] for k, v in parse_qs(query).items()}
+        routes = {"/api/meta": lambda: jsonable(self.api.meta()), "/api/ml/meta": self.api.ml_meta,
+                  "/api/ml/runs": self.api.ml_runs, "/api/ml/job": lambda: self.api.ml_job(q.get("id")),
+                  "/api/ml/run": lambda: self.api.ml_run(q.get("id"))}
+        if path in routes:
+            return self._answer(routes[path])
         if path in FILES:
             name, ctype = FILES[path]
             return self._send(200, (STATIC / name).read_bytes(), ctype)
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        routes = {"/api/run": self.api.run, "/api/scan": self.api.scan}
+        routes = {"/api/run": self.api.run, "/api/scan": self.api.scan, "/api/ml/dataset": self.api.ml_dataset,
+                  "/api/ml/train": self.api.ml_train}
         if self.path not in routes:
             return self._json(404, {"error": "not found"})
+        self._answer(lambda: routes[self.path](
+            json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")))
+
+    def _answer(self, fn):
         try:
-            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-            self._json(200, routes[self.path](req))
+            self._json(200, fn())
         except ValueError as e:
             self._json(400, {"error": str(e)})
         except Exception as e:  # keep serving; the traceback goes to the console

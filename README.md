@@ -88,6 +88,55 @@ python -m tgbot.record vision --root E:\tgdata --symbols BTCUSDT,ETHUSDT --start
 python -m tgbot.backtest --root E:\tgdata --exchange binance_futures_hist --symbol BTCUSDT --strategy donchian
 ```
 
+## Gradient boosting (ML tab)
+
+XGBoost and LightGBM classifiers on our own bars, for learning and for research. They need packages the live recorder
+does not, so they live in a project virtual environment. **Never `pip install` them into the global
+`C:\Python314`**: the supervisor and the hourly compaction run on it. Once, in the repository folder (Python 3.14;
+`py -3.13` works too):
+
+```powershell
+py -3.14 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-ml.txt
+```
+
+Then start the UI from the venv and open the ML tab (the global Python still serves the UI, but its ML tab can only
+build datasets and show saved runs):
+
+```powershell
+.venv\Scripts\python -m tgbot.ui --root E:\tgdata --open
+.venv\Scripts\python -m pytest -q
+```
+
+The same from the command line (runs land in `<root>\ml\runs\<run_id>\`):
+
+```bash
+python -m tgbot.ml dataset --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30
+python -m tgbot.ml train   --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --model xgboost,lightgbm -s max_depth=3
+python -m tgbot.ml runs --root E:\tgdata
+python -m tgbot.ml show --root E:\tgdata <run_id>
+python -m tgbot.ml train ... -s help          # every setting with its explanation
+```
+
+- `tgbot/ml/features.py` – 16 causal features (returns, volatility, flow, aggressor imbalance, bar speed, distance from
+  moving averages, RSI, stochastic); a test rewrites future bars and checks that no past feature changes.
+- `labels.py` – triple-barrier labels (AFML ch. 3): profit take / stop loss in units of rolling volatility over the
+  horizon, vertical barrier in bars; label 1 = the price went up first. Each label keeps its window [t0, t1].
+- `dataset.py` – time-ordered splits, never shuffled: last 20% holdout, purged k-fold with embargo on the rest
+  (`purged_kfold` from TG-4), and inside each training set a purged time-ordered validation block for early stopping.
+- `train.py` – per fold: the boosted model against a majority-class and a logistic-regression baseline (log loss, AUC,
+  Brier, accuracy), TreeSHAP (the libraries' own `pred_contribs`/`pred_contrib`), gain and permutation importance on
+  the test block, learning curves. Then a final model on all development samples, scored once on the holdout, and a
+  strategy check: the predictions as long / short / flat through `tgbot/backtest/engine.py` with fees, slippage and
+  funding, with the Deflated Sharpe counting every run of the same experiment as a trial.
+- `registry.py` – `run.json` (settings, data range, scores, package versions, git commit), `details.json`,
+  `oof.parquet` (out-of-fold and holdout predictions), the model in its library's format (XGBoost JSON, LightGBM text;
+  no pickle). Fixed seeds: the same data and settings give the same model.
+- Training runs as a background job in the UI server (one at a time, on half the CPU cores, so the recorder keeps
+  its share). Not in this version: MLflow (run tracking) and Optuna (hyperparameter search) are the usual next steps
+  when the hand-made registry and manual tuning stop being enough; sample weights by label uniqueness, a CUSUM event
+  filter and meta-labelling (AFML ch. 3-4) would sharpen the labels.
+
 ## Record and replay
 
 ```bash

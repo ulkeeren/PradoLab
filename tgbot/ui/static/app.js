@@ -578,7 +578,10 @@ async function init() {
   $('defaults').addEventListener('click', () => { delete paramValues[$('strategy').value]; renderParams(); saveForm(); });
   $('show').addEventListener('click', () => run(false));
   $('scan_all').addEventListener('click', runScan);
-  $('form').addEventListener('submit', (e) => { e.preventDefault(); run(true); });
+  $('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!document.body.classList.contains('ml')) run(true);  // Enter in an ML input must not start a backtest
+  });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (lastData) render(lastData, true); });
 
   if ($('symbol').value) run(false);
