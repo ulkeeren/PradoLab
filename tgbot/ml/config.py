@@ -88,6 +88,11 @@ def resolve(req: dict) -> dict:
     return out
 
 
+def for_model(cfg: dict) -> dict:
+    """The settings without the other library's own (what MLflow logs as a run's params)."""
+    return {k: v for k, v in cfg.items() if k not in BY_NAME or cfg["model"] in BY_NAME[k].models}
+
+
 def meta() -> list[dict]:
     return [{"name": p.name, "default": p.default, "min": p.lo, "max": p.hi, "int": p.is_int, "group": p.group,
              "doc": p.doc, "models": list(p.models)} for p in PARAMS]

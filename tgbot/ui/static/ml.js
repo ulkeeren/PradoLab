@@ -1,14 +1,16 @@
 'use strict';
-// ML tab: dataset, training form, results of one run and the runs table. Reuses app.js: $, api, esc, fmtNum, fmtPct,
-// fmtTime, request() (the Data fieldset). Charts are small inline SVGs, no extra library.
+// ML tab: dataset, training form, Optuna studies, results of one run and the runs table (runs live in MLflow).
+// Reuses app.js: $, api, esc, fmtNum, fmtPct, fmtTime, request() (the Data fieldset). Charts are small inline SVGs, no
+// extra library; Optuna's own plots are in optuna-dashboard, MLflow's run comparison in the MLflow UI (linked).
 
 const ML_STORE = 'tgbot-ml-v1';
 const GROUPS = [['label', 'Labels · triple barrier'], ['cv', 'Validation'], ['model', 'Model'], ['strategy', 'Strategy check']];
 let ML = null; // /api/ml/meta
-let mlState = { tab: 'bt', model: 'xgboost', experiment: '', values: {} };
+let mlState = { tab: 'bt', model: 'xgboost', experiment: '', values: {}, study: '', trials: 20, timeout: 0 };
 let mlRuns = [];
 let mlShown = null; // run on screen
 let mlPolling = false;
+let mlJob = null; // job being polled
 
 const pct1 = (v) => (v === null || v === undefined ? '–' : `${(v * 100).toFixed(1)}%`);
 const num = (v, d = 4) => (v === null || v === undefined ? '–' : v.toFixed(d));
@@ -38,6 +40,7 @@ function renderMlForm() {
     return `<label for="mlp_${p.name}">${esc(p.name)}<input id="mlp_${p.name}" data-name="${p.name}" type="number"
       step="${p.int ? 1 : 'any'}" min="${p.min}" max="${p.max}" value="${esc(v)}"></label><p class="pdoc">${esc(p.doc)}</p>`;
   };
+  const space = ML.space[model].map((p) => `<li title="${esc(p.doc)}"><b>${esc(p.name)}</b> ${p.low} – ${p.high}${p.log ? ' (log scale)' : ''}</li>`).join('');
   $('ml_form').innerHTML = GROUPS.map(([g, title]) => {
     const ps = ML.params.filter((p) => p.group === g && p.models.includes(model));
     const head = g === 'model'
@@ -45,23 +48,44 @@ function renderMlForm() {
       : '';
     const tail = {
       cv: `<p class="hint">The last ${ML.holdout * 100}% of the samples is the holdout: scored once by the final model, never
-        used for early stopping or CV. Early stopping watches the last ${ML.valid * 100}% of each training set.</p>`,
+        used for early stopping, CV or tuning. Early stopping watches the last ${ML.valid * 100}% of each training set.</p>`,
       strategy: `<label>Experiment <input id="ml_experiment" placeholder="SYMBOL-bars" value="${esc(mlState.experiment)}"></label>
-        <p class="pdoc">Runs with the same name count as trials of one another in the Deflated Sharpe.</p>
+        <p class="pdoc">The MLflow experiment of a train run. Train runs of one experiment count as trials of one
+          another in the Deflated Sharpe.</p>
         <button type="button" id="ml_load">Load dataset</button>
         <button type="button" class="primary" id="ml_train">Train</button>`,
     }[g] || '';
     return `<fieldset><legend>${title}</legend>${head}${ps.map(field).join('')}${tail}</fieldset>`;
-  }).join('');
+  }).join('') + `<fieldset><legend>Tune · Optuna</legend>
+      <label>Study <input id="ml_study" placeholder="SYMBOL-bars-${esc(model)}" value="${esc(mlState.study)}"></label>
+      <p class="pdoc">Also the MLflow experiment. Starting a study that exists resumes it (same data and fixed settings).</p>
+      <div class="grid2"><label>Trials <input id="ml_trials" type="number" min="1" max="1000" step="1" value="${esc(mlState.trials)}"></label>
+        <label>Timeout (min) <input id="ml_timeout" type="number" min="0" step="any" value="${esc(mlState.timeout)}"></label></div>
+      <p class="pdoc">Searched for ${esc(model)} (TPE sampler, seed above):</p><ul class="space">${space}</ul>
+      <p class="pdoc">Objective: mean purged-CV log loss; the holdout is not used. From fold ${ML.warmup_folds + 1} on, a trial is
+        pruned when its running mean is worse than the median of earlier trials (after ${ML.startup_trials} complete
+        ones). Everything else above stays fixed. The best settings then get one full evaluation with the holdout.</p>
+      <button type="button" class="primary" id="ml_tune">Start study</button>
+      <button type="button" id="ml_stop" disabled>Stop after this trial</button></fieldset>`;
   $('ml_form').querySelectorAll('input[data-name]').forEach((el) => el.addEventListener('change', () => {
     mlState.values[el.dataset.name] = el.value;
     mlSave();
   }));
   $('ml_model').addEventListener('change', () => { mlState.model = $('ml_model').value; mlSave(); renderMlForm(); });
-  $('ml_experiment').addEventListener('change', () => { mlState.experiment = $('ml_experiment').value.trim(); mlSave(); });
+  [['ml_experiment', 'experiment'], ['ml_study', 'study'], ['ml_trials', 'trials'], ['ml_timeout', 'timeout']].forEach(([id, key]) => {
+    $(id).addEventListener('change', () => { mlState[key] = $(id).value.trim(); mlSave(); });
+  });
   $('ml_load').addEventListener('click', mlDataset);
   $('ml_train').addEventListener('click', mlTrain);
-  $('ml_train').disabled = mlPolling || ML.missing.length > 0;
+  $('ml_tune').addEventListener('click', mlTune);
+  $('ml_stop').addEventListener('click', mlStop);
+  setMlBusy(mlPolling);
+}
+
+function setMlBusy(busy) {
+  $('ml_train').disabled = busy || ML.missing.length > 0;
+  $('ml_tune').disabled = busy || ML.missing.length > 0;
+  $('ml_stop').disabled = !busy;
 }
 
 function mlRequest() {
@@ -74,8 +98,8 @@ function mlRequest() {
 
 // ---------------------------------------------------------------------------------------------------- actions
 async function mlInit() {
-  $('ml').innerHTML = `<div id="ml_status"></div><div id="ml_setup"></div><div id="ml_job"></div>
-    <section id="ml_data"></section><section id="ml_result"></section><section id="ml_runs"></section>`;
+  $('ml').innerHTML = `<div id="ml_links" class="hint"></div><div id="ml_status"></div><div id="ml_setup"></div>
+    <div id="ml_job"></div><section id="ml_data"></section><section id="ml_result"></section><section id="ml_runs"></section>`;
   try {
     ML = await api('/api/ml/meta');
   } catch (e) {
@@ -83,15 +107,20 @@ async function mlInit() {
     return;
   }
   renderMlForm();
+  $('ml_links').innerHTML = `<a href="${esc(ML.links.mlflow)}" target="_blank" rel="noopener">MLflow UI</a> (start it with
+    <code>${esc(ML.commands.mlflow)}</code>) · <a href="${esc(ML.links.dashboard)}" target="_blank" rel="noopener">Optuna
+    dashboard</a> (<code>${esc(ML.commands.dashboard)}</code>): run comparison, optimisation history and parameter
+    importance live there.`;
   if (ML.missing.length) {
-    $('ml_setup').innerHTML = `<div class="setup"><b>Training needs ${esc(ML.missing.join(', '))}.</b>
+    $('ml_setup').innerHTML = `<div class="setup"><b>Training, tuning and the run list need ${esc(ML.missing.join(', '))}.</b>
       <p>This server runs on a Python without them. Create the project venv once (in the repository folder) and start
-      the UI from it:</p><pre>${esc(ML.setup)}</pre><p class="hint">Datasets and saved runs work here too.</p></div>`;
+      the UI from it:</p><pre>${esc(ML.setup)}</pre><p class="hint">"Load dataset" works here too.</p></div>`;
   }
-  mlStatus('Pick the data on the left, then "Load dataset" to see the samples or "Train".');
+  mlStatus('Pick the data on the left, then "Load dataset" to see the samples, "Train" one model or start a study.');
   await loadRuns();
+  const done = mlRuns.filter((r) => r.status === 'FINISHED');
   if (ML.jobs.length) pollJob(ML.jobs[0].id);
-  else if (mlRuns.length) showRun(mlRuns[mlRuns.length - 1].id);
+  else if (done.length) showRun(done[done.length - 1].id);
 }
 
 async function mlDataset() {
@@ -109,10 +138,23 @@ async function mlDataset() {
   }
 }
 
-async function mlTrain() {
+async function mlStart(path, extra = {}) {
   try {
-    const { job } = await api('/api/ml/train', mlRequest());
+    const { job } = await api(path, { ...mlRequest(), ...extra });
     pollJob(job);
+  } catch (e) {
+    mlStatus(e.message, true);
+  }
+}
+const mlTrain = () => mlStart('/api/ml/train');
+const mlTune = () => mlStart('/api/ml/tune', { study: $('ml_study').value.trim(), n_trials: Number($('ml_trials').value),
+  timeout: Number($('ml_timeout').value) || 0 });
+
+async function mlStop() {
+  if (!mlJob) return;
+  try {
+    await api('/api/ml/stop', { job: mlJob });
+    $('ml_stop').disabled = true;
   } catch (e) {
     mlStatus(e.message, true);
   }
@@ -120,16 +162,18 @@ async function mlTrain() {
 
 async function pollJob(id) {
   mlPolling = true;
-  $('ml_train').disabled = true;
+  mlJob = id;
+  setMlBusy(true);
   try {
     for (;;) {
       const j = await api(`/api/ml/job?id=${encodeURIComponent(id)}`);
+      const what = j.kind === 'tune' ? `Study ${j.study || `${j.experiment}-${j.model}`}` : `Training ${j.model} (${j.experiment})`;
       $('ml_job').innerHTML = `<div class="progress"><i style="width:${(j.progress * 100).toFixed(0)}%"></i></div>`;
-      mlStatus(`Training ${j.model} (${j.experiment}): ${j.message} · ${Math.round(j.seconds)} s`);
+      mlStatus(`${what}: ${j.message}${j.stopping ? ' · stopping after this trial' : ''} · ${Math.round(j.seconds)} s`);
       if (j.state === 'done') {
         await loadRuns();
         await showRun(j.result);
-        mlStatus(`Run ${j.result} saved · ${Math.round(j.seconds)} s`);
+        mlStatus(`${what}: run ${j.result} logged to MLflow · ${Math.round(j.seconds)} s`);
         break;
       }
       if (j.state === 'error') {
@@ -142,8 +186,9 @@ async function pollJob(id) {
     mlStatus(e.message, true);
   } finally {
     mlPolling = false;
+    mlJob = null;
     $('ml_job').innerHTML = '';
-    $('ml_train').disabled = ML.missing.length > 0;
+    setMlBusy(false);
   }
 }
 
@@ -161,6 +206,18 @@ async function showRun(id) {
     mlShown = await api(`/api/ml/run?id=${encodeURIComponent(id)}`);
     renderRun();
     renderRuns();
+  } catch (e) {
+    mlStatus(e.message, true);
+  }
+}
+
+async function mlRegister() {
+  try {
+    const out = await api('/api/ml/register', { run_id: mlShown.id, name: $('ml_reg_name').value.trim(),
+      alias: $('ml_reg_alias').value.trim() || 'champion' });
+    mlStatus(`Registered ${out.name} version ${out.version} as @${out.alias}: load it with ${out.uri}`);
+    await loadRuns();
+    await showRun(mlShown.id);
   } catch (e) {
     mlStatus(e.message, true);
   }
@@ -241,14 +298,25 @@ function renderRun() {
   const r = mlShown;
   if (!r) { $('ml_result').innerHTML = ''; return; }
   renderDataset(r.dataset, r.data);
-  const o = r.oof;
+  const o = r.cv;
   const h = r.holdout;
   const sd = r.strategy.dev;
   const sh = r.strategy.holdout;
   const better = (a, b) => (a === null || b === null ? 0 : a < b ? 1 : -1);
   const c = r.config;
-  $('ml_result').innerHTML = `<h2>Run ${esc(r.id)} <small>${esc(r.model)} · experiment "${esc(r.experiment)}" · ${r.trials}
-      run(s) = DSR trials · ${fmtTime(r.created, true, false)} UTC</small></h2>
+  const st = r.study;
+  const studyCards = r.run_type !== 'study' ? '' : `${cards([
+    ['Trials complete / pruned', `${st.n_trials} / ${st.pruned}`], ['Best CV log loss', num(st.best_value, 5)],
+    [`CV DSR, ${st.n_trials} trials`, pct1(sd.dsr)], ['CV DSR as 1 trial', pct1(r.dev_psr)],
+    ['PBO across trials', pct1(st.pbo), st.pbo === null ? 0 : st.pbo < 0.5 ? 1 : -1]])}
+    <p class="hint">The study picked the trial with the lowest CV log loss. Its out-of-fold Sharpe is deflated for every
+      completed trial (the best of ${st.n_trials} tries looks good by luck alone); "as 1 trial" is what it would claim if
+      it were the only one tried. PBO: how often the trial that wins on half the time blocks ranks below the median on the
+      other half (about 50% = the choice is luck). The holdout below was scored once, after the search.</p>`;
+  $('ml_result').innerHTML = `<h2>${r.run_type === 'study' ? 'Study' : 'Run'} ${esc(r.name)} <small>${esc(r.model)} ·
+      experiment "${esc(r.experiment)}" · ${r.trials} trial(s) in the DSR · ${fmtTime(r.created, true, false)} UTC ·
+      MLflow run ${esc(r.id)}</small></h2>
+    ${studyCards}
     ${cards([
     ['CV AUC', `${num(o.model.auc, 3)} <small>logistic ${num(o.logistic.auc, 3)}</small>`, o.model.auc > 0.5 ? 1 : -1],
     ['CV log loss', `${num(o.model.logloss)} <small>base ${num(o.majority.logloss)}</small>`, better(o.model.logloss, o.majority.logloss)],
@@ -265,6 +333,11 @@ function renderRun() {
   .map(([k, v]) => `${k} ${v}`).join(' · '))}; band ${c.band}, fee ${c.fee_bps} bps, slippage ${c.slippage_bps} bps.
       ${r.git.commit ? `Code ${r.git.commit.slice(0, 8)}${r.git.dirty ? ' (uncommitted changes)' : ''}` : ''} ·
       ${esc(Object.entries(r.versions).map(([k, v]) => `${k} ${v}`).join(', '))}.</p>
+    <div class="register">Model Registry: <input id="ml_reg_name" aria-label="registered model name"
+      placeholder="tgbot-${esc(r.data.symbol)}-${esc(r.data.kind)}-${esc(r.model)}" spellcheck="false">
+      alias <input id="ml_reg_alias" aria-label="alias" value="champion" spellcheck="false">
+      <button type="button" id="ml_register">Register model</button>
+      <span>${r.registered ? `registered as ${esc(r.registered)}` : 'not registered'}</span></div>
     <div class="mlgrid">
       <div class="panel"><h3>Learning curve <select id="ml_curve">${r.curves.map((_, k) => `<option value="${k}">${k < r.folds.length ? `fold ${k + 1}` : 'final model'}</option>`).join('')}</select></h3>
         <div id="ml_curve_plot"></div>
@@ -304,6 +377,8 @@ function renderRun() {
       + plot({ series: [{ x, y: cv.train, color: 'var(--s1)' }, { x, y: cv.valid, color: 'var(--s2)' }],
         vlines: [[cv.trees, `best: ${cv.trees} trees`]], yFmt: (v) => v.toFixed(4), label: 'learning curve' });
   };
+  $('ml_register').disabled = ML.missing.length > 0;
+  $('ml_register').addEventListener('click', mlRegister);
   $('ml_curve').value = String(r.curves.length - 1);
   $('ml_curve').addEventListener('change', drawCurve);
   drawCurve();
@@ -334,7 +409,8 @@ function foldTable(r) {
     <th>Log loss</th><th>logistic</th><th>majority</th><th>AUC</th><th>logistic</th><th>Brier</th><th>majority</th>
     <th>Accuracy</th><th>majority</th></tr></thead><tbody>
     ${r.folds.map((f) => row(`fold ${f.fold}`, f.scores, `<td>${n(f.train)}</td><td>${n(f.test)}</td><td>${f.trees}</td>`)).join('')}
-    ${row('<b>all out-of-fold</b>', r.oof, `<td></td><td>${n(r.oof.model.n)}</td><td></td>`)}
+    ${row('<b>mean of folds</b> (CV)', r.cv, '<td></td><td></td><td></td>')}
+    ${row('pooled out-of-fold', r.oof, `<td></td><td>${n(r.oof.model.n)}</td><td></td>`)}
     ${row('<b>holdout</b> (final model)', r.holdout, `<td>${n(r.final.fit + r.final.valid)}</td><td>${n(r.holdout.model.n)}</td><td>${r.final.trees}</td>`)}
     </tbody></table></div>`;
 }
@@ -383,25 +459,27 @@ function renderRuns() {
     return;
   }
   const rows = [...mlRuns].reverse().map((r) => {
-    const o = r.oof;
-    const sd = r.strategy.dev;
-    const sh = r.strategy.holdout;
-    const skill = o.model.logloss < o.majority.logloss;
+    const skill = r.cv_logloss !== null && r.cv_logloss_majority !== null && r.cv_logloss < r.cv_logloss_majority;
     return `<tr data-id="${esc(r.id)}" class="${mlShown && mlShown.id === r.id ? 'sel' : ''}">
-      <td class="l">${esc(r.id)}</td><td class="l">${esc(r.model)}</td><td class="l">${esc(r.experiment)}</td>
-      <td class="l">${esc(`${r.data.symbol} ${r.data.kind}`)}</td><td>${r.dataset.samples.toLocaleString('en-US')}</td>
-      <td class="${o.model.auc > 0.5 ? 'pos' : 'neg'}">${num(o.model.auc, 3)}</td><td>${num(o.logistic.auc, 3)}</td>
-      <td class="${skill ? 'pos' : 'neg'}">${num(o.model.logloss)}</td><td>${num(o.majority.logloss)}</td>
-      <td>${num(r.holdout.model.auc, 3)}</td><td>${fmtNum(sd.metrics.sharpe, 2)}</td><td>${pct1(sd.dsr)}</td>
-      <td>${fmtNum(sh.metrics.sharpe, 2)}</td><td>${pct1(sh.dsr)}</td><td>${r.trials}</td></tr>`;
+      <td class="l">${esc(r.name)}${r.status === 'FINISHED' ? '' : ` <small>${esc(r.status.toLowerCase())}</small>`}</td>
+      <td class="l">${esc(r.run_type)}</td><td class="l">${esc(r.model || '')}</td><td class="l">${esc(r.experiment)}</td>
+      <td class="l">${esc(`${r.symbol || ''} ${r.kind || ''}`)}</td><td>${r.samples === null ? '–' : r.samples.toLocaleString('en-US')}</td>
+      <td class="${r.cv_auc > 0.5 ? 'pos' : 'neg'}">${num(r.cv_auc, 3)}</td><td>${num(r.cv_auc_logistic, 3)}</td>
+      <td class="${skill ? 'pos' : 'neg'}">${num(r.cv_logloss)}</td><td>${num(r.cv_logloss_majority)}</td>
+      <td>${num(r.holdout_auc, 3)}</td><td>${fmtNum(r.dev_sharpe, 2)}</td><td>${pct1(r.dev_dsr)}</td>
+      <td>${fmtNum(r.holdout_sharpe, 2)}</td><td>${r.dsr_trials ?? '–'}</td><td>${pct1(r.pbo)}</td>
+      <td class="l">${esc(r.registered || '')}</td></tr>`;
   });
-  $('ml_runs').innerHTML = `<h2>Runs <small>${mlRuns.length} · newest first · click one to show it</small></h2>
-    <div class="tablewrap"><table><thead><tr><th class="l">Run</th><th class="l">Model</th><th class="l">Experiment</th>
-    <th class="l">Data</th><th>Samples</th><th>CV AUC</th><th>logistic</th><th>CV log loss</th><th>majority</th>
-    <th>Holdout AUC</th><th>CV Sharpe</th><th>CV DSR</th><th>Holdout Sharpe</th><th>Holdout DSR</th><th>Trials</th></tr></thead>
+  $('ml_runs').innerHTML = `<h2>Runs <small>${mlRuns.length} train and study runs from MLflow · newest first · click one to show it</small></h2>
+    <div class="tablewrap"><table><thead><tr><th class="l">Run</th><th class="l">Type</th><th class="l">Model</th>
+    <th class="l">Experiment</th><th class="l">Data</th><th>Samples</th><th>CV AUC</th><th>logistic</th><th>CV log loss</th>
+    <th>majority</th><th>Holdout AUC</th><th>CV Sharpe</th><th>CV DSR</th><th>Holdout Sharpe</th><th>DSR trials</th>
+    <th>PBO</th><th class="l">Registered</th></tr></thead>
     <tbody>${rows.join('')}</tbody></table></div>
-    <p class="hint">Compare runs on the CV columns. Look at the holdout only after choosing; picking settings because the
-      holdout looks good turns it into one more validation set. DSR counts every run of the same experiment as a trial.</p>`;
+    <p class="hint">Compare runs on the CV columns (means over the purged folds). Look at the holdout only after choosing;
+      picking settings because the holdout looks good turns it into one more validation set. A train run's DSR counts
+      the train runs of its experiment; a study's counts its completed trials. Trials are nested under their study:
+      see them in the MLflow UI or the Optuna dashboard.</p>`;
   $('ml_runs').querySelectorAll('tbody tr').forEach((tr) => tr.addEventListener('click', () => showRun(tr.dataset.id)));
 }
 

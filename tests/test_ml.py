@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from tgbot.backtest.data import Bars
-from tgbot.ml import config, dataset, registry
+from tgbot.ml import config, dataset, tracking
 from tgbot.ml.features import LOOKBACK, NAMES, features
 from tgbot.ml.jobs import Jobs
 from tgbot.ml.labels import LOWER, UPPER, VERTICAL, triple_barrier
@@ -116,23 +116,30 @@ def test_job_runner_reports_progress_and_errors():
     jobs = Jobs()
     gate = threading.Event()
 
-    def slow(progress):
-        progress("halfway", 0.5)
+    def slow(progress, stop):
+        progress("halfway", 0.5, {"trials": 3})
         gate.wait(5)
         return 42
 
+    def until_stopped(progress, stop):
+        stop.wait(5)
+        return stop.is_set()
+
     a = jobs.submit(slow)
-    b = jobs.submit(lambda progress: 1 / 0)
+    b = jobs.submit(lambda progress, stop: 1 / 0)
+    c = jobs.submit(until_stopped)
     deadline = time.time() + 5
     while jobs.get(a)["message"] != "halfway" and time.time() < deadline:
         time.sleep(0.01)
-    assert jobs.get(a)["state"] == "running" and jobs.get(a)["progress"] == 0.5
+    assert jobs.get(a)["state"] == "running" and jobs.get(a)["progress"] == 0.5 and jobs.get(a)["info"] == {"trials": 3}
     assert jobs.get(b)["state"] == "queued"  # one job at a time
     gate.set()
-    while jobs.get(b)["state"] in ("queued", "running") and time.time() < deadline:
+    assert jobs.stop(c)["stopping"]
+    while jobs.active() and time.time() < deadline:
         time.sleep(0.01)
     assert jobs.get(a)["state"] == "done" and jobs.get(a)["result"] == 42
-    assert jobs.get(b)["state"] == "error" and "ZeroDivisionError" in jobs.get(b)["error"] and not jobs.active()
+    assert jobs.get(b)["state"] == "error" and "ZeroDivisionError" in jobs.get(b)["error"]
+    assert jobs.get(c)["result"] is True
     with pytest.raises(ValueError):
         jobs.get("nope")
 
@@ -157,23 +164,71 @@ def test_models_find_a_planted_signal_and_not_noise(tmp_path, model):
 
 @needs_ml
 @pytest.mark.parametrize("model", ["xgboost", "lightgbm"])
-def test_saved_model_gives_identical_predictions(tmp_path, model):
+def test_logged_and_registered_model_gives_identical_predictions(tmp_path, model):
     from tgbot.ml import train
     bars = synthetic_bars(2500, signal=1.0, seed=6)
     cfg = config.resolve({**FAST, **SYN, "model": model, "seed": 7})
     out = train.run(bars, cfg, tmp_path)
-    oof = registry.load_oof(tmp_path, out["id"])
+    oof = tracking.load_table(tmp_path, out["id"], "oof.parquet")
     ds = dataset.build(bars, **cfg)
     rows = np.searchsorted(ds.t0, oof["bar"][oof["holdout"]])
-    loaded = registry.load_model(tmp_path, out["id"])
-    np.testing.assert_array_equal(loaded.predict(ds.X[rows]), oof["p_model"][oof["holdout"]])
+    expected = oof["p_model"][oof["holdout"]]
+    np.testing.assert_array_equal(tracking.load_model(tmp_path, out["model_uri"]).predict(ds.X[rows]), expected)
+    reg = tracking.register(tmp_path, out["id"], alias="champion")
+    assert reg["uri"] == f"models:/tgbot-SYN-time-{model}@champion" and reg["version"] == 1
+    np.testing.assert_array_equal(tracking.load_model(tmp_path, reg["uri"]).predict(ds.X[rows]), expected)
+    assert tracking.load(tmp_path, out["id"])["registered"] == f"tgbot-SYN-time-{model} v1 @champion"
+
     again = train.run(bars, cfg, tmp_path)  # fixed seeds: the same run again
-    np.testing.assert_array_equal(registry.load_oof(tmp_path, again["id"])["p_model"], oof["p_model"])
-    files = sorted(p.name for p in (tmp_path / "ml" / "runs" / out["id"]).iterdir())
-    assert files == sorted(["run.json", "details.json", "oof.parquet", registry.load(tmp_path, out["id"])["model_file"]])
-    assert out["versions"][model] and out["git"]["commit"]
-    runs = registry.list_runs(tmp_path)
-    assert [r["id"] for r in runs] == sorted([out["id"], again["id"]]) and runs[0]["trials"] == 2
+    np.testing.assert_array_equal(tracking.load_table(tmp_path, again["id"], "oof.parquet")["p_model"], oof["p_model"])
+    c = tracking.client(tmp_path)
+    assert {a.path for a in c.list_artifacts(out["id"])} >= {"config.json", "importance.json", "backtest.json",
+                                                              "details.json", "oof.parquet"}
+    run = c.get_run(out["id"])
+    assert run.data.params["learning_rate"] == "0.1" and run.data.tags["symbol"] == "SYN" and run.data.tags["git_commit"]
+    assert ("num_leaves" in run.data.params) == (model == "lightgbm")  # only the run's own library's settings
+    assert run.data.tags[f"version.{model}"] and [m.step for m in c.get_metric_history(out["id"], "fold_logloss")] == [1, 2, 3]
+    assert len(c.get_metric_history(out["id"], "curve_valid_logloss")) == out["final"]["trees"] + FAST["early_stopping_rounds"]
+    runs = tracking.list_runs(tmp_path)
+    assert [r["id"] for r in runs] == [out["id"], again["id"]] and runs[0]["dsr_trials"] == 2
+
+
+@needs_ml
+def test_study_prunes_logs_nested_trials_resumes_and_deflates(tmp_path):
+    import optuna
+    from tgbot.ml import tune
+    bars = synthetic_bars(signal=1.5, seed=4)
+    cfg = config.resolve({**FAST, **SYN, "model": "xgboost"})
+    tracking.ml_dir(tmp_path).mkdir(parents=True)
+    pre = optuna.create_study(study_name="s", storage=tracking.optuna_uri(tmp_path), direction="minimize")
+    good = {"max_depth": 3, "min_child_weight": 10.0, "subsample": 0.8, "colsample": 0.8, "reg_alpha": 0.001,
+            "reg_lambda": 1.0}
+    for lr in (0.05, 0.08, 0.1, 0.15, 0.2):
+        pre.enqueue_trial({**good, "learning_rate": lr})
+    pre.enqueue_trial({"learning_rate": 0.005, "max_depth": 2, "min_child_weight": 300.0, "subsample": 0.5,
+                       "colsample": 0.5, "reg_alpha": 10.0, "reg_lambda": 100.0})  # barely learns: pruned
+    seen = []
+    out = tune.run_study(bars, cfg, tmp_path, "s", n_trials=6, progress=lambda m, f, info=None: seen.append(info))
+    study = optuna.load_study(study_name="s", storage=tracking.optuna_uri(tmp_path))
+    states = [t.state for t in study.trials]
+    assert states == [optuna.trial.TrialState.COMPLETE] * 5 + [optuna.trial.TrialState.PRUNED]
+    assert out["run_type"] == "study" and out["experiment"] == "s" and out["study"]["pruned"] == 1
+    assert out["trials"] == 5 and out["study"]["n_trials"] == 5  # DSR counts the completed trials
+    assert out["strategy"]["dev"]["dsr"] <= out["dev_psr"] and 0 <= out["study"]["pbo"] <= 1
+    assert out["config"]["learning_rate"] == study.best_params["learning_rate"] and out["model_uri"]
+    last = [i for i in seen if i][-1]  # the final evaluation reports without trial counts
+    assert last["complete"] == 5 and last["pruned"] == 1
+
+    c = tracking.client(tmp_path)
+    kids = lambda: c.search_runs([c.get_experiment_by_name("s").experiment_id],  # noqa: E731
+                                 filter_string=f"tags.mlflow.parentRunId = '{out['id']}'")
+    assert sorted(r.info.status for r in kids()) == ["FINISHED"] * 5 + ["KILLED"]
+    again = tune.run_study(bars, cfg, tmp_path, "s", n_trials=2)  # resumes from the storage
+    assert again["id"] == out["id"] and len(kids()) == 8 and len(optuna.load_study(
+        study_name="s", storage=tracking.optuna_uri(tmp_path)).trials) == 8
+    assert [r["run_type"] for r in tracking.list_runs(tmp_path)] == ["study"]  # trials stay nested
+    with pytest.raises(ValueError, match="other data or settings"):
+        tune.run_study(bars, {**cfg, "max_bars": 4}, tmp_path, "s", n_trials=1)
 
 
 # --- API ------------------------------------------------------------------------------------------------------------
@@ -231,7 +286,17 @@ def test_ml_api(tmp_path):
         assert [r["id"] for r in runs] == [state["result"]]
         run = json.load(urllib.request.urlopen(f"{base}/api/ml/run?id={state['result']}"))
         assert len(run["curves"]) == FAST["folds"] + 1 and run["equity"]["holdout"]["equity"]
-        assert set(run["importance"]) == {"shap", "gain", "permutation"} and run["trials"] == 1
+        assert set(run["importance"]) == {"features", "shap", "gain", "permutation"} and run["trials"] == 1
+        job = json.load(urllib.request.urlopen(post("/api/ml/tune", {**req, "study": "api", "n_trials": 2})))["job"]
+        while (state := json.load(urllib.request.urlopen(f"{base}/api/ml/job?id={job}")))["state"] in ("queued", "running"):
+            assert time.time() < deadline
+            time.sleep(0.2)
+        assert state["state"] == "done", state["error"]
+        assert state["info"]["trials"] == 2
+        study = json.load(urllib.request.urlopen(f"{base}/api/ml/run?id={state['result']}"))
+        assert study["run_type"] == "study" and study["trials"] == 2
+        reg = json.load(urllib.request.urlopen(post("/api/ml/register", {"run_id": state["result"], "alias": "champion"})))
+        assert reg["alias"] == "champion" and reg["version"] == 1
     finally:
         server.shutdown()
         server.server_close()

@@ -1,16 +1,16 @@
 """XGBoost / LightGBM binary classifiers behind one small interface, plus the baselines they must beat.
 
 The libraries are imported inside the functions, so the rest of tgbot (and the UI) runs without them. A fitted
-model keeps only the trees up to the best early-stopping round, so predictions, SHAP values, gain and the saved file
-all describe the same model. Files use the libraries' own formats (XGBoost JSON, LightGBM text), never pickle.
+model keeps only the trees up to the best early-stopping round, so predictions, SHAP values, gain and the logged model
+all describe the same model. tracking.py logs and loads it in the library's own format (never pickle).
 """
 import importlib.util
 import os
 
 import numpy as np
 
-LIBS = {"xgboost": "xgboost", "lightgbm": "lightgbm", "scikit-learn": "sklearn"}
-FILES = {"xgboost": "model.json", "lightgbm": "model.txt"}
+LIBS = {"xgboost": "xgboost", "lightgbm": "lightgbm", "scikit-learn": "sklearn", "mlflow": "mlflow", "optuna": "optuna",
+        "optuna-dashboard": "optuna_dashboard"}
 THREADS = max(1, (os.cpu_count() or 2) // 2)  # leave cores for the live recorder on the same machine
 SETUP = ("py -3.14 -m venv .venv\n.venv\\Scripts\\python -m pip install -r requirements-ml.txt\n"
          ".venv\\Scripts\\python -m tgbot.ui --root E:\\tgdata")
@@ -55,23 +55,6 @@ class Model:
             score = self.booster.get_score(importance_type="total_gain")
             return np.array([score.get(n, 0.0) for n in self.names])
         return np.asarray(self.booster.feature_importance(importance_type="gain"), dtype=float)
-
-    def save(self, folder) -> str:
-        name = FILES[self.kind]
-        self.booster.save_model(os.path.join(folder, name))
-        return name
-
-    @classmethod
-    def load(cls, path, kind: str | None = None) -> "Model":
-        kind = kind or next(k for k, f in FILES.items() if str(path).endswith(f))
-        if kind == "xgboost":
-            import xgboost as xgb
-            b = xgb.Booster(model_file=str(path))
-            b.set_param({"nthread": THREADS})
-            return cls(kind, b, b.feature_names)
-        import lightgbm as lgb
-        b = lgb.Booster(model_file=str(path))
-        return cls(kind, b, b.feature_name())
 
 
 def fit(kind: str, X, y, X_val, y_val, cfg: dict, names: list) -> Model:

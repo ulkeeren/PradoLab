@@ -101,22 +101,47 @@ py -3.14 -m venv .venv
 ```
 
 Then start the UI from the venv and open the ML tab (the global Python still serves the UI, but its ML tab can only
-build datasets and show saved runs):
+build datasets):
 
 ```powershell
 .venv\Scripts\python -m tgbot.ui --root E:\tgdata --open
 .venv\Scripts\python -m pytest -q
 ```
 
-The same from the command line (runs land in `<root>\ml\runs\<run_id>\`):
+The same from the command line (runs are tracked in MLflow, studies in Optuna, both under `<root>\ml\`):
 
 ```bash
 python -m tgbot.ml dataset --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30
 python -m tgbot.ml train   --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --model xgboost,lightgbm -s max_depth=3
+python -m tgbot.ml tune    --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --model xgboost --trials 30
 python -m tgbot.ml runs --root E:\tgdata
 python -m tgbot.ml show --root E:\tgdata <run_id>
+python -m tgbot.ml register --root E:\tgdata <run_id> --alias champion
 python -m tgbot.ml train ... -s help          # every setting with its explanation
 ```
+
+MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and the ML tab links to them:
+
+```powershell
+.venv\Scripts\python -m tgbot.ml mlflow-ui --root E:\tgdata      # http://127.0.0.1:5000
+.venv\Scripts\python -m tgbot.ml dashboard --root E:\tgdata      # http://127.0.0.1:8080
+```
+
+- **MLflow** keeps every run: its settings (params), where the data came from (tags: symbol, bars, range, git commit,
+  package versions), its scores (metrics: per fold with step = fold, CV means, holdout, backtest, the learning curve
+  with step = boosting round) and its files (artifacts: config, importance, backtest summary, out-of-fold predictions,
+  and the model in XGBoost JSON / LightGBM text). Store: `<root>\ml\mlflow.db` (SQLite) and `<root>\ml\mlartifacts\`.
+  One experiment per topic or study. Logging is explicit (no autolog). The **Model Registry** keeps chosen models
+  under a name with versions and aliases: `register` (or the button on a run in the ML tab) points `@champion` at a
+  run's model, and `mlflow.xgboost.load_model("models:/<name>@champion")` loads whichever version holds the alias.
+- **Optuna** searches hyperparameters (`tgbot/ml/tune.py`, search space per model in `SPACE`). TPE (fixed seed)
+  proposes settings, the objective is the mean purged-CV log loss and the holdout is never seen during the search.
+  After each fold a trial reports its running mean, and the MedianPruner stops trials that are worse than the median
+  of earlier ones. The study lives in `<root>\ml\optuna.db`, so running `tune` again with the same `--study` resumes
+  it. Each trial is a nested MLflow run under the study's parent run. When the search ends, the best settings are
+  evaluated once with the holdout on the parent run, which also gets the honest numbers: the best trial's Deflated
+  Sharpe with every completed trial counted, and the PBO across all trials' out-of-fold returns. The dashboard shows
+  the optimisation history, parameter importance and slices; the ML tab does not redraw them.
 
 - `tgbot/ml/features.py` – 16 causal features (returns, volatility, flow, aggressor imbalance, bar speed, distance from
   moving averages, RSI, stochastic); a test rewrites future bars and checks that no past feature changes.
@@ -128,14 +153,12 @@ python -m tgbot.ml train ... -s help          # every setting with its explanati
   Brier, accuracy), TreeSHAP (the libraries' own `pred_contribs`/`pred_contrib`), gain and permutation importance on
   the test block, learning curves. Then a final model on all development samples, scored once on the holdout, and a
   strategy check: the predictions as long / short / flat through `tgbot/backtest/engine.py` with fees, slippage and
-  funding, with the Deflated Sharpe counting every run of the same experiment as a trial.
-- `registry.py` – `run.json` (settings, data range, scores, package versions, git commit), `details.json`,
-  `oof.parquet` (out-of-fold and holdout predictions), the model in its library's format (XGBoost JSON, LightGBM text;
-  no pickle). Fixed seeds: the same data and settings give the same model.
-- Training runs as a background job in the UI server (one at a time, on half the CPU cores, so the recorder keeps
-  its share). Not in this version: MLflow (run tracking) and Optuna (hyperparameter search) are the usual next steps
-  when the hand-made registry and manual tuning stop being enough; sample weights by label uniqueness, a CUSUM event
-  filter and meta-labelling (AFML ch. 3-4) would sharpen the labels.
+  funding, with the Deflated Sharpe counting every train run of the same experiment as a trial.
+- `tracking.py` – MLflow logging and reading (the UI's run table is `MlflowClient.search_runs`), the Model Registry.
+  `tune.py` – Optuna studies. Fixed seeds: the same data and settings give the same model.
+- Training and studies run as background jobs in the UI server (one at a time, on half the CPU cores, so the recorder
+  keeps its share); a study stops after the running trial when asked. Not in this version: sample weights by label
+  uniqueness, a CUSUM event filter and meta-labelling (AFML ch. 3-4) would sharpen the labels.
 
 ## Record and replay
 
