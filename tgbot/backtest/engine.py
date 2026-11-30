@@ -31,6 +31,8 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from .overfit import deflated_sharpe
+
 EXECUTIONS = ("next_open", "close")
 MARGINS = ("cross", "isolated")
 YEAR_MS = 365.25 * 86_400_000
@@ -293,14 +295,14 @@ def backtest(bars, position, *, fee_bps: float = 5.0, slippage_bps: float = 1.0,
 def metrics(bars, res: Result, capital: float, book: _Book | None = None, leverage: float = 1.0,
             market: Market | None = None) -> dict:
     """Summary numbers. Sharpe/Sortino use per-bar log returns scaled by the bars per year of this sample (bars are
-    not equally spaced in time, so this is the usual approximation for information-driven bars). Costs are in quote
-    currency; `funding` > 0 means paid."""
+    not equally spaced in time, so this is the usual approximation for information-driven bars). `dsr` is the
+    Deflated Sharpe Ratio of one trial, i.e. P(true Sharpe > 0); a scan replaces it with the one for all its trials.
+    Costs are in quote currency; `funding` > 0 means paid."""
     n, eq = len(res.equity), res.equity
     if n == 0:
         return {"bars": 0}
     span_ms = int(bars.t_close[-1] - bars.t_open[0])
-    with np.errstate(divide="ignore", invalid="ignore"):
-        r = np.diff(np.log(np.maximum(eq, 1e-12)))
+    r = log_returns(eq)
     per_year = (n - 1) / (span_ms / YEAR_MS) if span_ms > 0 and n > 1 else math.nan
     sd = r.std(ddof=1) if len(r) > 1 else math.nan
     downside = math.sqrt(np.mean(np.minimum(r, 0.0) ** 2)) if len(r) else math.nan
@@ -315,6 +317,7 @@ def metrics(bars, res: Result, capital: float, book: _Book | None = None, levera
         "max_drawdown": float((eq / np.maximum.accumulate(np.maximum(eq, 1e-12)) - 1).min()),
         "sharpe": _ratio(r.mean(), sd, per_year) if len(r) > 1 else math.nan,
         "sortino": _ratio(r.mean(), downside, per_year) if len(r) > 1 else math.nan,
+        "dsr": deflated_sharpe(r),
         "trades": len(closed),
         "open_trade": len(closed) < len(res.trades),
         "win_rate": len(wins) / len(closed) if closed else math.nan,
@@ -344,6 +347,10 @@ def metrics(bars, res: Result, capital: float, book: _Book | None = None, levera
         "days": span_ms / 86_400_000,
     }
     return {k: (float(v) if isinstance(v, (np.floating, np.integer)) else v) for k, v in out.items()}
+
+
+def log_returns(equity) -> np.ndarray:
+    return np.diff(np.log(np.maximum(equity, 1e-12)))  # a wiped-out account floors at 1e-12 instead of log(0)
 
 
 def _ratio(mean: float, sd: float, per_year: float) -> float:
