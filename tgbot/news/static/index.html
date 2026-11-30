@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TGBot news</title>
+<style>
+  :root { color-scheme: light dark; --muted: #888; --pos: #1a7f37; --neg: #c62828; --line: #8884; }
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 0 auto; max-width: 1200px; padding: 12px; }
+  h1 { font-size: 18px; margin: 0 0 8px; } h2 { font-size: 15px; margin: 18px 0 6px; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; align-items: end; margin-bottom: 8px; }
+  label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); }
+  input, select { font: inherit; padding: 3px 6px; }
+  #status { font-size: 12px; color: var(--muted); }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { border-bottom: 1px solid var(--line); padding: 6px 0; }
+  li.new { animation: flash 2s; } @keyframes flash { from { background: #ffd54f55; } to { background: none; } }
+  .meta { font-size: 12px; color: var(--muted); }
+  .tag { display: inline-block; font-size: 11px; padding: 0 5px; margin-right: 3px; border-radius: 3px; background: var(--line); }
+  .positive { color: var(--pos); } .negative { color: var(--neg); }
+  a { color: inherit; } table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; } .error, .disabled { color: var(--neg); }
+</style>
+</head>
+<body>
+<h1>TGBot news <span id="status">connecting…</span></h1>
+<form id="filters">
+  <label>Topic <select name="topic"><option value="">all</option></select></label>
+  <label>Symbol <input name="symbol" placeholder="BTCUSDT" size="12"></label>
+  <label>Source <select name="source"><option value="">all</option></select></label>
+  <label>Search <input name="q" placeholder="words" size="18"></label>
+  <button type="submit">Apply</button>
+</form>
+<ul id="list" aria-live="polite"></ul>
+<h2>Sources</h2>
+<table><thead><tr><th>Source</th><th>Type</th><th>Status</th><th>Last OK</th><th>Items/h</th><th>p50 latency</th>
+  <th>p95 latency</th><th>Dups</th><th>Errors</th><th>Last error</th></tr></thead><tbody id="sources"></tbody></table>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const ago = (ms) => { if (!ms) return "–"; const s = Math.round((Date.now() - ms) / 1000);
+  return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`; };
+const params = () => new URLSearchParams([...new FormData($("#filters"))].filter(([, v]) => v));
+let es;
+
+function row(it, fresh) {
+  const li = document.createElement("li");
+  if (fresh) li.className = "new";
+  const lat = it.published_at ? `${Math.round((it.received_at - it.published_at) / 1000)} s` : "n/a";
+  const s = it.sentiment || {};
+  li.innerHTML = `<a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.title)}</a>
+    <div class="meta">${new Date(it.received_at).toLocaleTimeString()} · ${esc(it.first_seen_source)}
+    ${it.also_seen_in.length ? `(+${it.also_seen_in.map((x) => esc(x.source)).join(", ")})` : ""} · latency ${lat}
+    · <span class="${esc(s.label)}">${esc(s.label)} ${s.score ?? ""}</span>
+    ${it.topics.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}
+    ${it.symbols.map((t) => `<span class="tag">${esc(t)}</span>`).join("")}</div>`;
+  return li;
+}
+
+async function load() {
+  const r = await fetch(`/api/news?${params()}&limit=200`);
+  const {items} = await r.json();
+  $("#list").replaceChildren(...items.map((it) => row(it, false)));
+  if (es) es.close();
+  const p = params();
+  if (items.length) p.set("after", items[0].seq);
+  es = new EventSource(`/api/news/stream?${p}`);
+  es.addEventListener("item", (e) => { $("#list").prepend(row(JSON.parse(e.data), true));
+    while ($("#list").children.length > 500) $("#list").lastChild.remove(); });
+  es.onopen = () => $("#status").textContent = "live";
+  es.onerror = () => $("#status").textContent = "reconnecting…";
+}
+
+async function sources() {
+  const {sources} = await (await fetch("/api/sources")).json();
+  $("#sources").replaceChildren(...sources.map((s) => { const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${esc(s.id)}</td><td>${esc(s.type)}</td><td class="${esc(s.status)}">${esc(s.status)}</td>
+      <td>${ago(s.last_ok)}</td><td class="num">${s.items_per_hour}</td><td class="num">${s.latency_p50_s ?? "–"}</td>
+      <td class="num">${s.latency_p95_s ?? "–"}</td><td class="num">${s.dups}</td><td class="num">${s.errors}</td>
+      <td>${esc(s.last_error)}</td>`; return tr; }));
+  const sel = $("select[name=source]");
+  if (sel.options.length === 1) sources.forEach((s) => sel.add(new Option(s.id, s.id)));
+}
+
+fetch("/api/topics").then((r) => r.ok ? r.json() : {topics: []}).then(({topics}) =>
+  topics.forEach((t) => $("select[name=topic]").add(new Option(t, t))));
+$("#filters").addEventListener("submit", (e) => { e.preventDefault(); load(); });
+load(); sources(); setInterval(sources, 30000);
+</script>
+</body>
+</html>

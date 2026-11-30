@@ -140,3 +140,142 @@ its segment reads back with the same row count). Compaction log: `E:\tgdata\logs
 The tasks run while you are logged on (no admin rights needed); the machine must not sleep. `-Go` makes the recorder
 task run the Go listener. The recorder task runs at normal priority: Task Scheduler's default (below normal) let
 Windows throttle it into seconds of lag and disconnects.
+
+## News and sentiment (`tgbot/news`)
+
+A separate long-running process that collects news and posts from many keyless sources, normalizes them into one
+schema, merges copies of the same story, tags topics and our symbols, scores sentiment, and serves a live stream.
+
+```
+sources (RSS/Atom, t.me/s, Bluesky Jetstream, GDELT, HTML lists, calendars, X*, Telegram MTProto*, JSON APIs*)
+   │  async iterators of raw items, each with its own health, backoff and conditional GET
+   ▼
+raw archive (<root>/news/raw/raw-YYYY-MM-DD.jsonl.gz) → normalize → dedup → topics, symbols, sentiment
+   ▼
+SQLite WAL + FTS5 (<root>/news/news.db) → HTTP API + SSE on 127.0.0.1:8070 → page, `tail`, other processes
+                                                                     (* need credentials, off by default)
+```
+
+It writes only under `<root>/news/` and never touches `control/` or the WAL files, so it runs next to the recorder.
+Its dependencies live in a project venv, never in the global `C:\Python314` that runs the recorder:
+
+```bash
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-news.txt
+.venv\Scripts\python -m tgbot.news serve --root E:\tgdata          # http://127.0.0.1:8070 ; monitor line every 30 s
+.venv\Scripts\python -m tgbot.news sources                         # validate news_sources.toml
+.venv\Scripts\python -m tgbot.news sources --test coindesk --root E:\tgdata   # fetch one source once, print items
+.venv\Scripts\python -m tgbot.news tail --topic fed_rates          # follow the live stream in the terminal
+.venv\Scripts\python -m tgbot.news search "rate decision" --root E:\tgdata --symbol BTCUSDT
+```
+
+API: `GET /api/news?since&until&topic&symbol&source&q&limit` (times in UTC ms or ISO 8601, `q` is an FTS5 query),
+`GET /api/news/stream` (Server-Sent Events, same filters, resumes after `Last-Event-ID`), `GET /api/sources`
+(status, last success, errors, items/h, p50/p95 latency), `GET /api/events?from&to` (calendar), `GET /api/topics`.
+
+Each item has `id, source_id, source_type, url (canonical), title, text, author, lang, published_at, received_at`
+(UTC ms; latency = received − published), `symbols, topics, sentiment {score, label, model}, dedup_key,
+first_seen_source, also_seen_in, raw`. Items from a source's first poll are marked `backfill` and left out of latency
+figures.
+
+- **Dedup:** the canonical URL (or the source's post id) is a unique key forever. Inside a 24 h window, a title from
+  another source with the same normalized words, or a Jaccard similarity of at least 0.6, is the same story; both
+  need identical numbers (TCMB "(2025-63)" and "(2024-70)" are different announcements). The first copy keeps its
+  time; later sources are listed in `also_seen_in`. Simhash was dropped: on 10-word headlines one changed word
+  flips ~10 of 64 bits.
+- **Symbols:** from the newest `meta/exchange=binance_futures/thresholds-*.json` (reloaded when the recorder writes a
+  new one): `$BTC`, pairs (`BTC/USDT`), tickers in capitals of 3+ letters, `(GS)` in parentheses, and names from
+  `[symbols.aliases]` (`bitcoin = "BTC"`). Tickers that are words (ONE, OPEN, HOME, TRUMP …) link only as `$X` or a
+  pair, and mostly-capitals lines ("TRUMP SAYS …") are skipped.
+- **Topics:** rules in `[topics.<name>]`: `keywords` match whole words in any language, ignoring case and accents
+  (Turkish ı/İ fold to i, a trailing `*` is a prefix), `regex` entries run case-insensitively.
+- **Sentiment:** a pluggable scorer. Default `lexicon-v1`: a small finance/crypto/Turkish word list with negation,
+  score = Σw / (Σ|w| + 1). `scorer = "finbert"` uses ProsusAI/finbert only if `transformers` and the model are
+  already installed (it never downloads); otherwise it falls back to the lexicon. Each item records its scorer.
+
+### Adding sources (no code changes)
+
+Add a `[[source]]` table to `news_sources.toml` (unique `id`, `type`, optional `interval` in seconds, `lang`,
+`enabled = false` to park it), then check it with `sources --test <id>`.
+
+```toml
+[[source]]                      # RSS or Atom; ETag/If-Modified-Since, per-host politeness and backoff are automatic
+id = "my_feed"
+type = "rss"
+url = "https://example.com/feed.xml"
+interval = 60
+
+[[source]]                      # public Telegram channel through https://t.me/s/<channel> (no login)
+id = "tg_example"
+type = "telegram_web"
+channel = "channelname"
+interval = 20
+
+[[source]]                      # Bluesky Jetstream: handles/DIDs filter on the server, keywords on our side
+id = "bsky_example"
+type = "bluesky"
+handles = ["reuters.com"]
+keywords = ["$BTC", "FOMC"]
+
+[[source]]                      # GDELT DOC 2.0 article search
+id = "gdelt_example"
+type = "gdelt"
+query = '(stablecoin OR CBDC) sourcelang:english'
+interval = 600
+
+[[source]]                      # any site without a feed: CSS selectors (link, title, text, time are inside `item`)
+id = "site_example"
+type = "html"
+url = "https://example.com/news"
+item = "article.news"
+link = "a"
+time = "time"                   # optional; `time_attr` defaults to datetime
+
+[[source]]                      # calendar: "ff_json" (weekly macro JSON) or "fomc_html" (Fed meeting calendar)
+id = "calendar_example"
+type = "calendar"
+format = "ff_json"
+url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+
+[[source]]                      # any JSON news API; ${VAR} comes from the environment or .env
+id = "api_example"
+type = "json_api"
+url = "https://newsapi.org/v2/everything?q=bitcoin&apiKey=${NEWSAPI_KEY}"
+items_path = "articles"
+fields = { id = "url", text = "description", author = "source.name", published = "publishedAt" }
+```
+
+A calendar source stores events (`/api/events`) and emits an item when an event's `actual` appears; for the FOMC
+calendar, the actual is the statement link on decision day.
+
+### Enabling X and Telegram MTProto later
+
+Both adapters are built and unit-tested with fakes, but **not live-tested**. Credentials go in the environment or in
+`.env` (gitignored); the service reads `.env` only when an enabled source needs a variable, and never logs values.
+
+- **X:** set `X_BEARER_TOKEN`, then uncomment the `type = "x"` block and list rules (`from:federalreserve`,
+  `(FOMC OR Powell) lang:en`). Rules tagged `tgbot:<id>` are synced with X at start. The filtered stream needs a paid
+  X API tier with streaming access. X is never scraped.
+- **Telegram MTProto:** create an app at my.telegram.org, set `TG_API_ID` and `TG_API_HASH`, install `telethon` into
+  the venv, run `python -m tgbot.news telegram-login --root E:\tgdata` once (it asks for the phone number, the code
+  and the 2FA password in your terminal and saves a session file under `<root>/news/`), then uncomment the
+  `type = "telegram_mtproto"` block. Posts get the same ids and URLs as `telegram_web`, so both dedupe together.
+
+### Limits and choices
+
+- Bloomberg's own feed needs a Terminal / B-PIPE licence, and Reuters/Dow Jones wires need contracts. This service
+  uses public sources only.
+- GDELT asks for at most one request per 5 s and refreshes every 15 min. On 2026-11-30 it refused this IP even 10 s
+  apart (a "Please limit requests" text with HTTP 200, later plain HTTP 429). Both count as 429 here, and a 429 without
+  Retry-After waits at least one poll interval.
+- The weekly macro calendar feed has time, country, impact, forecast and previous, but no `actual`, so it does not
+  emit release items. The code handles `actual` for any feed that has one.
+- Binance's robots.txt disallows `/bapi/`, so Binance announcements come from its official Telegram channel.
+- `t.me/s` works only for public channels with the web preview enabled, and it is polled (about 20 s), not pushed.
+- The ECB's certificate chains to a root that the Windows store here lacks; `certifi` is loaded next to the system
+  store to fix it.
+- Resmî Gazete's index gives no time per entry, so its items have no latency. Bluesky authors are DIDs, not handles.
+- The lexicon scorer is fast but crude (unigrams, no sarcasm or context); use it as a tag, not a signal, until it is
+  checked against price moves.
+- Sources that ask for a contact User-Agent (SEC EDGAR) need `[service] user_agent` set by you; the default is the
+  generic `TGBot-news/0.1`.
