@@ -125,21 +125,23 @@ def test_job_runner_reports_progress_and_errors():
         stop.wait(5)
         return stop.is_set()
 
-    a = jobs.submit(slow)
-    b = jobs.submit(lambda progress, stop: 1 / 0)
-    c = jobs.submit(until_stopped)
     deadline = time.time() + 5
+
+    def finish(jid):
+        while jobs.active() and time.time() < deadline:
+            time.sleep(0.01)
+        return jobs.get(jid)
+
+    a = jobs.submit(slow)
     while jobs.get(a)["message"] != "halfway" and time.time() < deadline:
         time.sleep(0.01)
     assert jobs.get(a)["state"] == "running" and jobs.get(a)["progress"] == 0.5 and jobs.get(a)["info"] == {"trials": 3}
-    assert jobs.get(b)["state"] == "queued"  # one job at a time
     gate.set()
-    assert jobs.stop(c)["stopping"]
-    while jobs.active() and time.time() < deadline:
-        time.sleep(0.01)
-    assert jobs.get(a)["state"] == "done" and jobs.get(a)["result"] == 42
-    assert jobs.get(b)["state"] == "error" and "ZeroDivisionError" in jobs.get(b)["error"]
-    assert jobs.get(c)["result"] is True
+    assert finish(a)["state"] == "done" and jobs.get(a)["result"] == 42
+    b = jobs.submit(lambda progress, stop: 1 / 0)
+    assert finish(b)["state"] == "error" and "ZeroDivisionError" in jobs.get(b)["error"]
+    c = jobs.submit(until_stopped)
+    assert jobs.stop(c)["stopping"] and finish(c)["result"] is True
     with pytest.raises(ValueError):
         jobs.get("nope")
 
@@ -213,7 +215,7 @@ def test_study_prunes_logs_nested_trials_resumes_and_deflates(tmp_path):
     states = [t.state for t in study.trials]
     assert states == [optuna.trial.TrialState.COMPLETE] * 5 + [optuna.trial.TrialState.PRUNED]
     assert out["run_type"] == "study" and out["experiment"] == "s" and out["study"]["pruned"] == 1
-    assert out["trials"] == 5 and out["study"]["n_trials"] == 5  # DSR counts the completed trials
+    assert out["trials"] == 6 and out["study"]["n_trials"] == 5  # DSR counts every trial, the pruned one too
     assert out["strategy"]["dev"]["dsr"] <= out["dev_psr"] and 0 <= out["study"]["pbo"] <= 1
     assert out["config"]["learning_rate"] == study.best_params["learning_rate"] and out["model_uri"]
     last = [i for i in seen if i][-1]  # the final evaluation reports without trial counts
@@ -260,7 +262,8 @@ def test_ml_api(tmp_path):
     server = make_server(tmp_path, port=0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
-    post = lambda path, body: urllib.request.Request(base + path, json.dumps(body).encode(), method="POST")  # noqa: E731
+    post = lambda path, body: urllib.request.Request(base + path, json.dumps(body).encode(), method="POST",  # noqa: E731
+                                                     headers={"Content-Type": "application/json"})
     try:
         assert b"ml.js" in urllib.request.urlopen(base + "/").read()
         assert json.load(urllib.request.urlopen(base + "/api/ml/meta"))["features"]
@@ -294,7 +297,7 @@ def test_ml_api(tmp_path):
         assert state["state"] == "done", state["error"]
         assert state["info"]["trials"] == 2
         study = json.load(urllib.request.urlopen(f"{base}/api/ml/run?id={state['result']}"))
-        assert study["run_type"] == "study" and study["trials"] == 2
+        assert study["run_type"] == "study" and study["trials"] == 3  # same data: the train run + 2 trials
         reg = json.load(urllib.request.urlopen(post("/api/ml/register", {"run_id": state["result"], "alias": "champion"})))
         assert reg["alias"] == "champion" and reg["version"] == 1
     finally:

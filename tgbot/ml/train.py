@@ -128,19 +128,17 @@ def cross_validate(ds, sp, cfg, progress=None, report=None, explain: bool = True
 def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=None, run_id: str | None = None,
         study: dict | None = None) -> dict:
     """Train, evaluate and log one config (`cfg` from config.resolve) as a new MLflow train run; returns what
-    tracking.load gives. A study passes its parent `run_id` and `study` metrics (trial counts, DSR over all trials,
-    PBO), which replace the experiment-wide deflation of train runs."""
+    tracking.load gives. A study passes its parent `run_id` and `study` metrics (trial counts, best value, PBO)."""
     models.require()
     progress = progress or (lambda msg, frac: None)
     t_start = time.perf_counter()
     kind = cfg["model"]
     progress("labelling", 0.05)
-    ds = dataset.build(bars, **cfg)
-    sp = dataset.split(ds.t0, ds.t1, cfg["folds"], cfg["embargo"])
+    ds, sp = dataset.prepare(bars, cfg)
     if run_id is None:
         run_id = tracking.start_run(root, cfg["experiment"], f"{kind} {bars.symbol} {bars.kind}", "train",
                                     params=config.for_model(cfg),
-                                    tags=tracking.data_tags(bars, data, kind))
+                                    tags={**tracking.data_tags(bars, data, kind), "holdout_looks": 1})
     try:
         cv = cross_validate(ds, sp, cfg, progress)
         X, y, p = ds.X, ds.y, cv["p"]
@@ -190,10 +188,10 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
                                                           for seg, s in strat.items()})
         tracking.log_json(root, run_id, "details.json", details)
         if study is not None:
-            tracking.log(root, run_id, metrics={**study, "holdout_dsr": strat["holdout"]["metrics"]["dsr"]})
-        else:  # DSR as of now (the experiment's train runs so far); reads recompute it as more runs are added
-            row = next(r for r in tracking.list_runs(root, cfg["experiment"]) if r["id"] == run_id)
-            tracking.log(root, run_id, metrics={k: row[k] for k in ("dev_dsr", "holdout_dsr", "dsr_trials")})
+            tracking.log(root, run_id, metrics=study)
+        # DSR as of now, over every try and holdout look on these data so far; reads recompute it as more are added
+        row = next(r for r in tracking.list_runs(root) if r["id"] == run_id)
+        tracking.log(root, run_id, metrics={k: row[k] for k in ("dev_dsr", "holdout_dsr", "dsr_trials", "holdout_looks")})
         tracking.log_model(root, run_id, final)
         tracking.end_run(root, run_id)
     except BaseException:

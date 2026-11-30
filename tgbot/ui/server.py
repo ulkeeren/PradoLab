@@ -243,13 +243,25 @@ class Api:
                          "dashboard": rf".venv\Scripts\python -m tgbot.ml dashboard --root {self.root}"},
             "stores": {"mlflow": str(root / "mlflow.db"), "optuna": str(root / "optuna.db")}})
 
+    def _ml_bars(self, req: dict, cfg: dict):
+        """(bars, info, cfg with holdout_from): a bars-per-day size comes from the time before the holdout only
+        (dataset.bar_size), and the bars are then built and cached by that explicit threshold."""
+        exchange, start, end, kind, mode, size = self._spec(req)
+        symbol = (req.get("symbol") or "").strip().upper()
+        if not symbol:
+            raise ValueError("symbol is required")
+        threshold, cut = ml_dataset.bar_size(self.root, exchange, symbol, start, end, kind,
+                                             size if mode == "bars_per_day" else None,
+                                             size if mode == "threshold" else None)
+        bars, info = self.bars({**req, "size_mode": "threshold", "size": threshold})
+        return bars, info, {**cfg, "holdout_from": cut}
+
     def ml_dataset(self, req: dict) -> dict:
         """Sample count, label balance and split sizes for the request's data and label settings."""
-        cfg = ml_config.resolve(req)
-        bars, info = self.bars(req)
-        ds = ml_dataset.build(bars, **cfg)
-        sp = ml_dataset.split(ds.t0, ds.t1, cfg["folds"], cfg["embargo"])
-        return jsonable({"info": info, "dataset": ml_dataset.summary(ds, sp, bars), "experiment": cfg["experiment"]})
+        bars, info, cfg = self._ml_bars(req, ml_config.resolve(req))
+        ds, sp = ml_dataset.prepare(bars, cfg)
+        return jsonable({"info": info, "dataset": ml_dataset.summary(ds, sp, bars), "experiment": cfg["experiment"],
+                         "holdout_from": cfg["holdout_from"]})
 
     def _ml_job(self, req: dict, task, **info) -> dict:
         """Validate the request now (400 on bad input), then run task(cfg, bars, data, market, progress, stop) as a
@@ -262,10 +274,10 @@ class Api:
 
         def work(progress, stop):
             progress("building bars", 0.01)
-            bars, binfo = self.bars(req)
+            bars, binfo, bcfg = self._ml_bars(req, cfg)
             market = market_for(self.root, binfo["exchange"], bars)
             data = {k: binfo[k] for k in ("exchange", "trades", "hours", "gaps")}
-            return task(cfg, bars, data, market, progress, stop)
+            return task(bcfg, bars, data, market, progress, stop)
 
         return {"job": self.jobs.submit(work, model=cfg["model"], experiment=cfg["experiment"], **info)}
 
@@ -292,7 +304,11 @@ class Api:
         return self._ml_job(req, task, kind="tune", study=study or "")
 
     def ml_stop(self, req: dict) -> dict:
-        return jsonable(self.jobs.stop(str(req.get("job"))))
+        """Stop a study after its running trial (a training job has no point to stop at)."""
+        jid = str(req.get("job"))
+        if self.jobs.get(jid).get("kind") != "tune":
+            raise ValueError("only a study can be stopped (after its running trial); a training run finishes")
+        return jsonable(self.jobs.stop(jid))
 
     def ml_job(self, jid) -> dict:
         return jsonable(self.jobs.get(jid))
@@ -331,7 +347,24 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, obj):
         self._send(code, json.dumps(obj, allow_nan=False).encode(), "application/json")
 
+    def _refused(self) -> bool:
+        """403 unless the request is addressed to this server by name (no DNS rebinding), comes from its own page when
+        a browser says where from (Origin), and, for a POST, is JSON (a plain form post from any page is not)."""
+        port = self.server.server_address[1]
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        origin = self.headers.get("Origin")
+        why = ("unknown Host" if self.headers.get("Host") not in hosts
+               else "foreign Origin" if origin is not None and origin not in {f"http://{h}" for h in hosts}
+               else "POST must be application/json" if self.command == "POST"
+               and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json"
+               else None)
+        if why:
+            self._json(403, {"error": f"forbidden: {why}"})
+        return why is not None
+
     def do_GET(self):
+        if self._refused():
+            return
         path, _, query = self.path.partition("?")
         q = {k: v[-1] for k, v in parse_qs(query).items()}
         routes = {"/api/meta": lambda: jsonable(self.api.meta()), "/api/ml/meta": self.api.ml_meta,
@@ -345,6 +378,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
+        if self._refused():
+            return
         routes = {"/api/run": self.api.run, "/api/scan": self.api.scan, "/api/ml/dataset": self.api.ml_dataset,
                   "/api/ml/train": self.api.ml_train, "/api/ml/tune": self.api.ml_tune, "/api/ml/stop": self.api.ml_stop,
                   "/api/ml/register": self.api.ml_register}

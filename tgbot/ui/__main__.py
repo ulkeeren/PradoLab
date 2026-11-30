@@ -6,9 +6,20 @@ internet access.
 """
 import argparse
 import logging
+import threading
 import webbrowser
 
+from ..ml.models import missing
 from .server import make_server
+
+
+def fail_stale(root):
+    """Runs and trials a killed server or CLI left RUNNING become FAILED (in the background: MLflow loads slowly)."""
+    try:
+        from ..ml import tracking
+        tracking.fail_stale(root)
+    except Exception:  # never stop the UI over housekeeping
+        logging.getLogger("tgbot.ui").exception("could not mark stale ML runs as failed")
 
 
 def main():
@@ -22,6 +33,8 @@ def main():
     server = make_server(args.root, port=args.port)
     url = f"http://127.0.0.1:{server.server_address[1]}"
     logging.getLogger("tgbot.ui").info("serving %s on %s (Ctrl+C to stop)", args.root, url)
+    if not missing():
+        threading.Thread(target=fail_stale, args=(args.root,), daemon=True).start()
     if args.open:
         webbrowser.open(url)
     try:

@@ -299,7 +299,8 @@ def test_api_and_http_server(tmp_path):
     try:
         assert b"lightweight-charts" in urllib.request.urlopen(base + "/").read()
         assert EX in json.load(urllib.request.urlopen(base + "/api/meta"))["exchanges"]
-        post = urllib.request.Request(base + "/api/run", json.dumps({**req, "size": -1}).encode(), method="POST")
+        post = urllib.request.Request(base + "/api/run", json.dumps({**req, "size": -1}).encode(), method="POST",
+                                      headers={"Content-Type": "application/json"})
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(post)
         assert e.value.code == 400 and "positive" in json.load(e.value)["error"]

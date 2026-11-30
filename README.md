@@ -138,26 +138,33 @@ MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and th
   proposes settings, the objective is the mean purged-CV log loss and the holdout is never seen during the search.
   After each fold a trial reports its running mean, and the MedianPruner stops trials that are worse than the median
   of earlier ones. The study lives in `<root>\ml\optuna.db`, so running `tune` again with the same `--study` resumes
-  it. Each trial is a nested MLflow run under the study's parent run. When the search ends, the best settings are
-  evaluated once with the holdout on the parent run, which also gets the honest numbers: the best trial's Deflated
-  Sharpe with every completed trial counted, and the PBO across all trials' out-of-fold returns. The dashboard shows
-  the optimisation history, parameter importance and slices; the ML tab does not redraw them.
+  it (with a different sampler seed, so the first session's random startup trials are not replayed; changed data,
+  settings or sample code refuse to resume). Each trial is a nested MLflow run under the study's parent run. When a
+  session completed new trials, the best settings are evaluated once with the holdout on the parent run, which also
+  gets the honest numbers: the Deflated Sharpe counting every try on these data (pruned trials included) and the PBO
+  across all trials' out-of-fold returns. The dashboard shows the optimisation history, parameter importance and
+  slices; the ML tab does not redraw them.
 
 - `tgbot/ml/features.py` – 16 causal features (returns, volatility, flow, aggressor imbalance, bar speed, distance from
   moving averages, RSI, stochastic); a test rewrites future bars and checks that no past feature changes.
 - `labels.py` – triple-barrier labels (AFML ch. 3): profit take / stop loss in units of rolling volatility over the
   horizon, vertical barrier in bars; label 1 = the price went up first. Each label keeps its window [t0, t1].
-- `dataset.py` – time-ordered splits, never shuffled: last 20% holdout, purged k-fold with embargo on the rest
-  (`purged_kfold` from TG-4), and inside each training set a purged time-ordered validation block for early stopping.
+- `dataset.py` – time-ordered splits, never shuffled: the holdout is the last 20% of the requested time range, and a
+  bars-per-day bar size is derived from the activity before it only (`bar_size`), so nothing upstream sees the
+  holdout; purged k-fold with embargo (default max(100, vol_span) bars) on the rest (`purged_kfold` from TG-4), and
+  inside each training set a purged time-ordered validation block for early stopping.
 - `train.py` – per fold: the boosted model against a majority-class and a logistic-regression baseline (log loss, AUC,
   Brier, accuracy), TreeSHAP (the libraries' own `pred_contribs`/`pred_contrib`), gain and permutation importance on
   the test block, learning curves. Then a final model on all development samples, scored once on the holdout, and a
   strategy check: the predictions as long / short / flat through `tgbot/backtest/engine.py` with fees, slippage and
-  funding, with the Deflated Sharpe counting every train run of the same experiment as a trial.
+  funding. Its Deflated Sharpe counts every model tried on the same data and labels (train runs and study trials,
+  grouped by a data fingerprint, not by experiment name); the holdout's DSR counts every look at that holdout.
 - `tracking.py` – MLflow logging and reading (the UI's run table is `MlflowClient.search_runs`), the Model Registry.
   `tune.py` – Optuna studies. Fixed seeds: the same data and settings give the same model.
-- Training and studies run as background jobs in the UI server (one at a time, on half the CPU cores, so the recorder
-  keeps its share); a study stops after the running trial when asked. Not in this version: sample weights by label
+- Training and studies run as background jobs in the UI server (one at a time, a second is refused; on half the CPU
+  cores, so the recorder keeps its share); a study stops after the running trial when asked. On startup the UI marks
+  runs and trials a killed process left RUNNING as FAILED. The server answers only requests addressed to
+  127.0.0.1/localhost on its port, from its own page, and POSTs only as JSON (no cross-site or DNS-rebinding calls). Not in this version: sample weights by label
   uniqueness, a CUSUM event filter and meta-labelling (AFML ch. 3-4) would sharpen the labels.
 
 ## Record and replay

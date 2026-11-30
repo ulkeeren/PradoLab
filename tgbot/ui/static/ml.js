@@ -36,9 +36,10 @@ function setTab(tab) {
 function renderMlForm() {
   const model = mlState.model;
   const field = (p) => {
-    const v = mlState.values[p.name] ?? p.default;
+    const v = mlState.values[p.name] ?? p.default ?? '';  // a null default is derived on the server (empty = auto)
     return `<label for="mlp_${p.name}">${esc(p.name)}<input id="mlp_${p.name}" data-name="${p.name}" type="number"
-      step="${p.int ? 1 : 'any'}" min="${p.min}" max="${p.max}" value="${esc(v)}"></label><p class="pdoc">${esc(p.doc)}</p>`;
+      step="${p.int ? 1 : 'any'}" min="${p.min}" max="${p.max}" value="${esc(v)}"${p.default === null ? ' placeholder="auto"' : ''}></label>
+      <p class="pdoc">${esc(p.doc)}</p>`;
   };
   const space = ML.space[model].map((p) => `<li title="${esc(p.doc)}"><b>${esc(p.name)}</b> ${p.low} – ${p.high}${p.log ? ' (log scale)' : ''}</li>`).join('');
   $('ml_form').innerHTML = GROUPS.map(([g, title]) => {
@@ -82,10 +83,11 @@ function renderMlForm() {
   setMlBusy(mlPolling);
 }
 
-function setMlBusy(busy) {
+function setMlBusy(busy, kind = null) {
   $('ml_train').disabled = busy || ML.missing.length > 0;
   $('ml_tune').disabled = busy || ML.missing.length > 0;
-  $('ml_stop').disabled = !busy;
+  $('ml_stop').hidden = !(busy && kind === 'tune');  // a training run has no point to stop at
+  $('ml_stop').disabled = false;
 }
 
 function mlRequest() {
@@ -168,6 +170,8 @@ async function pollJob(id) {
     for (;;) {
       const j = await api(`/api/ml/job?id=${encodeURIComponent(id)}`);
       const what = j.kind === 'tune' ? `Study ${j.study || `${j.experiment}-${j.model}`}` : `Training ${j.model} (${j.experiment})`;
+      setMlBusy(true, j.kind);
+      $('ml_stop').disabled = j.stopping;
       $('ml_job').innerHTML = `<div class="progress"><i style="width:${(j.progress * 100).toFixed(0)}%"></i></div>`;
       mlStatus(`${what}: ${j.message}${j.stopping ? ' · stopping after this trial' : ''} · ${Math.round(j.seconds)} s`);
       if (j.state === 'done') {
@@ -178,6 +182,10 @@ async function pollJob(id) {
       }
       if (j.state === 'error') {
         mlStatus(j.error, true);
+        break;
+      }
+      if (j.state === 'stopped') {
+        mlStatus(`${what}: stopped before it started`);
         break;
       }
       await sleep(1000);
@@ -307,12 +315,13 @@ function renderRun() {
   const st = r.study;
   const studyCards = r.run_type !== 'study' ? '' : `${cards([
     ['Trials complete / pruned', `${st.n_trials} / ${st.pruned}`], ['Best CV log loss', num(st.best_value, 5)],
-    [`CV DSR, ${st.n_trials} trials`, pct1(sd.dsr)], ['CV DSR as 1 trial', pct1(r.dev_psr)],
+    [`CV DSR, ${r.trials} tries`, pct1(sd.dsr)], ['CV DSR as 1 try', pct1(r.dev_psr)],
     ['PBO across trials', pct1(st.pbo), st.pbo === null ? 0 : st.pbo < 0.5 ? 1 : -1]])}
     <p class="hint">The study picked the trial with the lowest CV log loss. Its out-of-fold Sharpe is deflated for every
-      completed trial (the best of ${st.n_trials} tries looks good by luck alone); "as 1 trial" is what it would claim if
-      it were the only one tried. PBO: how often the trial that wins on half the time blocks ranks below the median on the
-      other half (about 50% = the choice is luck). The holdout below was scored once, after the search.</p>`;
+      model tried on these data: ${r.trials} tries, this study's ${st.n_trials} complete and ${st.pruned} pruned trials
+      included (the best of many tries looks good by luck alone); "as 1 try" is what it would claim if it were the only
+      one. PBO: how often the trial that wins on half the time blocks ranks below the median on the other half (about
+      50% = the choice is luck). The holdout is scored only after a session that completed new trials.</p>`;
   $('ml_result').innerHTML = `<h2>${r.run_type === 'study' ? 'Study' : 'Run'} ${esc(r.name)} <small>${esc(r.model)} ·
       experiment "${esc(r.experiment)}" · ${r.trials} trial(s) in the DSR · ${fmtTime(r.created, true, false)} UTC ·
       MLflow run ${esc(r.id)}</small></h2>
@@ -326,7 +335,7 @@ function renderRun() {
     ['CV return', fmtPct(sd.metrics.total_return), sd.metrics.total_return],
     ['CV Sharpe / DSR', `${fmtNum(sd.metrics.sharpe, 2)} / ${pct1(sd.dsr)}`],
     ['Holdout return', fmtPct(sh.metrics.total_return), sh.metrics.total_return],
-    ['Holdout Sharpe / DSR', `${fmtNum(sh.metrics.sharpe, 2)} / ${pct1(sh.dsr)}`],
+    ['Holdout Sharpe / DSR', `${fmtNum(sh.metrics.sharpe, 2)} / ${pct1(sh.dsr)} <small>holdout looked at ${r.holdout_looks}×</small>`],
   ])}
     <p class="hint">Labels pt ${c.pt} · sl ${c.sl} · max ${c.max_bars} bars · vol ${c.vol_span}; ${c.folds} folds, embargo
       ${c.embargo}; ${esc(Object.entries(c).filter(([k]) => ML.params.some((p) => p.group === 'model' && p.name === k && p.models.includes(r.model)))
@@ -467,19 +476,20 @@ function renderRuns() {
       <td class="${r.cv_auc > 0.5 ? 'pos' : 'neg'}">${num(r.cv_auc, 3)}</td><td>${num(r.cv_auc_logistic, 3)}</td>
       <td class="${skill ? 'pos' : 'neg'}">${num(r.cv_logloss)}</td><td>${num(r.cv_logloss_majority)}</td>
       <td>${num(r.holdout_auc, 3)}</td><td>${fmtNum(r.dev_sharpe, 2)}</td><td>${pct1(r.dev_dsr)}</td>
-      <td>${fmtNum(r.holdout_sharpe, 2)}</td><td>${r.dsr_trials ?? '–'}</td><td>${pct1(r.pbo)}</td>
+      <td>${fmtNum(r.holdout_sharpe, 2)}</td><td>${r.dsr_trials ?? '–'}</td><td>${r.holdout_looks ?? '–'}</td><td>${pct1(r.pbo)}</td>
       <td class="l">${esc(r.registered || '')}</td></tr>`;
   });
   $('ml_runs').innerHTML = `<h2>Runs <small>${mlRuns.length} train and study runs from MLflow · newest first · click one to show it</small></h2>
     <div class="tablewrap"><table><thead><tr><th class="l">Run</th><th class="l">Type</th><th class="l">Model</th>
     <th class="l">Experiment</th><th class="l">Data</th><th>Samples</th><th>CV AUC</th><th>logistic</th><th>CV log loss</th>
-    <th>majority</th><th>Holdout AUC</th><th>CV Sharpe</th><th>CV DSR</th><th>Holdout Sharpe</th><th>DSR trials</th>
-    <th>PBO</th><th class="l">Registered</th></tr></thead>
+    <th>majority</th><th>Holdout AUC</th><th>CV Sharpe</th><th>CV DSR</th><th>Holdout Sharpe</th><th>DSR tries</th>
+    <th>Holdout looks</th><th>PBO</th><th class="l">Registered</th></tr></thead>
     <tbody>${rows.join('')}</tbody></table></div>
     <p class="hint">Compare runs on the CV columns (means over the purged folds). Look at the holdout only after choosing;
-      picking settings because the holdout looks good turns it into one more validation set. A train run's DSR counts
-      the train runs of its experiment; a study's counts its completed trials. Trials are nested under their study:
-      see them in the MLflow UI or the Optuna dashboard.</p>`;
+      picking settings because the holdout looks good turns it into one more validation set. DSR counts every model tried
+      on the same data and labels, whatever the experiment is called: train runs and study trials, pruned ones included.
+      The holdout's DSR counts every look at it (each train run, each study evaluation). Trials are nested under their
+      study: see them in the MLflow UI or the Optuna dashboard.</p>`;
   $('ml_runs').querySelectorAll('tbody tr').forEach((tr) => tr.addEventListener('click', () => showRun(tr.dataset.id)));
 }
 

@@ -39,7 +39,7 @@ def settings(items, args) -> dict:
     for item in items:
         if item == "help":
             for p in config.PARAMS:
-                print(f"{p.name:<22}{p.default:<8g}[{p.group}] {p.doc}")
+                print(f"{p.name:<22}{'auto' if p.default is None else f'{p.default:g}':<8}[{p.group}] {p.doc}")
             raise SystemExit(0)
         name, sep, value = item.partition("=")
         if not sep or name.strip() not in config.BY_NAME:
@@ -53,13 +53,20 @@ def settings(items, args) -> dict:
 
 
 def load(args):
+    """Bars sized without looking at the holdout (dataset.bar_size); info["holdout_from"] = where it starts."""
     t0 = time.perf_counter()
+    start, end = parse_ts(args.start), parse_ts(args.end)
+    try:
+        threshold, cut = dataset.bar_size(args.root, args.exchange, args.symbol, start, end, args.bars,
+                                          args.bars_per_day, args.threshold)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
     stats = LoadStats()
-    bars = load_bars(args.root, args.exchange, args.symbol, parse_ts(args.start), parse_ts(args.end), args.bars,
-                     threshold=args.threshold, bars_per_day=None if args.threshold else args.bars_per_day, stats=stats)
-    print(f"{len(bars):,} {args.bars} bars of {bars.symbol} (threshold {bars.threshold:,.6g}) from {stats.trades:,} "
-          f"aggTrades in {stats.hours} h; {stats.gaps} gap(s); {time.perf_counter() - t0:.1f} s")
-    return bars, {"exchange": args.exchange, "trades": stats.trades, "hours": stats.hours, "gaps": stats.gaps}
+    bars = load_bars(args.root, args.exchange, args.symbol, start, end, args.bars, threshold=threshold, stats=stats)
+    print(f"{len(bars):,} {args.bars} bars of {bars.symbol} (threshold {bars.threshold:,.6g}{'' if args.threshold else ', sized on the time before the holdout'}) "
+          f"from {stats.trades:,} aggTrades in {stats.hours} h; {stats.gaps} gap(s); {time.perf_counter() - t0:.1f} s")
+    return bars, {"exchange": args.exchange, "trades": stats.trades, "hours": stats.hours, "gaps": stats.gaps,
+                  "holdout_from": cut}
 
 
 def print_dataset(s: dict):
@@ -76,12 +83,13 @@ def print_dataset(s: dict):
 def print_run(r: dict, details: bool = False):
     c, d = r["config"], r["dataset"]
     print(f"\n{r['run_type']} run {r['id']} ({r['name']})  {r['model']}  experiment {r['experiment']!r}; "
-          f"DSR counts {r['trials']} trial(s){'' if r['registered'] is None else '; registered as ' + r['registered']}")
+          f"DSR counts {r['trials']} tries on these data, holdout looked at {r['holdout_looks']} time(s)"
+          f"{'' if r['registered'] is None else '; registered as ' + r['registered']}")
     st = r["study"]
     if r["run_type"] == "study":
-        print(f"study: {st['n_trials']:.0f} complete trials, {st['pruned']:.0f} pruned, best CV log loss "
+        print(f"study: {st['n_trials']:.0f} complete trials, {st['pruned']:.0f} pruned (both count as tries), best CV log loss "
               f"{num(st['best_value'], 5)}; PBO across the trials {pct(st['pbo'])}; best trial's out-of-fold DSR "
-              f"{pct(r['strategy']['dev']['dsr'])} (as one trial: {pct(r['dev_psr'])})")
+              f"{pct(r['strategy']['dev']['dsr'])} (as one try: {pct(r['dev_psr'])})")
     print(f"{r['data']['symbol']} {r['data']['kind']} bars, {time.strftime('%Y-%m-%d %H:%M', time.gmtime(r['data']['start'] / 1000))}"
           f" .. {time.strftime('%Y-%m-%d %H:%M', time.gmtime(r['data']['end'] / 1000))} UTC; {d['samples']:,} samples "
           f"(dev {d['dev']:,}, holdout {d['holdout']:,}); labels pt {c['pt']:g} sl {c['sl']:g} max_bars {c['max_bars']}; "
@@ -198,9 +206,9 @@ def main():
     if args.cmd != "dataset":
         require()
     bars, info = load(args)
+    cfg = {**cfg, "holdout_from": info["holdout_from"]}
     try:
-        ds = dataset.build(bars, **cfg)
-        sp = dataset.split(ds.t0, ds.t1, cfg["folds"], cfg["embargo"])
+        ds, sp = dataset.prepare(bars, cfg)
     except ValueError as e:
         raise SystemExit(str(e)) from None
     if args.cmd == "dataset":

@@ -9,16 +9,21 @@ earlier trials at the same fold (after STARTUP_TRIALS complete trials, from the 
 In MLflow the study is a parent run in an experiment of the same name; every trial is a nested run with its params,
 per-fold scores, CV means, the out-of-fold backtest and its per-bar returns. When the search stops, the best trial's
 settings are evaluated once like a train run (final model, holdout, model logged) on the parent run, which also gets
-the honest-deflation numbers: the best trial's Deflated Sharpe with every completed trial counted (dev_dsr,
-dsr_trials) and the Probability of Backtest Overfitting across the trials' out-of-fold returns (pbo).
+the honest-deflation numbers: the Deflated Sharpe counting every try on the same data, pruned trials included
+(tracking.deflate: dev_dsr, dsr_trials), and the Probability of Backtest Overfitting across the trials' out-of-fold
+returns (pbo). A session that completes no new trial does not evaluate again, so the holdout is not looked at again;
+each evaluation is counted (holdout_looks) and deflates the holdout's DSR.
 """
+import hashlib
 import math
 import re
 import time
+import warnings
+from pathlib import Path
 
 import numpy as np
 
-from ..backtest.overfit import deflate_all, pbo
+from ..backtest.overfit import pbo
 from . import config, dataset, models, tracking, train
 
 # The search space: (name, low, high, log scale, integer). Learning rate and the regularisation strengths span
@@ -47,6 +52,15 @@ SPACE = {
 STARTUP_TRIALS = 5  # trials that always run to the end, so the pruner has a median to compare with
 WARMUP_FOLDS = 1  # no pruning on the first fold: one block says little
 NAME = re.compile(r"^[0-9A-Za-z_.-]{1,80}$")
+CODE = [Path(__file__).with_name(f) for f in ("features.py", "labels.py", "dataset.py")]  # what defines the samples
+
+
+def code_hash() -> str:
+    """Hash of the code that turns bars into samples (line endings normalised): a resumed study must use the same."""
+    h = hashlib.sha256()
+    for path in CODE:
+        h.update(Path(path).read_bytes().replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:16]
 
 
 def suggest(trial, model: str) -> dict:
@@ -64,7 +78,8 @@ def _fingerprint(bars, cfg) -> dict:
     searched = {n for n, *_ in SPACE[cfg["model"]]}
     fixed = {p.name: cfg[p.name] for p in config.PARAMS if p.name not in searched and cfg["model"] in p.models}
     return {"model": cfg["model"], **fixed, "symbol": bars.symbol, "kind": bars.kind, "threshold": bars.threshold,
-            "bars": len(bars), "start": int(bars.t_open[0]), "end": int(bars.t_close[-1])}
+            "bars": len(bars), "start": int(bars.t_open[0]), "end": int(bars.t_close[-1]),
+            "holdout_from": cfg.get("holdout_from"), "code": code_hash()}
 
 
 def run_study(bars, cfg: dict, root, study_name: str | None = None, n_trials: int | None = 20,
@@ -80,15 +95,19 @@ def run_study(bars, cfg: dict, root, study_name: str | None = None, n_trials: in
     if not (n_trials or timeout or stop):
         raise ValueError("give a number of trials or a timeout")
     cfg = {**cfg, "experiment": name}  # one MLflow experiment per study
-    ds = dataset.build(bars, **cfg)
-    sp = dataset.split(ds.t0, ds.t1, cfg["folds"], cfg["embargo"])
+    ds, sp = dataset.prepare(bars, cfg)
 
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     tracking.ml_dir(root).mkdir(parents=True, exist_ok=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", optuna.exceptions.ExperimentalWarning)  # heartbeats are marked experimental
+        storage = optuna.storages.RDBStorage(tracking.optuna_uri(root), heartbeat_interval=tracking.HEARTBEAT_S,
+                                             grace_period=tracking.GRACE_S)  # a killed process's trial can be failed
     study = optuna.create_study(
-        study_name=name, storage=tracking.optuna_uri(root), direction="minimize", load_if_exists=True,
-        sampler=optuna.samplers.TPESampler(seed=cfg["seed"]),
+        study_name=name, storage=storage, direction="minimize", load_if_exists=True,
         pruner=optuna.pruners.MedianPruner(n_startup_trials=STARTUP_TRIALS, n_warmup_steps=WARMUP_FOLDS))
+    # seeded per session: the same seed on resume would replay the first session's random startup draws
+    study.sampler = optuna.samplers.TPESampler(seed=cfg["seed"] + len(study.trials))
     fp = _fingerprint(bars, cfg)
     old = study.user_attrs.get("fingerprint")
     if old is not None and old != fp:
@@ -150,27 +169,40 @@ def run_study(bars, cfg: dict, root, study_name: str | None = None, n_trials: in
         if stop is not None and stop.is_set():
             st.stop()
 
+    complete = lambda: sum(t.state == optuna.trial.TrialState.COMPLETE for t in study.trials)  # noqa: E731
+    done_before = complete()
     progress(f"study {name}: {started} earlier trial(s)", 0.0, {"trials": started})
-    study.optimize(objective, n_trials=n_trials, timeout=timeout, callbacks=[after], gc_after_trial=False)
+    if stop is None or not stop.is_set():
+        study.optimize(objective, n_trials=n_trials, timeout=timeout, callbacks=[after], gc_after_trial=False)
+    if complete() == done_before:  # nothing new to evaluate: do not look at the holdout again
+        try:
+            out = tracking.load(root, parent)
+        except ValueError:
+            tracking.end_run(root, parent, "KILLED")
+            raise ValueError(f"study {name!r}: no trial completed, nothing to evaluate yet") from None
+        tracking.end_run(root, parent)
+        return out
     return finish(study, bars, cfg, root, data, market, progress)
 
 
 def finish(study, bars, cfg, root, data=None, market=None, progress=None) -> dict:
-    """Deflate the best trial over all completed trials, then evaluate its settings once on the parent run."""
+    """PBO across the completed trials, then one evaluation of the best settings on the parent run (a holdout look).
+    The parent's DSR comes from tracking.deflate: every try on these data, this study's pruned trials included."""
     import optuna
     progress = progress or (lambda msg, frac, info=None: None)
     complete = [t for t in study.trials if t.state == optuna.trial.TrialState.COMPLETE]
     if not complete:
         raise ValueError("no trial completed")
     best = study.best_trial
+    # shortcut: holds every completed trial's per-bar returns (8 bytes x bars x trials, ~4 MB for 30 trials on 16k
+    # bars); subsample the bars or stream the columns when studies reach thousands of trials
     returns = np.column_stack([tracking.load_table(root, t.user_attrs["mlflow_run_id"], "returns.parquet")["log_return"]
                                for t in complete])
-    dsr = deflate_all(returns, len(complete))[[t.number for t in complete].index(best.number)]
-    stats = {"n_trials": len(complete), "dsr_trials": len(complete),
-             "pruned": sum(t.state == optuna.trial.TrialState.PRUNED for t in study.trials),
-             "best_trial": best.number, "best_value": best.value, "dev_dsr": dsr, "pbo": pbo(returns)}
+    stats = {"n_trials": len(complete), "pruned": sum(t.state == optuna.trial.TrialState.PRUNED for t in study.trials),
+             "best_trial": best.number, "best_value": best.value, "pbo": pbo(returns)}
     parent = study.user_attrs["mlflow_run_id"]
-    tracking.log(root, parent, tags={f"best.{k}": v for k, v in best.params.items()})
+    looks = int(tracking.client(root).get_run(parent).data.tags.get("holdout_looks", 0)) + 1
+    tracking.log(root, parent, tags={**{f"best.{k}": v for k, v in best.params.items()}, "holdout_looks": looks})
     progress(f"best trial {best.number} (CV log loss {best.value:.5f}): final model and holdout", 0.92)
     out = train.run(bars, {**cfg, **best.params}, root, data, market,
                     lambda msg, frac: progress(f"best settings: {msg}", 0.92 + 0.08 * frac), run_id=parent,

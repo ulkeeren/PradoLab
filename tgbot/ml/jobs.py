@@ -1,5 +1,5 @@
-"""Background jobs for the UI: each runs in its own daemon thread, one at a time (training already uses half the
-cores), and reports progress that the page polls. State lives in memory: a server restart forgets running jobs, but
+"""Background jobs for the UI: one at a time (training already uses half the cores; a second submit is refused), in a
+daemon thread, with progress that the page polls. State lives in memory: a server restart forgets running jobs, but
 finished runs are in MLflow and studies in Optuna's storage (a stopped study resumes under the same name)."""
 import logging
 import secrets
@@ -18,12 +18,14 @@ class Jobs:
 
     def submit(self, fn, **info) -> str:
         """Run fn(progress, stop) in the background: progress(message, fraction 0..1, info dict or None), stop = a
-        threading.Event set by stop(). Returns the job id."""
+        threading.Event set by stop(). Returns the job id; ValueError while another job is queued or running."""
         jid = secrets.token_hex(4)
-        job = {"id": jid, "state": "queued", "message": "waiting for the running job", "progress": 0.0, "info": {},
+        job = {"id": jid, "state": "queued", "message": "starting", "progress": 0.0, "info": {},
                "result": None, "error": None, "submitted": time.time(), "seconds": 0.0, "stopping": False, **info}
         stop = threading.Event()
         with self._lock:
+            if any(j["state"] in ("queued", "running") for j in self._jobs.values()):
+                raise ValueError("a job is already running: wait for it or stop it")
             self._jobs[jid] = job
             self._stops[jid] = stop
 
@@ -34,7 +36,11 @@ class Jobs:
         def work():
             with self._one_at_a_time:
                 with self._lock:
-                    job.update(state="running", message="starting", started=time.time())
+                    job.update(started=time.time())
+                    if stop.is_set():  # stopped before it started: do nothing
+                        job.update(state="stopped", message="stopped before it started")
+                        return
+                    job.update(state="running", message="starting")
                 try:
                     result = fn(progress, stop)
                     update = {"state": "done", "message": "done", "progress": 1.0, "result": result}

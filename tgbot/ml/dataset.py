@@ -1,7 +1,8 @@
 """Samples (features at a bar's close + its triple-barrier label) and their time-ordered splits.
 
 Every bar with full feature history and a complete label window is a sample. Splits never shuffle:
-- holdout: the last HOLDOUT share of the samples, scored once by the final model;
+- holdout: the samples whose bar closes in the last HOLDOUT share of the requested time range, scored by the final
+  model; a bars-per-day bar size is derived from the time before it only (bar_size), so nothing upstream saw it;
 - development: the samples before it whose labels end before the holdout starts (purged);
 - purged k-fold on the development samples (tgbot/backtest/overfit.py) for the out-of-fold predictions;
 - inside every training set the last VALID share watches early stopping, again purged.
@@ -11,6 +12,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..backtest.data import activity, recorded_range, suggest_threshold
 from ..backtest.indicators import rolling_std
 from ..backtest.overfit import purged_kfold
 from .config import HOLDOUT, VALID
@@ -48,11 +50,33 @@ class Split:
     folds: list  # [(train, test)] sample indices (subsets of dev)
 
 
-def split(t0, t1, folds: int = 5, embargo: int = 100, holdout: float = HOLDOUT) -> Split:
+def bar_size(root, exchange, symbol, start, end, kind, bars_per_day=None, threshold=None) -> tuple[float, int]:
+    """(threshold, holdout_from ms) for ML on [start, end) (None: the recorded bounds). The holdout is the last HOLDOUT
+    share of that time; a bars-per-day threshold comes from the activity before it, never from the holdout's."""
+    first, last = recorded_range(root, exchange)
+    start = first if start is None else max(start, first)
+    end = last if end is None else min(end, last)
+    cut = start + int((end - start) * (1 - HOLDOUT))
+    if threshold is None:
+        threshold = suggest_threshold(kind, activity(root, exchange, symbol, start, cut), bars_per_day)
+    return threshold, cut
+
+
+def prepare(bars, cfg: dict) -> tuple[Dataset, Split]:
+    """Samples and splits for a config; the holdout starts at cfg["holdout_from"] (from bar_size) or, without it, at
+    the last HOLDOUT share of the bars' own time span."""
+    ds = build(bars, **cfg)
+    cut_ms = cfg.get("holdout_from") or int(bars.t_open[0] + (bars.t_close[-1] - bars.t_open[0]) * (1 - HOLDOUT))
+    cut = int(np.searchsorted(bars.t_close[ds.t0], cut_ms))  # first sample whose bar closes in the holdout
+    return ds, split(ds.t0, ds.t1, cfg["folds"], cfg["embargo"], cut)
+
+
+def split(t0, t1, folds: int = 5, embargo: int = 100, cut: int | None = None) -> Split:
+    """Holdout = samples cut.. (default: the last HOLDOUT share of the samples), purged k-fold on the rest."""
     n = len(t0)
-    cut = int(n * (1 - holdout))
+    cut = int(n * (1 - HOLDOUT)) if cut is None else cut
     if cut >= n or cut < 1:
-        raise ValueError(f"{n} samples are too few for a holdout")
+        raise ValueError(f"{n} samples leave no development or no holdout samples: widen the range")
     dev = np.flatnonzero(t1[:cut] < t0[cut])  # purge development labels that reach into the holdout
     if len(dev) < 20 * folds:
         raise ValueError(f"only {len(dev)} development samples for {folds} folds: widen the range or use smaller bars")

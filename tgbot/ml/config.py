@@ -1,15 +1,17 @@
 """Settings of one training run, with a one-line explanation each (the UI shows them next to the inputs)."""
 from dataclasses import dataclass
 
+from .features import LOOKBACK
+
 MODELS = ("xgboost", "lightgbm")
-HOLDOUT = 0.2  # last share of the samples: scored once at the end, never used for early stopping or CV
+HOLDOUT = 0.2  # last share of the data's time span: scored at the end, never used for early stopping, CV or tuning
 VALID = 0.15  # last share of each training set: early stopping watches it
 
 
 @dataclass(frozen=True)
 class Param:
     name: str
-    default: float
+    default: float | None  # None: derived from other settings in resolve()
     lo: float
     hi: float
     is_int: bool
@@ -26,10 +28,11 @@ PARAMS = (
           "barrier was hit; it is then 1 if the return is positive."),
     Param("vol_span", 50, 5, 1000, True, "label", "Bars of 1-bar returns behind the rolling volatility that sizes "
           "the barriers."),
-    Param("folds", 5, 2, 20, True, "cv", "Purged k-fold: the first 80% of the samples is cut into this many time "
+    Param("folds", 5, 2, 20, True, "cv", "Purged k-fold: the samples before the holdout are cut into this many time "
           "blocks; each block is predicted by a model trained on the others."),
-    Param("embargo", 100, 0, 5000, True, "cv", "Bars after each test block left out of training: their features "
-          "still contain the test block's prices. 100 = the longest feature window."),
+    Param("embargo", None, 0, 5000, True, "cv", "Bars after each test block left out of training: their features and "
+          "barrier volatility still contain the test block's prices. Empty = max(100, vol_span): the longest feature "
+          "window or the volatility window."),
     Param("learning_rate", 0.05, 0.001, 1, False, "model", "Shrinkage: each tree adds only this share of its fit. "
           "Lower needs more trees but usually generalises better."),
     Param("n_estimators", 1000, 1, 20000, True, "model", "Most boosting rounds (trees). A ceiling: early stopping "
@@ -58,12 +61,12 @@ PARAMS = (
     Param("slippage_bps", 1.0, 0, 100, False, "strategy", "Slippage per fill against you, bps."),
 )
 BY_NAME = {p.name: p for p in PARAMS}
-DATA_KEYS = ("exchange", "symbol", "start", "end", "kind", "size_mode", "size")
+DATA_KEYS = ("exchange", "symbol", "start", "end", "kind", "size_mode", "size", "holdout_from")
 
 
 def resolve(req: dict) -> dict:
-    """Validated settings: every Param (default when missing or empty), the model, the data fields as given and
-    the experiment name (runs of one experiment count as trials of one another in the Deflated Sharpe)."""
+    """Validated settings: every Param (default when missing or empty), the model, the data fields as given
+    (holdout_from: ms where the holdout starts, set by dataset.bar_size) and the MLflow experiment name."""
     model = req.get("model") or MODELS[0]
     if model not in MODELS:
         raise ValueError(f"model must be one of {MODELS}, got {model!r}")
@@ -71,7 +74,7 @@ def resolve(req: dict) -> dict:
     for p in PARAMS:
         v = req.get(p.name)
         if v is None or v == "":
-            v = p.default
+            v = max(LOOKBACK, out["vol_span"]) if p.default is None else p.default  # None: the embargo
         try:
             v = float(v)
         except (TypeError, ValueError):
