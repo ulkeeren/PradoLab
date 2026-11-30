@@ -184,6 +184,8 @@ class Health:
     items: int = 0
     dups: int = 0
     latencies: list = field(default_factory=list)  # ms, live items since the last monitor tick
+    started_at: int = field(default_factory=now_ms)
+    newest_at: int | None = None  # newest item's publish (else receive) time: a dead feed stays "ok" but goes stale
 
     def ok(self):
         self.status, self.last_ok = "ok", now_ms()
@@ -207,11 +209,13 @@ def describe(e: BaseException) -> str:
 class Source:
     """Base adapter. `items()` runs forever; it handles its own errors and records them in `health`."""
     type = ""
+    default_timeout = 30.0
 
     def __init__(self, cfg: dict, http: Http, secrets=None):
         self.cfg, self.http, self.secrets = cfg, http, secrets
         self.id = cfg["id"]
         self.lang = cfg.get("lang", "")
+        self.timeout = float(cfg.get("timeout", self.default_timeout))  # seconds per request
         self.health = Health()
 
     async def items(self):  # pragma: no cover - interface
@@ -360,7 +364,7 @@ class Rss(PollSource):
     interval = 60.0
 
     async def poll(self):
-        body = await self.http.get(self.cfg["url"], headers=self.cfg.get("headers"))
+        body = await self.http.get(self.cfg["url"], headers=self.cfg.get("headers"), timeout=self.timeout)
         if body is None:
             return []
         return await asyncio.to_thread(parse_feed, body, self.id, self.lang)
@@ -399,7 +403,8 @@ class TelegramWeb(PollSource):
     interval = 20.0
 
     async def poll(self):
-        body = await self.http.get(f"https://t.me/s/{self.cfg['channel']}", conditional=False)
+        body = await self.http.get(f"https://t.me/s/{self.cfg['channel']}", conditional=False,
+                                   timeout=self.timeout)
         return await asyncio.to_thread(parse_tme, body, self.id, self.lang)
 
 
@@ -517,10 +522,11 @@ class Gdelt(PollSource):
     """GDELT DOC 2.0 article search. GDELT refreshes every 15 min and asks for at most one request per 5 s."""
     type = "gdelt"
     interval = 300.0
+    default_timeout = 60.0
     URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 
     async def poll(self):
-        body = await self.http.get(self.URL, conditional=False, timeout=60, params={
+        body = await self.http.get(self.URL, conditional=False, timeout=self.timeout, params={
             "query": self.cfg["query"], "mode": "ArtList", "format": "json", "sort": "DateDesc",
             "maxrecords": str(self.cfg.get("maxrecords", 75)), "timespan": self.cfg.get("timespan", "1h")})
         if body.lstrip().startswith(b"Please limit requests"):  # GDELT's rate limit answer comes with HTTP 200
@@ -563,7 +569,7 @@ class HtmlList(PollSource):
     interval = 300.0
 
     async def poll(self):
-        body = await self.http.get(self.cfg["url"])
+        body = await self.http.get(self.cfg["url"], timeout=self.timeout)
         if body is None:
             return []
         return await asyncio.to_thread(parse_html_list, body, self.cfg["url"], self.cfg, self.id)
@@ -637,6 +643,33 @@ def _full_month(x: str) -> str:
     return next((m for m in _MONTHS if m.startswith(x[:3])), x)
 
 
+TCMB_PPK_PAGE = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Main+Menu/Temel+Faaliyetler/Para+Politikasi/PPK"
+
+
+def parse_tcmb_ppk(html: str | bytes, source_id: str) -> list[Event]:
+    """TCMB's yearly PPK page: a table of rate-decision days (first column) and meeting-summary days. A decision
+    day links to its press release once published, which becomes the event's `actual` and url; the announcement
+    is at 14:00 Istanbul time."""
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "html.parser")
+    out = []
+    for table in soup.select("table"):
+        if "Toplantı Kararı" not in table.get_text():
+            continue
+        for tr in table.select("tr"):
+            cell = tr.find("td")
+            day = tr_date_ms(" ".join(cell.get_text(" ", strip=True).split())) if cell else None
+            if day is None:
+                continue
+            a = cell.select_one("a[href]")
+            url = urljoin("https://www.tcmb.gov.tr/", a["href"]) if a else ""
+            local = datetime.fromtimestamp(day / 1000, timezone(timedelta(hours=3)))
+            out.append(Event(id=f"tcmb-ppk-{local:%Y%m%d}", source_id=source_id, ts=day + 14 * 3600_000,
+                             title="TCMB PPK rate decision", country="TRY", impact="High",
+                             actual="decision released" if url else "", url=url or TCMB_PPK_PAGE))
+    return out
+
+
 def actual_item(e: Event, source_id: str) -> RawItem:
     vs = ", ".join(f"{k} {v}" for k, v in (("forecast", e.forecast), ("previous", e.previous)) if v)
     title = f"{e.country} {e.title}: {e.actual}" + (f" ({vs})" if vs else "")
@@ -658,11 +691,13 @@ class Calendar(PollSource):
         self.known: dict[str, Event] = {}
 
     async def poll(self):
-        body = await self.http.get(self.cfg["url"])
+        # "{year}" in the url: the source's current year (TCMB's PPK page is one page per year)
+        year = datetime.now(timezone(timedelta(hours=self.cfg.get("tz", 0)))).year
+        body = await self.http.get(self.cfg["url"].replace("{year}", str(year)), timeout=self.timeout)
         if body is None:
             return []
-        parse = parse_ff_calendar if self.cfg["format"] == "ff_json" else parse_fomc
-        events = await asyncio.to_thread(parse, body, self.id)
+        parse = {"ff_json": parse_ff_calendar, "fomc_html": parse_fomc, "tcmb_ppk_html": parse_tcmb_ppk}
+        events = await asyncio.to_thread(parse[self.cfg["format"]], body, self.id)
         return self.diff(events)
 
     def diff(self, events: list[Event]) -> list:
@@ -721,7 +756,7 @@ class JsonApi(PollSource):
     async def poll(self):
         url = self.secrets.fill(self.cfg["url"]) if self.secrets else self.cfg["url"]
         headers = {k: self.secrets.fill(v) if self.secrets else v for k, v in self.cfg.get("headers", {}).items()}
-        body = await self.http.get(url, headers=headers)
+        body = await self.http.get(url, headers=headers, timeout=self.timeout)
         if body is None:
             return []
         return parse_json_api(body, self.cfg, self.id)

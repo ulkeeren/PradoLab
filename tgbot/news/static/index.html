@@ -21,6 +21,7 @@
   a { color: inherit; } table { border-collapse: collapse; width: 100%; font-size: 12px; }
   th, td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--line); }
   td.num { text-align: right; font-variant-numeric: tabular-nums; } .error, .disabled { color: var(--neg); }
+  .stale { color: #b26a00; }
 </style>
 </head>
 <body>
@@ -35,12 +36,14 @@
 <ul id="list" aria-live="polite"></ul>
 <h2>Sources</h2>
 <table><thead><tr><th>Source</th><th>Type</th><th>Status</th><th>Last OK</th><th>Items/h</th><th>p50 latency</th>
-  <th>p95 latency</th><th>Dups</th><th>Errors</th><th>Last error</th></tr></thead><tbody id="sources"></tbody></table>
+  <th>p95 latency</th><th>Newest item</th><th>Dups</th><th>Errors</th><th>Last error</th></tr></thead>
+  <tbody id="sources"></tbody></table>
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const ago = (ms) => { if (!ms) return "–"; const s = Math.round((Date.now() - ms) / 1000);
-  return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`; };
+  return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago`
+    : s < 172800 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`; };
 const params = () => new URLSearchParams([...new FormData($("#filters"))].filter(([, v]) => v));
 let es;
 
@@ -77,9 +80,14 @@ async function load() {
 async function sources() {
   const {sources} = await (await fetch("/api/sources")).json();
   $("#sources").replaceChildren(...sources.map((s) => { const tr = document.createElement("tr");
-    tr.innerHTML = `<td>${esc(s.id)}</td><td>${esc(s.type)}</td><td class="${esc(s.status)}">${esc(s.status)}</td>
+    // a feed that answers 200 but has nothing new for longer than its max_age shows as stale
+    const status = s.stale && s.status === "ok" ? "stale" : s.status;
+    const newest = s.newest_at ? ago(s.newest_at) : s.max_age_s == null ? "–"  // calendars: no staleness
+      : `none in ${ago(Date.now() - s.newest_age_s * 1000).replace(" ago", "")}`;
+    tr.innerHTML = `<td>${esc(s.id)}</td><td>${esc(s.type)}</td><td class="${esc(status)}">${esc(status)}</td>
       <td>${ago(s.last_ok)}</td><td class="num">${s.items_per_hour}</td><td class="num">${s.latency_p50_s ?? "–"}</td>
-      <td class="num">${s.latency_p95_s ?? "–"}</td><td class="num">${s.dups}</td><td class="num">${s.errors}</td>
+      <td class="num">${s.latency_p95_s ?? "–"}</td><td class="${s.stale ? "stale" : ""}">${newest}</td>
+      <td class="num">${s.dups}</td><td class="num">${s.errors}</td>
       <td>${esc(s.last_error)}</td>`; return tr; }));
   const sel = $("select[name=source]");
   if (sel.options.length === 1) sources.forEach((s) => sel.add(new Option(s.id, s.id)));

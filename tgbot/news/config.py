@@ -22,7 +22,7 @@ TYPES = {
     "x": (("rules",), None),
     "telegram_mtproto": (("channels",), None),
 }
-CALENDAR_FORMATS = ("ff_json", "fomc_html")
+CALENDAR_FORMATS = ("ff_json", "fomc_html", "tcmb_ppk_html")
 # Who wins when sources carry the same story: a copy from a higher rank takes over title, text, author and sentiment.
 # Per source `trust = 0..100` overrides these defaults (official feeds get 90 in news_sources.toml).
 DEFAULT_TRUST = {"calendar": 80, "rss": 60, "html": 60, "json_api": 50, "gdelt": 40, "telegram_web": 40,
@@ -31,6 +31,29 @@ DEFAULT_TRUST = {"calendar": 80, "rss": 60, "html": 60, "json_api": 50, "gdelt":
 
 def trust_rank(source: dict) -> int:
     return int(source.get("trust", DEFAULT_TRUST.get(source.get("type"), 0)))
+
+
+# A source whose newest item is older than this is flagged stale in health (a dead feed still answers 200).
+# Per source `max_age = "12h"` overrides; calendars are exempt (they announce the future, not news).
+DEFAULT_MAX_AGE = {"rss": "7d", "html": "3d", "json_api": "2d", "gdelt": "1d", "telegram_web": "2d",
+                   "telegram_mtproto": "2d", "x": "1d", "bluesky": "1d"}
+_DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smhd])$")
+_UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+
+def parse_duration(v) -> float:
+    """'45s', '90m', '6h', '3d' -> seconds."""
+    m = _DURATION.match(v.strip()) if isinstance(v, str) else None
+    if not m:
+        raise ValueError(f"expected a duration like '90m', '6h' or '3d', got {v!r}")
+    return float(m.group(1)) * _UNIT[m.group(2)]
+
+
+def max_age_s(source: dict) -> float | None:
+    if source.get("type") == "calendar":
+        return None
+    v = source.get("max_age", DEFAULT_MAX_AGE.get(source.get("type")))
+    return parse_duration(v) if v else None
 _ID = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,63}$")
 
 
@@ -87,6 +110,13 @@ def validate(cfg: dict) -> None:
             errors.append(f"{where}: trust must be an integer 0..100")
         if "tz" in s and not (isinstance(s["tz"], (int, float)) and -12 <= s["tz"] <= 14):
             errors.append(f"{where}: tz must be hours east of UTC (-12..14)")
+        if "timeout" in s and not (isinstance(s["timeout"], (int, float)) and 1 <= s["timeout"] <= 120):
+            errors.append(f"{where}: timeout must be 1..120 seconds")
+        if "max_age" in s:
+            try:
+                parse_duration(s["max_age"])
+            except ValueError as e:
+                errors.append(f"{where}: max_age: {e}")
         if t == "calendar" and s.get("format") not in CALENDAR_FORMATS:
             errors.append(f"{where}: format must be one of {CALENDAR_FORMATS}")
         if t == "bluesky" and not (s.get("dids") or s.get("handles") or s.get("keywords")):

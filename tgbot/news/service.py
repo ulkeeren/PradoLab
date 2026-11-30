@@ -12,7 +12,7 @@ import time
 import aiohttp
 
 from . import adapters
-from .config import MissingSecret, Secrets, trust_rank
+from .config import MissingSecret, Secrets, max_age_s, trust_rank
 from .enrich import SymbolLinker, TopicTagger, latest_universe, make_scorer
 from .model import Deduper, Event, Item, RawItem, normalize, now_ms
 from .store import Archive, Store, news_dir
@@ -75,6 +75,7 @@ class Pipeline:
             self.reload_universe()
         self.subscribers: set[Subscriber] = set()
         self.trust = {s["id"]: trust_rank(s) for s in cfg.get("source", [])}
+        self.max_age = {s["id"]: max_age_s(s) for s in cfg.get("source", [])}
         self.health: dict[str, adapters.Health] = {}
         self.new_items = 0
         self.dups = 0
@@ -97,6 +98,8 @@ class Pipeline:
             self.archive.add(x)
         h = self.health.get(x.source_id)
         item = normalize(x)
+        if h:  # before dedup: carrying a story another source had first is still this source's activity
+            h.newest_at = max(h.newest_at or 0, item.published_at or item.received_at)
         dup = (self.store.id_for_dedup_key(item.dedup_key)
                or self.deduper.match(item.title, item.text, item.received_at, item.source_id))
         if dup:
@@ -187,17 +190,34 @@ class Service(Pipeline):
             log.exception("%s: stopped", src.id)
 
     def health_rows(self) -> list[dict]:
-        stats = self.store.source_stats(now_ms() - 3600_000)
+        now = now_ms()
+        stats = self.store.source_stats(now - 3600_000)
         rows = []
         for src in self.sources:
             h, st = src.health, stats.get(src.id, {"items": 0, "latencies": []})
             lat = sorted(st["latencies"])
+            # age of the newest item; with none yet, how long the source has run without one
+            age = (now - (h.newest_at or h.started_at)) / 1000
+            limit = self.max_age.get(src.id)
             rows.append({
                 "id": src.id, "type": src.type, "status": h.status, "last_ok": h.last_ok, "last_error": h.last_error,
                 "last_error_at": h.last_error_at, "errors": h.errors, "items": h.items, "dups": h.dups,
                 "items_per_hour": st["items"], "latency_p50_s": _q(lat, 0.5), "latency_p95_s": _q(lat, 0.95),
+                "newest_at": h.newest_at, "newest_age_s": round(age), "max_age_s": limit,
+                "stale": bool(limit is not None and h.status != "disabled" and age > limit),
             })
         return rows
+
+    def status_line(self, rate: float, dups: int, lat: list) -> str:
+        rows = self.health_rows()
+        down = [f"{r['id']}({r['status']})" for r in rows if r["status"] in ("error", "disabled")]
+        stale = [f"{r['id']}({_age(r['newest_age_s'])})" for r in rows if r["stale"]]
+        up = sum(r["status"] == "ok" and not r["stale"] for r in rows)
+        detail = "; ".join(x for x in (f"down: {', '.join(down)}" if down else "",
+                                       f"stale: {', '.join(stale)}" if stale else "") if x)
+        median = f"{statistics.median(lat) / 1000:.0f} s" if lat else "n/a"
+        return (f"news: {rate:.1f} items/min, {dups} dups, sources {up} up / {len(down)} down / {len(stale)} stale"
+                + (f" [{detail}]" if detail else "") + f", median latency {median}")
 
     async def monitor(self, every: float = 30.0) -> None:
         last_items = last_dups = 0
@@ -206,12 +226,11 @@ class Service(Pipeline):
             lat = [x for s in self.sources for x in s.health.latencies]
             for s in self.sources:
                 s.health.latencies.clear()
-            up = [s.id for s in self.sources if s.health.status == "ok"]
-            down = [f"{s.id}({s.health.status})" for s in self.sources if s.health.status in ("error", "disabled")]
-            log.info("news: %.1f items/min, %d dups, sources %d up / %d down%s, median latency %s",
-                     (self.new_items - last_items) * 60 / every, self.dups - last_dups, len(up), len(down),
-                     f" [{', '.join(down)}]" if down else "",
-                     f"{statistics.median(lat) / 1000:.0f} s" if lat else "n/a")
+            try:
+                log.info("%s", self.status_line((self.new_items - last_items) * 60 / every, self.dups - last_dups,
+                                                lat))
+            except Exception:
+                log.exception("monitor line failed")
             last_items, last_dups = self.new_items, self.dups
             try:
                 self.store.save_health(self.health_rows())
@@ -271,6 +290,12 @@ class Service(Pipeline):
                 except Exception:
                     log.exception("shutdown: web server cleanup failed")
                 self.store.close()
+
+
+def _age(seconds: float) -> str:
+    if seconds < 5400:
+        return f"{seconds / 60:.0f}m"
+    return f"{seconds / 3600:.0f}h" if seconds < 172800 else f"{seconds / 86400:.0f}d"
 
 
 def _q(sorted_ms: list, q: float) -> float | None:

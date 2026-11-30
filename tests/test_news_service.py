@@ -625,3 +625,65 @@ def test_calendar_memory_is_bounded():
     src.max_known = 100
     src.diff([Event(id=f"e{i}", source_id="cal", ts=i, title="x") for i in range(250)])
     assert len(src.known) == 100 and "e249" in src.known and "e0" not in src.known
+
+
+# ---- follow-up: source timeout, staleness -------------------------------------------------------------------------
+
+def test_source_timeout_fails_fast_and_retries_soon():
+    async def stall(_):
+        await asyncio.sleep(2)
+        return web.Response(text="<ul></ul>")
+
+    async def go():
+        async with _serve({"/s": stall}) as srv, ClientSession() as s:
+            src = adapters.HtmlList({"id": "rg", "url": str(srv.make_url("/s")), "item": "li", "interval": 900,
+                                     "timeout": 0.3}, adapters.Http(s, 0))
+            t0 = time.monotonic()
+            got = await src.poll_once()
+            return got, time.monotonic() - t0, src
+
+    got, took, src = asyncio.run(go())
+    assert got == [] and took < 1.5 and src.health.last_error == "timeout"
+    assert src._delay <= 36  # backoff retry in ~30 s, not the 15-min interval
+
+
+def test_source_health_reports_newest_age_and_stale(tmp_path):
+    from tgbot.news.service import Service
+    now = int(time.time() * 1000)
+    cfg = {"source": [
+        {"id": "old_feed", "type": "rss", "url": "https://a/rss", "max_age": "30d"},
+        {"id": "fresh_feed", "type": "rss", "url": "https://b/rss", "max_age": "6h"},
+        {"id": "quiet_stream", "type": "bluesky", "keywords": ["x"], "max_age": "1h"},
+        {"id": "cal", "type": "calendar", "url": "https://c", "format": "ff_json"}]}
+    svc = Service(cfg, str(tmp_path))
+    svc.sources = svc.build_sources(None)
+    svc.health["quiet_stream"].started_at = now - 2 * 3600_000  # up for 2 h without a single post
+    svc.health["cal"].started_at = now - 400 * 86400_000
+
+    async def go():
+        await svc.ingest(RawItem("old_feed", "rss", "o1", "Faiz Oranlarına İlişkin Basın Duyurusu (2025-63)",
+                                 url="https://a/1", received_at=now, published_at=now - 354 * 86400_000))
+        await svc.ingest(RawItem("fresh_feed", "rss", "f1", "Fresh story about the markets today",
+                                 url="https://b/1", received_at=now, published_at=now - 3600_000))
+        # a copy of the old feed's story still counts as the fresh feed's activity (newest_at is set before dedup)
+        await svc.ingest(RawItem("fresh_feed", "rss", "f2", "Faiz Oranlarına İlişkin Basın Duyurusu (2025-63)",
+                                 url="https://a/1", received_at=now, published_at=now - 600_000))
+
+    asyncio.run(go())
+    rows = {r["id"]: r for r in svc.health_rows()}
+    assert rows["old_feed"]["stale"] and round(rows["old_feed"]["newest_age_s"] / 86400) == 354
+    assert not rows["fresh_feed"]["stale"] and 500 < rows["fresh_feed"]["newest_age_s"] < 700
+    assert rows["quiet_stream"]["stale"] and rows["quiet_stream"]["newest_at"] is None
+    assert not rows["cal"]["stale"]  # calendars are exempt
+    assert rows["old_feed"]["max_age_s"] == 30 * 86400
+    line = svc.status_line(0.0, 0, [])
+    assert "2 stale" in line and "old_feed(354d)" in line and "quiet_stream(2h)" in line
+    svc.store.save_health(svc.health_rows())
+    assert svc.store.db.execute("SELECT stale FROM sources WHERE id = 'old_feed'").fetchone()[0] == 1
+
+
+def test_default_max_age_by_type():
+    from tgbot.news.config import max_age_s
+    assert max_age_s({"type": "telegram_web"}) == 2 * 86400
+    assert max_age_s({"type": "rss", "max_age": "6h"}) == 6 * 3600
+    assert max_age_s({"type": "calendar"}) is None

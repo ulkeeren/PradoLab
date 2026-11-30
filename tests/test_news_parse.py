@@ -112,3 +112,44 @@ def test_html_list_naive_time_in_source_timezone():
     assert it.published_at == utc_ms(2026, 11, 30, 12)
     [utc] = parse_html_list(html, "https://x.org/", {"item": "div.n", "time": "time"}, "h")
     assert utc.published_at == utc_ms(2026, 11, 30, 15)  # default: naive = UTC
+
+
+def test_tcmb_ppk_decision_calendar():
+    from tgbot.news.adapters import parse_tcmb_ppk
+    ev = parse_tcmb_ppk((FIX / "tcmb_ppk_2026.html").read_text(encoding="utf-8"), "tcmb_ppk")
+    assert [e.id for e in ev] == ["tcmb-ppk-20260122", "tcmb-ppk-20261022", "tcmb-ppk-20261210"]
+    jan, oct_, dec = ev
+    assert jan.ts == utc_ms(2026, 1, 22, 11)  # decisions are announced at 14:00 Istanbul
+    assert oct_.actual == "decision released"
+    assert oct_.url == "https://www.tcmb.gov.tr/wps/wcm/connect/tr/tcmb+tr/main+menu/duyurular/basin/2026/duy2026-45"
+    assert (dec.actual, dec.country, dec.impact) == ("", "TRY", "High") and dec.ts == utc_ms(2026, 12, 10, 11)
+
+
+def test_tcmb_ppk_calendar_fills_year_and_emits_decision():
+    import asyncio
+    from datetime import datetime, timezone
+
+    from tgbot.news.adapters import Calendar
+    from tgbot.news.model import RawItem
+    page = (FIX / "tcmb_ppk_2026.html").read_text(encoding="utf-8")
+
+    class OneBody:
+        def __init__(self, body):
+            self.body, self.urls = body, []
+
+        async def get(self, url, **kw):
+            self.urls.append(url)
+            return self.body.encode()
+
+    http = OneBody(page)
+    src = Calendar({"id": "tcmb_ppk", "type": "calendar", "format": "tcmb_ppk_html", "interval": 300,
+                    "url": "https://www.tcmb.gov.tr/x/PPK/{year}"}, http)
+    first = asyncio.run(src.poll())
+    assert http.urls[0] == f"https://www.tcmb.gov.tr/x/PPK/{datetime.now(timezone.utc).year}"
+    assert len(first) == 3 and not any(isinstance(x, RawItem) for x in first)
+    http.body = page.replace("<td style=\"text-align: center;\">10 Aralık 2026</td>",
+                             '<td><a href="/wps/wcm/connect/tr/tcmb+tr/main+menu/duyurular/basin/2026/duy2026-55">'
+                             "10 Aralık 2026</a></td>")
+    out = asyncio.run(src.poll())
+    item = next(x for x in out if isinstance(x, RawItem))
+    assert item.title == "TRY TCMB PPK rate decision: decision released" and item.url.endswith("/duy2026-55")

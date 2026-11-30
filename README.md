@@ -171,7 +171,8 @@ python -m venv .venv
 
 API: `GET /api/news?since&until&topic&symbol&source&q&limit` (times in UTC ms or ISO 8601, `q` is an FTS5 query),
 `GET /api/news/stream` (Server-Sent Events, same filters, resumes after `Last-Event-ID`), `GET /api/sources`
-(status, last success, errors, items/h, p50/p95 latency), `GET /api/events?from&to` (calendar), `GET /api/topics`.
+(status, last success, errors, items/h, p50/p95 latency, newest item's age, stale), `GET /api/events?from&to`
+(calendar), `GET /api/topics`.
 The server answers only when the Host header is `127.0.0.1:<port>` or `localhost:<port>` (no DNS rebinding). A
 stream client that falls 1000 items behind is disconnected; its EventSource reconnects with `Last-Event-ID` and gets
 the gap from the database.
@@ -238,8 +239,11 @@ link = "a"
 time = "time"                   # optional; `time_attr` defaults to datetime
 tz = 3                          # optional: hours east of UTC for times without an offset (here Istanbul)
 trust = 60                      # optional: 0..100, the most trusted copy of a story wins
+timeout = 10                    # optional: seconds per request (default 30, GDELT 60)
+max_age = "2d"                  # optional: flagged stale when the newest item is older ("90m", "6h", "3d")
 
-[[source]]                      # calendar: "ff_json" (weekly macro JSON) or "fomc_html" (Fed meeting calendar)
+[[source]]                      # calendar: "ff_json" (weekly macro JSON), "fomc_html" (Fed meetings),
+                                # "tcmb_ppk_html" (TCMB rate decisions; its url takes {year})
 id = "calendar_example"
 type = "calendar"
 format = "ff_json"
@@ -254,7 +258,15 @@ fields = { id = "url", text = "description", author = "source.name", published =
 ```
 
 A calendar source stores events (`/api/events`) and emits an item when an event's `actual` appears; for the FOMC
-calendar, the actual is the statement link on decision day.
+calendar, the actual is the statement link on decision day, and for TCMB's PPK page the decision's press release link
+(announced 14:00 Istanbul time).
+
+**Staleness:** a feed that answers 200 but has nothing new is not healthy. Each source's health has `newest_at` (the
+newest item's publish time, or receive time when the source gives none; copies of other sources' stories count) and
+`newest_age_s`; with no item yet, the age counts from the source's start. When the age passes `max_age` the source is
+`stale`: in `/api/sources`, in the page's health table and in the monitor line (`19 up / 3 down / 1 stale [...]`).
+Defaults by type: rss 7d, html 3d, json_api 2d, Telegram 2d, gdelt/x/bluesky 1d; calendars are exempt. The seed
+config sets tighter values per source (crypto RSS 12h, Bluesky 6-12h, Fed press 21d, TCMB speeches 60d).
 
 ### Enabling X and Telegram MTProto later
 
@@ -283,6 +295,12 @@ Both adapters are built and unit-tested with fakes, but **not live-tested**. Cre
 - The ECB's certificate chains to a root that the Windows store here lacks; `certifi` is loaded next to the system
   store to fix it.
 - Resmî Gazete's index gives no time per entry, so its items have no latency. Bluesky authors are DIDs, not handles.
+- resmigazete.gov.tr leaves about half of all connections hanging with no response (one IP, any User-Agent, home
+  page and static day pages alike; measured 2026-11-30), while the rest answer in 0.1 s. The source uses
+  `timeout = 10`, so a hung attempt fails fast and the backoff retries in ~30 s; `sources --test resmi_gazete` is a
+  single attempt and fails about half the time.
+- TCMB's `RSS/PPK+Kararlari` feed stopped at the December 2025 decision. Rate decisions come from the press feed
+  (`tcmb_press`) and the yearly PPK page (`tcmb_ppk` calendar).
 - Every fetch is capped at `[service] max_response_mb` (10 MB, measured after decompression), and redirects are
   followed by hand (at most 5), only to public http(s) hosts: a feed cannot make the service fetch 127.0.0.1 or the
   LAN. A failing raw-archive write (a locked file, a missing disk) is logged and retried; it never stops the sources.

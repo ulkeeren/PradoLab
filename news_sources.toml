@@ -29,6 +29,7 @@ trust = 90                        # official source: its copy of a story wins
 url = "https://www.federalreserve.gov/feeds/press_all.xml"   # includes FOMC statements
 interval = 30
 lang = "en"
+max_age = "21d"
 
 [[source]]
 id = "fed_speeches"
@@ -37,6 +38,7 @@ trust = 90
 url = "https://www.federalreserve.gov/feeds/speeches.xml"
 interval = 300
 lang = "en"
+max_age = "45d"
 
 [[source]]
 id = "ecb_press"
@@ -45,21 +47,27 @@ trust = 90
 url = "https://www.ecb.europa.eu/rss/press.html"
 interval = 120
 lang = "en"
+max_age = "14d"
+
+# TCMB's RSS/PPK+Kararlari feed stopped at "(2025-63)" (Dec 2025). The 2026 rate decisions ("Faiz Oranlarına
+# İlişkin Basın Duyurusu (2026-45)") and PPK summaries come through the press feed below; the yearly PPK page gives
+# the decision dates as calendar events and an item the moment a decision's press release is linked (checked
+# live 2026-11-30: 22 Ekim 2026 decision linked, 10 Aralık 2026 upcoming).
+[[source]]
+id = "tcmb_ppk"                   # TCMB rate-decision calendar (Para Politikası Kurulu)
+type = "calendar"
+format = "tcmb_ppk_html"
+url = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Main+Menu/Temel+Faaliyetler/Para+Politikasi/PPK/{year}"
+tz = 3                            # {year} in Istanbul time; early January the new year's page may not exist yet
+interval = 300
 
 [[source]]
-id = "tcmb_ppk"                   # TCMB monetary policy committee (rate) decisions
-type = "rss"
-trust = 90
-url = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Bottom+Menu/Diger/RSS/PPK+Kararlari"
-interval = 60
-lang = "tr"
-
-[[source]]
-id = "tcmb_press"
+id = "tcmb_press"                 # press releases, including the PPK rate decisions and meeting summaries
 type = "rss"
 trust = 90
 url = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Bottom+Menu/Diger/RSS/Basin+Duyurulari"
-interval = 120
+interval = 60
+max_age = "30d"
 lang = "tr"
 
 [[source]]
@@ -68,6 +76,7 @@ type = "rss"
 trust = 90
 url = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Bottom+Menu/Diger/RSS/Baskanin+Konusmalari"
 interval = 600
+max_age = "60d"
 lang = "tr"
 
 [[source]]
@@ -78,6 +87,10 @@ url = "https://www.resmigazete.gov.tr/"
 item = "#html-content .fihrist-item"
 link = "a"
 interval = 900
+# About half the connections to resmigazete.gov.tr hang with no response (any User-Agent, any page; 2026-11-30),
+# the rest answer in 0.1 s. A short timeout fails a hung attempt fast and the backoff retries in ~30 s.
+timeout = 10
+max_age = "2d"
 lang = "tr"
 
 # ---- crypto and market news ----------------------------------------------------------------------------------------
@@ -88,6 +101,7 @@ type = "rss"
 url = "https://www.coindesk.com/arc/outboundfeeds/rss/"
 interval = 60
 lang = "en"
+max_age = "12h"
 
 [[source]]
 id = "cointelegraph"
@@ -95,6 +109,7 @@ type = "rss"
 url = "https://cointelegraph.com/rss"
 interval = 60
 lang = "en"
+max_age = "12h"
 
 [[source]]
 id = "decrypt"
@@ -102,6 +117,7 @@ type = "rss"
 url = "https://decrypt.co/feed"
 interval = 60
 lang = "en"
+max_age = "12h"
 
 [[source]]
 id = "cnbc_markets"
@@ -109,6 +125,7 @@ type = "rss"
 url = "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258"
 interval = 60
 lang = "en"
+max_age = "12h"
 
 [[source]]
 id = "binance_announcements"      # Binance's official channel (binance.com disallows its /bapi/ in robots.txt)
@@ -117,6 +134,7 @@ trust = 90
 channel = "binance_announcements"
 interval = 20
 lang = "en"
+max_age = "2d"
 
 # Public Telegram channels through the web preview (no login). Examples; add any channel that has t.me/s/<name>.
 [[source]]
@@ -125,6 +143,7 @@ type = "telegram_web"
 channel = "wublockchainenglish"
 interval = 20
 lang = "en"
+max_age = "1d"
 
 [[source]]
 id = "tg_watcherguru"
@@ -132,6 +151,7 @@ type = "telegram_web"
 channel = "WatcherGuru"
 interval = 20
 lang = "en"
+max_age = "1d"
 
 [[source]]
 id = "tg_cointelegraph"
@@ -139,6 +159,7 @@ type = "telegram_web"
 channel = "cointelegraph"
 interval = 30
 lang = "en"
+max_age = "1d"
 
 # ---- Bluesky (Jetstream websocket, real time, no auth) ------------------------------------------------------------
 
@@ -147,11 +168,13 @@ id = "bsky_news"
 type = "bluesky"
 handles = ["reuters.com", "apnews.com", "bloomberg.com", "wsj.com", "cnbc.com", "economist.com",
            "federalreserve.gov", "coindesk.com", "decrypt.co"]
+max_age = "12h"
 
 [[source]]
 id = "bsky_cashtags"              # every public post, filtered on our side (~50 posts/s, ~30 KiB/s in)
 type = "bluesky"
 keywords = ["$BTC", "$ETH", "$SOL", "FOMC", "rate cut", "rate hike", "Binance listing"]
+max_age = "6h"
 
 # ---- GDELT DOC 2.0 (worldwide news search, 15-min refresh) -------------------------------------------------------
 

@@ -366,3 +366,51 @@ def test_archive_buffer_is_bounded(tmp_path):
     for i in range(5):
         a.add(raw(f"t{i}", received=0))
     assert sum(len(v) for v in a.buf.values()) == 3 and a.dropped == 2
+
+
+# ---- follow-up: dead TCMB feed, staleness (22067d8 live check) ---------------------------------------------------
+
+def test_seed_config_uses_live_tcmb_sources():
+    cfg = config.load()
+    assert not any("PPK+Kararlari" in s.get("url", "") for s in cfg["source"])  # that feed stopped at 2025-63
+    by_id = {s["id"]: s for s in cfg["source"]}
+    assert by_id["tcmb_ppk"]["type"] == "calendar" and by_id["tcmb_ppk"]["format"] == "tcmb_ppk_html"
+    assert "{year}" in by_id["tcmb_ppk"]["url"]
+    assert by_id["tcmb_press"]["interval"] <= 60  # it carries the rate decisions now
+    assert by_id["resmi_gazete"]["timeout"] <= 15  # about half its connections hang: fail fast, retry soon
+
+
+def test_parse_duration():
+    assert [config.parse_duration(x) for x in ("45s", "90m", "6h", "3d", "1.5h")] == [45, 5400, 21600, 259200, 5400]
+    for bad in ("soon", "6", "-1h", "", 6):
+        with pytest.raises(ValueError):
+            config.parse_duration(bad)
+
+
+def test_config_rejects_bad_max_age_and_timeout():
+    bad = {"source": [{"id": "a", "type": "rss", "url": "https://x", "max_age": "soon", "timeout": 0}]}
+    with pytest.raises(config.ConfigError) as e:
+        config.validate(bad)
+    assert "max_age" in str(e.value) and "timeout" in str(e.value)
+
+
+def test_store_adds_health_columns_to_an_existing_db(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE sources (id TEXT PRIMARY KEY, type TEXT, status TEXT, last_ok INTEGER, last_error TEXT,"
+               " last_error_at INTEGER, errors INTEGER, items INTEGER, dups INTEGER, updated_at INTEGER)")
+    db.commit()
+    db.close()
+    st = Store(str(path))  # the smoke-test DB on E: was created before newest_at / stale existed
+    st.save_health([{"id": "s", "type": "rss", "status": "ok", "last_ok": 1, "last_error": "", "last_error_at": None,
+                     "errors": 0, "items": 3, "dups": 1, "newest_at": 5, "stale": True}])
+    assert tuple(st.db.execute("SELECT newest_at, stale FROM sources").fetchone()) == (5, 1)
+
+
+def test_page_shows_newest_age_and_stale():
+    from pathlib import Path
+
+    import tgbot.news
+    page = (Path(tgbot.news.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    assert "newest_age_s" in page and "s.stale" in page

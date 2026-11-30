@@ -41,7 +41,7 @@ CREATE TRIGGER IF NOT EXISTS items_au AFTER UPDATE OF title, text ON items BEGIN
 END;
 CREATE TABLE IF NOT EXISTS sources (
     id TEXT PRIMARY KEY, type TEXT, status TEXT, last_ok INTEGER, last_error TEXT, last_error_at INTEGER,
-    errors INTEGER, items INTEGER, dups INTEGER, updated_at INTEGER
+    errors INTEGER, items INTEGER, dups INTEGER, updated_at INTEGER, newest_at INTEGER, stale INTEGER
 );
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY, source_id TEXT, ts INTEGER NOT NULL, title TEXT, country TEXT, impact TEXT,
@@ -70,6 +70,10 @@ class Store:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA synchronous=NORMAL")  # WAL + NORMAL: a power cut loses at most the last commits
             self.db.executescript(SCHEMA)
+            have = {r[1] for r in self.db.execute("PRAGMA table_info(sources)")}
+            for col in ("newest_at", "stale"):  # databases created before these columns existed
+                if col not in have:
+                    self.db.execute(f"ALTER TABLE sources ADD COLUMN {col} INTEGER")
         self.db.row_factory = sqlite3.Row
 
     def close(self):
@@ -183,8 +187,9 @@ class Store:
         with self.db:
             self.db.executemany(
                 "INSERT OR REPLACE INTO sources (id, type, status, last_ok, last_error, last_error_at, errors, items,"
-                " dups, updated_at) VALUES (:id, :type, :status, :last_ok, :last_error, :last_error_at, :errors,"
-                " :items, :dups, :updated_at)", [dict(r, updated_at=now) for r in rows])
+                " dups, updated_at, newest_at, stale) VALUES (:id, :type, :status, :last_ok, :last_error,"
+                " :last_error_at, :errors, :items, :dups, :updated_at, :newest_at, :stale)",
+                [{"newest_at": None, **r, "stale": int(bool(r.get("stale"))), "updated_at": now} for r in rows])
 
     def upsert_event(self, e: Event) -> None:
         with self.db:
