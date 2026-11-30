@@ -10,8 +10,15 @@ Matching (we see the top 20 levels and the public trades, never our place in the
 - LIMIT that is marketable on arrival takes the book as a taker up to its price; the rest rests (GTC). A resting
   order fills as maker at its own price only when a trade prints strictly through it (a touch is not enough: we
   could be last in the queue), for at most that trade's quantity, so it can fill partially over several trades.
+- TRAILING_STOP_MARKET (Binance's, on trade prices = its default CONTRACT_PRICE working type): a BUY is inactive
+  until a trade prints at or below `activationPrice` (none: active at once). While active it tracks the lowest trade
+  price, starting with the trade that activated it (without an activation price: the next trade), and triggers when
+  a trade prints at or above low * (1 + callbackRate / 100); a SELL mirrors it (at or above, highest, 1 - rate). A
+  triggered order fills like MARKET against the current book; when it cannot (book missing or too thin, no margin,
+  nothing left to reduce) it expires with `expireReason`. It reserves no margin while it waits (as on Binance).
 - reduceOnly is rejected when it cannot reduce the position; its quantity is cut to the position at every fill, and
   a resting one expires once the position is gone.
+- Orders that leave the book (FILLED, CANCELED, EXPIRED) are collected in `Paper.closed` for the server to log.
 
 Costs and risk are those of tgbot/backtest/engine.py: fees on traded notional (taker 5 bps, maker 2 bps by default);
 funding = positionAmt * mark * rate at each settlement (> 0 means paid: longs pay a positive rate); liquidation when
@@ -30,7 +37,10 @@ import re
 from ..backtest.engine import Market, liquidation_price
 
 SIDES = ("BUY", "SELL")
-TYPES = ("MARKET", "LIMIT")
+TRAILING = "TRAILING_STOP_MARKET"
+TYPES = ("MARKET", "LIMIT", TRAILING)
+TYPE_PARAMS = {"MARKET": (), "LIMIT": ("price",), TRAILING: ("callbackRate", "activationPrice")}
+CALLBACK_RATES = (0.1, 10.0)  # percent, Binance's range
 MARGIN_TYPES = {"ISOLATED": "isolated", "CROSSED": "cross", "CROSS": "cross"}
 DEFAULT_LEVERAGE = 20  # Binance's default for a symbol never traded
 DUST = 1e-9  # quantities are rounded to this, so that 0.003 - 0.001 - 0.002 is flat
@@ -77,16 +87,29 @@ def parse_order(params: dict) -> dict:
         raise Reject(-1100, f"side must be one of {SIDES}.")
     if typ not in TYPES:
         raise Reject(-1116, f"type must be one of {TYPES}.")
-    if typ == "MARKET" and params.get("price") not in (None, ""):
-        raise Reject(-1106, "Parameter 'price' sent when not required.")
+    sent = lambda k: params.get(k) not in (None, "")
+    for k in ("price", "callbackRate", "activationPrice"):
+        if sent(k) and k not in TYPE_PARAMS[typ]:
+            raise Reject(-1106, f"Parameter '{k}' sent when not required.")
     if str(params.get("timeInForce", "GTC")).upper() != "GTC":
         raise Reject(-1115, "Only timeInForce=GTC is supported.")
     reduce = str(params.get("reduceOnly", "false")).lower()
     if reduce not in ("true", "false"):
         raise Reject(-1100, "reduceOnly must be true or false.")
+    callback = _positive(params, "callbackRate") if typ == TRAILING else None
+    if callback is not None and not CALLBACK_RATES[0] <= callback <= CALLBACK_RATES[1]:
+        raise Reject(-1130, f"callbackRate must be {CALLBACK_RATES[0]}..{CALLBACK_RATES[1]} (percent), got {callback:g}.")
     return {"symbol": parse_symbol(params.get("symbol")), "side": side, "type": typ,
             "quantity": _positive(params, "quantity"), "price": _positive(params, "price") if typ == "LIMIT" else None,
+            "callbackRate": callback,
+            "activationPrice": _positive(params, "activationPrice") if sent("activationPrice") else None,
             "reduceOnly": reduce == "true"}
+
+
+def _check_depth(levels: list, qty: float, buy: bool):
+    if walk([lvl[:] for lvl in levels], qty, buy)[0] < qty - DUST:
+        have = sum(lvl[1] for lvl in levels)
+        raise Reject(-2020, f"Book too thin: the 20 visible levels hold {have:g} of {qty:g}; order rejected.")
 
 
 def walk(levels: list, qty: float, buy: bool, limit: float | None = None) -> tuple[float, float]:
@@ -104,12 +127,27 @@ def walk(levels: list, qty: float, buy: bool, limit: float | None = None) -> tup
     return got, quote
 
 
+def _trail(o: dict, price: float) -> bool:
+    """Moves a trailing stop on a trade price; True when that trade triggers it."""
+    buy = o["side"] == "BUY"
+    if not o["activated"]:
+        if (price > o["activatePrice"]) if buy else (price < o["activatePrice"]):
+            return False
+        o["activated"] = True
+    if o["extreme"] is None or ((price < o["extreme"]) if buy else (price > o["extreme"])):
+        o["extreme"] = price  # a new low (high), so it is not a rebound: the activating trade never triggers
+        return False
+    rate = o["priceRate"] / 100
+    return price >= o["extreme"] * (1 + rate) if buy else price <= o["extreme"] * (1 - rate)
+
+
 class Paper:
     def __init__(self, state: dict, brackets: dict | None = None, taker_bps: float = 5.0, maker_bps: float = 2.0):
         self.s = state
         self.brackets = brackets or {}  # {SYMBOL: tiers}, tgbot.record.futures.load_brackets
         self.taker, self.maker = taker_bps / 1e4, maker_bps / 1e4
         self._markets: dict[str, Market] = {}
+        self.closed: list[dict] = []  # orders that left the book since the server last logged them
 
     # --- views -------------------------------------------------------------------------------------------------
     def market(self, sym: str) -> Market:
@@ -192,35 +230,49 @@ class Paper:
     # --- requests ----------------------------------------------------------------------------------------------
     def place(self, req: dict, book: dict, now: int) -> tuple[dict, list[dict]]:
         """`req` from parse_order, `book` {"bids", "asks"} best first. Returns (order, fills); raises Reject."""
-        sym, side, qty, price = req["symbol"], req["side"], req["quantity"], req["price"]
+        sym, side, qty, price, typ = req["symbol"], req["side"], req["quantity"], req["price"], req["type"]
         buy = side == "BUY"
-        q = self.pos(sym)["positionAmt"]
         if req["reduceOnly"]:
-            if q * (1 if buy else -1) >= 0:
+            room = self._room(sym, buy)
+            if room <= DUST:
                 raise Reject(-2022, "ReduceOnly Order is rejected: it would not reduce the position.")
-            qty = min(qty, abs(q))
+            qty = min(qty, room)
         levels = book["asks" if buy else "bids"]
         if not levels:
             raise Reject(-1007, f"no {'asks' if buy else 'bids'} in the {sym} book")
-        touch = levels[0][0]
         if not req["reduceOnly"]:
-            self._check_margin(sym, buy, qty, price or touch)
-        if req["type"] == "MARKET" and walk([lvl[:] for lvl in levels], qty, buy)[0] < qty - DUST:
-            have = sum(lvl[1] for lvl in levels)
-            raise Reject(-2020, f"Book too thin: the 20 visible levels hold {have:g} of {qty:g}; order rejected.")
+            self._check_margin(sym, buy, qty, price or req["activationPrice"] or levels[0][0])
+        if typ == "MARKET":
+            _check_depth(levels, qty, buy)
         oid = self.s["nextOrderId"]
         self.s["nextOrderId"] += 1
-        order = {"orderId": oid, "symbol": sym, "status": "NEW", "side": side, "type": req["type"],
+        order = {"orderId": oid, "symbol": sym, "status": "NEW", "side": side, "type": typ,
                  "timeInForce": "GTC", "origQty": qty, "price": price or 0.0, "avgPrice": 0.0, "executedQty": 0.0,
                  "cumQuote": 0.0, "reduceOnly": req["reduceOnly"], "time": now, "updateTime": now}
-        got, quote = walk(levels, qty, buy, price)
-        fills = []
-        if got > DUST:
-            fills.append(self._fill(sym, oid, side, got, round(quote / got, 8), False, now, touch))  # no float noise
-            self._executed(order, got, quote, now)
+        if typ == TRAILING:  # `extreme`: the lowest (BUY) or highest (SELL) trade price since activation
+            order.update(priceRate=req["callbackRate"], activatePrice=req["activationPrice"] or 0.0,
+                         activated=req["activationPrice"] is None, extreme=None)
+            self.s["orders"][str(oid)] = order
+            return order, []
+        fills = self._take(order, levels, qty, now, price)
         if order["status"] != "FILLED":  # only a limit gets here: the rest rests
             self.s["orders"][str(oid)] = order
         return order, fills
+
+    def _room(self, sym: str, buy: bool) -> float:
+        """How much a reduce-only order on this side may still trade: the opposite position, if any."""
+        q = self.pos(sym)["positionAmt"]
+        return abs(q) if q * (1 if buy else -1) < 0 else 0.0
+
+    def _take(self, o: dict, levels: list, qty: float, now: int, limit: float | None = None) -> list[dict]:
+        """Order `o` takes `qty` from the book as a taker, not past `limit`; returns its fill, if any."""
+        touch = levels[0][0]
+        got, quote = walk(levels, qty, o["side"] == "BUY", limit)
+        if got <= DUST:
+            return []
+        fill = self._fill(o["symbol"], o["orderId"], o["side"], got, round(quote / got, 8), False, now, touch)
+        self._executed(o, got, quote, now)
+        return [fill]
 
     def _check_margin(self, sym: str, buy: bool, qty: float, price: float):
         p = self.pos(sym)
@@ -241,8 +293,12 @@ class Paper:
         o = self.s["orders"].get(str(order_id))
         if o is None or o["symbol"] != sym:
             raise Reject(-2011, f"Unknown order sent: {sym} {order_id}.")
-        del self.s["orders"][str(order_id)]
-        o.update(status="CANCELED", updateTime=now)
+        return self._close(o, "CANCELED", now)
+
+    def _close(self, o: dict, status: str, now: int, **extra) -> dict:
+        self.s["orders"].pop(str(o["orderId"]), None)
+        o.update(status=status, updateTime=now, **extra)
+        self.closed.append(o)
         return o
 
     def set_leverage(self, sym: str, leverage) -> dict:
@@ -272,27 +328,50 @@ class Paper:
         return {"code": 200, "msg": "success", "symbol": sym, "marginType": mt}
 
     # --- market data -------------------------------------------------------------------------------------------
-    def on_trade(self, sym: str, price: float, qty: float, now: int) -> list[dict]:
-        """A public trade: fills resting orders it printed strictly through, best price first, up to its size."""
+    def on_trade(self, sym: str, price: float, qty: float, now: int, book: dict | None = None) -> list[dict]:
+        """A public trade: fills resting limits it printed strictly through (best price first, up to its size),
+        then moves the trailing stops and fills the ones it triggered against `book` (None: none fresh)."""
         fills, left = [], qty
-        orders = sorted(self.open_orders(sym), key=lambda o: -o["price"] if o["side"] == "BUY" else o["price"])
-        for o in orders:
+        limits = [o for o in self.open_orders(sym) if o["type"] == "LIMIT"]
+        for o in sorted(limits, key=lambda o: -o["price"] if o["side"] == "BUY" else o["price"]):
             buy = o["side"] == "BUY"
             if left <= DUST or not (price < o["price"] if buy else price > o["price"]):
                 continue
             take = min(o["origQty"] - o["executedQty"], left)
             if o["reduceOnly"]:
-                q = self.pos(sym)["positionAmt"]
-                room = abs(q) if q * (1 if buy else -1) < 0 else 0.0
+                room = self._room(sym, buy)
                 if room <= DUST:
-                    del self.s["orders"][str(o["orderId"])]
-                    o.update(status="EXPIRED", updateTime=now)
+                    self._close(o, "EXPIRED", now, expireReason="no position left to reduce")
                     continue
                 take = min(take, room)
             left -= take
             fills.append(self._fill(sym, o["orderId"], o["side"], take, o["price"], True, now))
             self._executed(o, take, take * o["price"], now)
+        for o in self.open_orders(sym):
+            if o["type"] == TRAILING and _trail(o, price):
+                fills += self._trigger(o, book, price, now)
         return fills
+
+    def _trigger(self, o: dict, book: dict | None, price: float, now: int) -> list[dict]:
+        buy = o["side"] == "BUY"
+        levels = book["asks" if buy else "bids"] if book else []
+        for lvl in levels:  # the book can be up to 100 ms older than the trade: nothing better than that trade
+            lvl[0] = max(lvl[0], price) if buy else min(lvl[0], price)
+        try:
+            if not levels:
+                raise Reject(-1007, f"no fresh {o['symbol']} book when the trailing stop triggered")
+            if o["reduceOnly"]:
+                room = self._room(o["symbol"], buy)
+                if room <= DUST:
+                    raise Reject(-2022, "ReduceOnly Order is rejected: no position left to reduce.")
+                o["origQty"] = min(o["origQty"], room)
+            else:
+                self._check_margin(o["symbol"], buy, o["origQty"], levels[0][0])
+            _check_depth(levels, o["origQty"], buy)
+        except Reject as e:
+            self._close(o, "EXPIRED", now, expireReason=str(e))
+            return []
+        return self._take(o, levels, o["origQty"], now)
 
     def on_mark(self, sym: str, mark: float, rate: float, next_funding: int, now: int) -> tuple[list, list]:
         """A mark price update: settles funding when the next funding time moved on (the settlement used the rate
@@ -348,7 +427,7 @@ class Paper:
         o["status"] = "FILLED" if o["executedQty"] >= o["origQty"] - DUST else "PARTIALLY_FILLED"
         o["updateTime"] = now
         if o["status"] == "FILLED":
-            self.s["orders"].pop(str(o["orderId"]), None)
+            self._close(o, "FILLED", now)
 
     def _fill(self, sym, order_id, side, qty, price, maker, now, touch=None, fee_rate=None) -> dict:
         p = self.pos(sym)

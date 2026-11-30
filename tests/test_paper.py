@@ -209,3 +209,113 @@ def test_http_api_speaks_binance_paths_and_errors(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def trailing(p, side, qty, rate, activation=None, reduce=False, sym=S):
+    params = {"symbol": sym, "side": side, "type": "TRAILING_STOP_MARKET", "quantity": str(qty),
+              "callbackRate": str(rate)}
+    if activation:
+        params["activationPrice"] = str(activation)
+    if reduce:
+        params["reduceOnly"] = "true"
+    return p.place(parse_order(params), book(), 0)
+
+
+def trades(p, prices, sym=S):
+    """Feeds a synthetic trade path, each trade with a deep book at its own price; returns the fills."""
+    return [f for i, px in enumerate(prices) for f in p.on_trade(sym, px, 0.01, i, at(px))]
+
+
+def test_trailing_buy_follows_a_falling_price_and_fills_on_the_rebound():
+    p = Paper(new_state(10_000))
+    o, fills = trailing(p, "BUY", 2, 1.0)  # no activation price: active at once
+    assert o["activated"] and not fills and p.available() == 10_000  # reserves no margin while it waits
+    assert trades(p, [100, 99, 98, 97.5, 97]) == []
+    assert o["extreme"] == 97 and o["status"] == "NEW"
+    assert trades(p, [97.9]) == []  # below 97 * 1.01
+    f = p.on_trade(S, 98.0, 0.01, 9, book(asks=[(98, 1), (98.5, 1)]))  # triggers: walks the book like MARKET
+    assert f[0]["price"] == pytest.approx(98.25) and f[0]["slippage"] == pytest.approx(0.5) and not f[0]["maker"]
+    assert f[0]["commission"] == pytest.approx(196.5 * 5e-4)
+    assert o["status"] == "FILLED" and p.open_orders() == [] and p.pos(S)["positionAmt"] == 2
+    assert p.closed[-1] is o
+
+
+def test_trailing_buy_waits_for_its_activation_price():
+    p = Paper(new_state(10_000))
+    o, _ = trailing(p, "BUY", 1, 1.0, activation=95)
+    assert trades(p, [100, 99, 96, 95.5, 101, 120]) == []  # never at or below 95: no trail, whatever the rebound
+    assert not o["activated"] and o["extreme"] is None and p.open_orders() == [o]
+    assert trades(p, [95]) == [] and o["activated"] and o["extreme"] == 95  # at the price activates
+    assert p.cancel(S, o["orderId"], 9)["status"] == "CANCELED" and p.open_orders() == []
+
+
+def test_trailing_buy_gaps_through_activation_then_jumps_through_the_trigger():
+    p = Paper(new_state(10_000))
+    o, _ = trailing(p, "BUY", 1, 1.0, activation=95)
+    assert trades(p, [100, 94]) == []  # one gap through 95 activates; the low starts at 94, no trigger on it
+    assert o["activated"] and o["extreme"] == 94
+    f = p.on_trade(S, 96, 0.01, 2, at(95))  # one jump past 94 * 1.01; the book still shows the older ask
+    assert f[0]["price"] == 96 and o["status"] == "FILLED"  # never better than the trade that triggered it
+
+
+def test_trailing_sell_mirrors_it_as_a_reduce_only_exit():
+    p = Paper(new_state(10_000))
+    place(p, "BUY", 1, b=at(100))
+    o, _ = trailing(p, "SELL", 5, 2.0, activation=105, reduce=True)
+    assert o["origQty"] == 1  # cut to the position
+    assert trades(p, [101, 104.9]) == [] and not o["activated"]
+    assert trades(p, [105, 110, 108]) == []  # active at 105, high 110; 108 is above 110 * 0.98
+    assert o["extreme"] == 110
+    f = trades(p, [107.5])
+    assert f[0]["side"] == "SELL" and f[0]["realizedPnl"] == pytest.approx(7.5) and p.positions() == []
+
+
+def test_trailing_stop_expires_when_it_cannot_fill():
+    p = Paper(new_state(10_000))
+    with pytest.raises(Reject):
+        trailing(p, "SELL", 1, 1.0, reduce=True)  # nothing to reduce
+    place(p, "BUY", 1, b=at(100))
+    o, _ = trailing(p, "SELL", 1, 1.0, reduce=True)
+    place(p, "SELL", 1, b=at(100))  # flat before it triggers
+    assert trades(p, [100, 98]) == []
+    assert o["status"] == "EXPIRED" and "reduce" in o["expireReason"] and p.open_orders() == []
+
+    o, _ = trailing(p, "BUY", 5, 1.0)
+    trades(p, [100])
+    assert p.on_trade(S, 102, 0.01, 1, book()) == []  # the asks hold 4 of 5
+    assert o["status"] == "EXPIRED" and "too thin" in o["expireReason"]
+    o, _ = trailing(p, "BUY", 1, 1.0)
+    assert p.on_trade(S, 100, 0.01, 0) == [] and p.on_trade(S, 102, 0.01, 1) == []  # no fresh book
+    assert o["status"] == "EXPIRED" and "book" in o["expireReason"]
+
+
+def test_trailing_parameters_are_validated():
+    base = {"symbol": S, "side": "BUY", "type": "TRAILING_STOP_MARKET", "quantity": "1"}
+    assert parse_order({**base, "callbackRate": "0.1"})["callbackRate"] == 0.1
+    assert parse_order({**base, "callbackRate": "10"})["activationPrice"] is None
+    for extra, code in [({"callbackRate": "0.05"}, -1130), ({"callbackRate": "11"}, -1130), ({}, -1102),
+                        ({"callbackRate": "1", "price": "100"}, -1106), ({"callbackRate": "1", "activationPrice": "0"},
+                                                                         -1100)]:
+        with pytest.raises(Reject) as e:
+            parse_order({**base, **extra})
+        assert e.value.code == code
+    with pytest.raises(Reject) as e:
+        parse_order({**base, "type": "LIMIT", "price": "1", "callbackRate": "1"})
+    assert e.value.code == -1106
+
+
+def test_trailing_stop_survives_a_restart_and_keeps_its_trail(tmp_path):
+    svc = service_with_market(tmp_path)
+    svc.order({"symbol": S, "side": "BUY", "type": "TRAILING_STOP_MARKET", "quantity": "1", "callbackRate": "1",
+               "activationPrice": "99"})
+    for px in ("100", "98", "97"):
+        svc.handle({"e": "aggTrade", "s": S, "p": px, "q": "0.1", "T": 1})
+    with svc.lock:
+        svc.commit()  # what the 5 s save and Ctrl+C do
+
+    again = service_with_market(tmp_path)
+    [kept] = again.paper.open_orders()
+    assert kept["activated"] and kept["extreme"] == 97
+    again.handle({"e": "aggTrade", "s": S, "p": "98", "q": "0.1", "T": 2})  # 98 >= 97 * 1.01: triggers
+    assert again.paper.open_orders() == [] and again.paper.pos(S)["positionAmt"] == 1
+    assert [o["status"] for o in again.all_orders({})] == ["FILLED"]  # from orders.jsonl

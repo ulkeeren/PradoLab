@@ -1,11 +1,12 @@
 """Paper trading server: a local HTTP API on Binance USDT-M REST paths, filled against live public market data.
 
 State lives in <root>/paper/: state.json (balance, positions, open orders, last marks; rewritten atomically after
-every change, so a restart resumes where it stopped), fills.jsonl and funding.jsonl (append-only logs).
+every change, so a restart resumes where it stopped), fills.jsonl, funding.jsonl and orders.jsonl (orders that
+left the book: filled, canceled, expired; append-only logs).
 
 Market data comes from the server's own websocket connections, only for symbols with open orders or positions (and
 the symbol of an order being placed): <sym>@depth20@100ms on /public/stream for fills, <sym>@aggTrade and
-<sym>@markPrice@1s on /market/stream for resting limits, mark price, funding and liquidation. A change of symbols
+<sym>@markPrice@1s on /market/stream for resting limits and trailing stops, mark price, funding and liquidation. A change of symbols
 reconnects. Nothing but these public streams goes to Binance; no API key is used. Binds to 127.0.0.1 only.
 """
 import asyncio
@@ -30,11 +31,15 @@ PUBLIC = "wss://fstream.binance.com/public/stream?streams="
 MARKET = "wss://fstream.binance.com/market/stream?streams="
 FRESH_MS = 5_000  # an order waits for a book and a mark younger than this
 WAIT_S = 15.0
-SAVE_EVERY_S = 60.0  # marks (and the funding rate a restart settles with) are saved at least this often
+SAVE_EVERY_S = 5.0  # marks, funding rate and trailing-stop extremes are saved at least this often
 
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+def _limit(params: dict) -> int:
+    return max(1, min(int(params.get("limit") or 50), 1000))
 
 
 class Service:
@@ -59,6 +64,7 @@ class Service:
             ("GET", "/fapi/v2/positionRisk"): lambda _: self._read(self.paper.positions),
             ("GET", "/fapi/v2/account"): lambda _: self._read(self.paper.account),
             ("GET", "/fapi/v1/userTrades"): self.fills,
+            ("GET", "/fapi/v1/allOrders"): self.all_orders,
             ("POST", "/fapi/v1/leverage"): lambda p: self._write(self.paper.set_leverage, parse_symbol(
                 p.get("symbol")), p.get("leverage")),
             ("POST", "/fapi/v1/marginType"): lambda p: self._write(self.paper.set_margin_type, parse_symbol(
@@ -66,9 +72,11 @@ class Service:
         }
 
     # --- persistence (callers hold the lock) -------------------------------------------------------------------
-    def _commit(self, fills=(), funding=()):
+    def commit(self, fills=(), funding=()):
         self._append("fills.jsonl", fills)  # log first: a crash in between leaves a log line, never a lost fill
         self._append("funding.jsonl", funding)
+        self._append("orders.jsonl", self.paper.closed)
+        self.paper.closed.clear()
         tmp = self.state_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.paper.s, f)
@@ -92,7 +100,7 @@ class Service:
     def _write(self, fn, *args):
         with self.lock:
             out = fn(*args)
-            self._commit()
+            self.commit()
             return out
 
     def order(self, params: dict) -> dict:
@@ -108,7 +116,7 @@ class Service:
                 time.sleep(0.1)
             with self.lock:
                 order, fills = self.paper.place(req, self.books[sym], now_ms())
-                self._commit(fills)
+                self.commit(fills)
             return {**order, "fills": fills}
         finally:
             with self.lock:
@@ -129,14 +137,20 @@ class Service:
         return self._read(self.paper.open_orders, sym)
 
     def fills(self, params: dict) -> list:
+        return self._log("fills.jsonl", params)[-_limit(params):]
+
+    def all_orders(self, params: dict) -> list:
+        """Open orders and the ones that left the book (orders.jsonl), oldest first."""
+        rows = self._log("orders.jsonl", params) + self.open_orders(params)
+        return sorted(rows, key=lambda o: o["orderId"])[-_limit(params):]
+
+    def _log(self, name: str, params: dict) -> list:
         sym = parse_symbol(params["symbol"]) if params.get("symbol") else None
-        limit = min(int(params.get("limit") or 50), 1000)
-        path = os.path.join(self.dir, "fills.jsonl")
+        path = os.path.join(self.dir, name)
         if not os.path.exists(path):
             return []
         with open(path, encoding="utf-8") as f:  # shortcut: reads the whole log; fine for a paper account's volume
-            rows = [r for r in map(json.loads, f) if sym is None or r["symbol"] == sym]
-        return rows[-limit:]
+            return [r for r in map(json.loads, f) if sym is None or r["symbol"] == sym]
 
     # --- market data -------------------------------------------------------------------------------------------
     def symbols(self) -> list[str]:
@@ -153,14 +167,16 @@ class Service:
                 self.books[sym] = book
         elif kind == "aggTrade":
             with self.lock:
-                fills = self.paper.on_trade(sym, float(d["p"]), float(d["q"]), int(d["T"]))
-                if fills:
-                    self._commit(fills)
+                book = self.books.get(sym)
+                fresh = book if book and book["time"] > now - FRESH_MS else None  # a trailing stop fills on it
+                fills = self.paper.on_trade(sym, float(d["p"]), float(d["q"]), int(d["T"]), fresh)
+                if fills or self.paper.closed:
+                    self.commit(fills)
         elif kind == "markPriceUpdate":
             with self.lock:
                 funding, fills = self.paper.on_mark(sym, float(d["p"]), float(d.get("r") or 0), int(d["T"]), now)
-                if funding or fills or time.time() - self.saved > SAVE_EVERY_S:
-                    self._commit(fills, funding)
+                if funding or fills or self.paper.closed or time.time() - self.saved > SAVE_EVERY_S:
+                    self.commit(fills, funding)
 
     async def _stream(self, base: str, kinds: list[str]):
         backoff = 1.0

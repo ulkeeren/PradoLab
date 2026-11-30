@@ -97,8 +97,9 @@ websocket subscriptions, and only for symbols with open orders or positions.
 ```bash
 python -m tgbot.paper serve --root E:\tgdata --balance 10000       # http://127.0.0.1:8060; --taker-bps 5 --maker-bps 2
 python -m tgbot.paper order BTCUSDT BUY 0.002                       # market
-python -m tgbot.paper order BTCUSDT SELL 0.002 --price 95000        # limit (GTC); --reduce-only on either
-python -m tgbot.paper orders | positions | account | fills [--symbol BTCUSDT]
+python -m tgbot.paper order BTCUSDT SELL 0.002 --price 95000        # limit (GTC); --reduce-only on any type
+python -m tgbot.paper order BTCUSDT BUY 0.002 --callback-rate 0.5 --activation-price 58000   # trailing stop
+python -m tgbot.paper orders [--all] | positions | account | fills [--symbol BTCUSDT]
 python -m tgbot.paper cancel BTCUSDT 7
 python -m tgbot.paper leverage BTCUSDT 10                           # default 20x
 python -m tgbot.paper margin BTCUSDT isolated                       # or cross (default); only while flat
@@ -109,10 +110,15 @@ python -m tgbot.paper margin BTCUSDT isolated                       # or cross (
   price what we cannot see. On BTCUSDT those levels span only a few dollars and one side often holds under 1 BTC.
 - Limit orders take the book as taker up to their price, the rest rests. A resting order fills as maker only when a
   public trade prints strictly through its price (no queue position), at most that trade's size, so partial fills happen.
+- Trailing stops (`TRAILING_STOP_MARKET`, `--callback-rate` 0.1-10 %, on trade prices): a BUY waits until a trade is at or
+  below `--activation-price` (none: active at once), then follows the lowest trade and fires on a rebound of the callback
+  from it, filling like a market order; SELL mirrors it (trailing exit with `--reduce-only`). One that cannot fill
+  (thin book, no margin, nothing to reduce) expires with `expireReason`; `orders --all` shows it.
 - Fees, funding (`markPrice@1s` rate at each funding time, > 0 = paid), initial margin, the leverage tier's position
   limit and liquidation (maintenance margin of the Binance brackets in `<root>/futures/`) match the backtest engine.
-- State in `<root>/paper/`: `state.json` (rewritten atomically after every change; a restart resumes), `fills.jsonl`,
-  `funding.jsonl`. `--balance` only seeds a new account. Delete the folder to start over.
+- State in `<root>/paper/`: `state.json` (rewritten atomically after every change and every 5 s; a restart resumes,
+  trailing stops included), `fills.jsonl`, `funding.jsonl`, `orders.jsonl` (orders that left the book). `--balance`
+  only seeds a new account. Delete the folder to start over.
 - Not modelled: tick/lot size, minimum notional, IOC/FOK/post-only, ADL, latency and queue position (TG-10). Funding
   settlements missed while the server is down are charged once, at the last rate it saw.
 

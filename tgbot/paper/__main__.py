@@ -4,8 +4,9 @@
     python -m tgbot.paper order BTCUSDT BUY 0.002                     # market
     python -m tgbot.paper order BTCUSDT SELL 0.002 --price 95000      # limit (GTC)
     python -m tgbot.paper order BTCUSDT SELL 0.002 --reduce-only
+    python -m tgbot.paper order BTCUSDT BUY 0.002 --callback-rate 0.5 [--activation-price 58000]   # trailing stop
     python -m tgbot.paper cancel BTCUSDT 7
-    python -m tgbot.paper orders | positions | account | fills [--symbol BTCUSDT] [--limit 20]
+    python -m tgbot.paper orders [--all] | positions | account | fills [--symbol BTCUSDT] [--limit 20]
     python -m tgbot.paper leverage BTCUSDT 10
     python -m tgbot.paper margin BTCUSDT isolated|cross
 """
@@ -51,6 +52,8 @@ def serve(args):
         pass
     finally:
         server.server_close()
+        with svc.lock:
+            svc.commit()  # the trailing stops' latest extremes
 
 
 def main(argv=None):
@@ -63,11 +66,14 @@ def main(argv=None):
     s.add_argument("--balance", type=float, default=10_000.0, help="starting USDT balance (only for a new account)")
     s.add_argument("--taker-bps", type=float, default=5.0)
     s.add_argument("--maker-bps", type=float, default=2.0)
-    o = sub.add_parser("order", parents=[port], help="market order, or limit with --price")
+    o = sub.add_parser("order", parents=[port], help="market; limit with --price; trailing stop with --callback-rate")
     o.add_argument("symbol")
     o.add_argument("side", type=str.upper, choices=SIDES)
     o.add_argument("quantity")
-    o.add_argument("--price")
+    kind = o.add_mutually_exclusive_group()
+    kind.add_argument("--price")
+    kind.add_argument("--callback-rate", help="TRAILING_STOP_MARKET: callback in percent, 0.1..10")
+    o.add_argument("--activation-price", help="trailing stop: inactive until a trade reaches this price")
     o.add_argument("--reduce-only", action="store_true")
     c = sub.add_parser("cancel", parents=[port])
     c.add_argument("symbol")
@@ -75,8 +81,9 @@ def main(argv=None):
     for name in ("orders", "fills"):
         x = sub.add_parser(name, parents=[port])
         x.add_argument("--symbol")
-        if name == "fills":
-            x.add_argument("--limit", type=int, default=20)
+        x.add_argument("--limit", type=int, default=20, help="with fills or orders --all")
+        if name == "orders":
+            x.add_argument("--all", action="store_true", help="also filled, canceled and expired orders")
     sub.add_parser("positions", parents=[port])
     sub.add_parser("account", parents=[port])
     lv = sub.add_parser("leverage", parents=[port])
@@ -91,11 +98,14 @@ def main(argv=None):
         return serve(args)
     p = args.port
     if args.cmd == "order":
-        status, out = call(p, "POST", "/fapi/v1/order", symbol=args.symbol, side=args.side,
-                           type="LIMIT" if args.price else "MARKET", quantity=args.quantity, price=args.price,
-                           reduceOnly="true" if args.reduce_only else None)
+        typ = "LIMIT" if args.price else "TRAILING_STOP_MARKET" if args.callback_rate else "MARKET"
+        status, out = call(p, "POST", "/fapi/v1/order", symbol=args.symbol, side=args.side, type=typ,
+                           quantity=args.quantity, price=args.price, callbackRate=args.callback_rate,
+                           activationPrice=args.activation_price, reduceOnly="true" if args.reduce_only else None)
     elif args.cmd == "cancel":
         status, out = call(p, "DELETE", "/fapi/v1/order", symbol=args.symbol, orderId=args.order_id)
+    elif args.cmd == "orders" and args.all:
+        status, out = call(p, "GET", "/fapi/v1/allOrders", symbol=args.symbol, limit=args.limit)
     elif args.cmd == "orders":
         status, out = call(p, "GET", "/fapi/v1/openOrders", symbol=args.symbol)
     elif args.cmd == "fills":
