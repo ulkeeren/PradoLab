@@ -30,6 +30,8 @@ log = logging.getLogger("tgbot.paper")
 PUBLIC = "wss://fstream.binance.com/public/stream?streams="
 MARKET = "wss://fstream.binance.com/market/stream?streams="
 FRESH_MS = 5_000  # an order waits for a book and a mark younger than this
+TRIGGER_FRESH_MS = 1_000  # a triggered trailing stop fills on a book this fresh, else on the next one
+LOGS = ("fills.jsonl", "funding.jsonl", "orders.jsonl")
 WAIT_S = 15.0
 SAVE_EVERY_S = 5.0  # marks, funding rate and trailing-stop extremes are saved at least this often
 
@@ -40,6 +42,26 @@ def now_ms() -> int:
 
 def _limit(params: dict) -> int:
     return max(1, min(int(params.get("limit") or 50), 1000))
+
+
+def _rows(lines) -> list[dict]:
+    """The rows of a JSONL log; a torn line (power cut) is skipped."""
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def _replace(path: str, text: str):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())  # without it a power cut can leave the renamed file full of zero bytes
+    os.replace(tmp, path)
 
 
 class Service:
@@ -57,6 +79,8 @@ class Service:
         self.books: dict[str, dict] = {}
         self.pending = Counter()  # symbols of orders waiting for market data
         self.saved = 0.0
+        self.unlogged = {name: [] for name in LOGS}  # rows a failed write still owes the logs
+        self._repair_logs()
         self.routes = {
             ("POST", "/fapi/v1/order"): self.order,
             ("DELETE", "/fapi/v1/order"): self.cancel,
@@ -73,24 +97,52 @@ class Service:
 
     # --- persistence (callers hold the lock) -------------------------------------------------------------------
     def commit(self, fills=(), funding=()):
-        self._append("fills.jsonl", fills)  # log first: a crash in between leaves a log line, never a lost fill
-        self._append("funding.jsonl", funding)
-        self._append("orders.jsonl", self.paper.closed)
+        """Logs first, then the state: a crash in between leaves log rows the state lacks, which the next start drops.
+        A failed write (say, another program holds state.json open) is logged and retried by the next commit, at the
+        latest with the next mark price; what already happened in memory stands, and the caller still gets it."""
+        for name, rows in zip(LOGS, (fills, funding, self.paper.closed)):
+            self.unlogged[name] += rows
         self.paper.closed.clear()
-        tmp = self.state_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.paper.s, f)
-            f.flush()
-            os.fsync(f.fileno())  # without it a power cut can leave the renamed file full of zero bytes
-        os.replace(tmp, self.state_path)
-        self.saved = time.time()
+        try:
+            for name, rows in self.unlogged.items():
+                self._append(name, rows)
+                rows.clear()
+            _replace(self.state_path, json.dumps(self.paper.s))
+            self.saved = time.time()
+        except OSError:
+            log.exception("saving %s failed; retrying with the next update", self.dir)
+            self.saved = 0.0
 
     def _append(self, name: str, rows):
-        if rows:
-            with open(os.path.join(self.dir, name), "a", encoding="utf-8") as f:
-                f.writelines(json.dumps(r) + "\n" for r in rows)
-                f.flush()
-                os.fsync(f.fileno())
+        if not rows:
+            return
+        with open(os.path.join(self.dir, name), "a+b") as f:
+            end, lead = f.seek(0, os.SEEK_END), b""
+            if end:
+                f.seek(end - 1)
+                lead = b"" if f.read(1) == b"\n" else b"\n"  # after a torn line, start on a new one
+            f.write(lead + "".join(json.dumps(r) + "\n" for r in rows).encode())
+            f.flush()
+            os.fsync(f.fileno())
+
+    def _repair_logs(self):
+        """Drops log rows the saved state never got (a crash between the log and the state write) and torn lines, so
+        a restart neither repeats trade ids nor shows a fill twice."""
+        s = self.paper.s
+        keep = {"fills.jsonl": lambda r: r["id"] < s["nextTradeId"],
+                "funding.jsonl": lambda r: r["time"] < s["marks"].get(r["symbol"], {}).get("nextFundingTime", 0),
+                "orders.jsonl": lambda r: r["orderId"] < s["nextOrderId"] and str(r["orderId"]) not in s["orders"]}
+        for name, ok in keep.items():
+            path = os.path.join(self.dir, name)
+            if not os.path.exists(path):
+                continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+            good = [r for r in _rows(lines) if ok(r)]
+            if len(good) < len(lines):
+                log.warning("%s: dropped %d torn rows or rows the saved state does not have", name,
+                            len(lines) - len(good))
+                _replace(path, "".join(json.dumps(r) + "\n" for r in good))
 
     # --- requests ----------------------------------------------------------------------------------------------
     def _read(self, fn, *args):
@@ -149,8 +201,9 @@ class Service:
         path = os.path.join(self.dir, name)
         if not os.path.exists(path):
             return []
-        with open(path, encoding="utf-8") as f:  # shortcut: reads the whole log; fine for a paper account's volume
-            return [r for r in map(json.loads, f) if sym is None or r["symbol"] == sym]
+        with self.lock, open(path, encoding="utf-8", errors="replace") as f:  # shortcut: reads the whole log
+            rows = _rows(f)
+        return [r for r in rows if sym is None or r.get("symbol") == sym]
 
     # --- market data -------------------------------------------------------------------------------------------
     def symbols(self) -> list[str]:
@@ -165,10 +218,13 @@ class Service:
                     "time": now}
             with self.lock:
                 self.books[sym] = book
+                fills = self.paper.on_book(sym, book, now)  # triggered trailing stops waiting for liquidity
+                if fills or self.paper.closed:
+                    self.commit(fills)
         elif kind == "aggTrade":
             with self.lock:
                 book = self.books.get(sym)
-                fresh = book if book and book["time"] > now - FRESH_MS else None  # a trailing stop fills on it
+                fresh = book if book and book["time"] > now - TRIGGER_FRESH_MS else None  # for trailing stops
                 fills = self.paper.on_trade(sym, float(d["p"]), float(d["q"]), int(d["T"]), fresh)
                 if fills or self.paper.closed:
                     self.commit(fills)
@@ -235,11 +291,13 @@ class Handler(BaseHTTPRequestHandler):
         fn = self.svc.routes.get((method, url.path))
         if fn is None:
             return self._reply(404, {"code": -1, "msg": f"{method} {url.path} not found"})
-        params = dict(parse_qsl(url.query))  # Binance style: query string and/or form body
-        n = int(self.headers.get("Content-Length") or 0)
-        if n:
-            params.update(parse_qsl(self.rfile.read(n).decode()))
         try:
+            params = dict(parse_qsl(url.query))  # Binance style: query string and/or form body
+            n = int(self.headers.get("Content-Length") or 0)
+            if n < 0:
+                raise ValueError(f"Content-Length {n}")
+            if n:
+                params.update(parse_qsl(self.rfile.read(n).decode()))
             self._reply(200, fn(params))
         except Reject as e:
             self._reply(400, {"code": e.code, "msg": str(e)})

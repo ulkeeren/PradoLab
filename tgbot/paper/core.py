@@ -7,15 +7,21 @@ Matching (we see the top 20 levels and the public trades, never our place in the
   that VWAP against the best price at arrival, in USDT. An order larger than the 20 visible levels is rejected
   whole: we cannot price what we cannot see (Binance would fill it deeper). The taken size is removed from the
   stored book, so two orders inside one 100 ms snapshot do not take the same liquidity.
-- LIMIT that is marketable on arrival takes the book as a taker up to its price; the rest rests (GTC). A resting
-  order fills as maker at its own price only when a trade prints strictly through it (a touch is not enough: we
-  could be last in the queue), for at most that trade's quantity, so it can fill partially over several trades.
+- LIMIT that is marketable on arrival takes the book as a taker up to its price; the rest rests (GTC). A limit priced
+  beyond the last visible level must fit in the visible levels, or it is rejected whole like MARKET: its rest would
+  otherwise rest past liquidity we cannot see. A resting order fills as maker at its own price only when a trade
+  prints strictly through it (a touch is not enough: we could be last in the queue), for at most that trade's
+  quantity, so it can fill partially over several trades.
+- Margin and the tier limit are checked at a price the order cannot beat: a BUY at its limit (MARKET: the VWAP it
+  would take), a SELL at its limit or the best bid, whichever is higher.
 - TRAILING_STOP_MARKET (Binance's, on trade prices = its default CONTRACT_PRICE working type): a BUY is inactive
   until a trade prints at or below `activationPrice` (none: active at once). While active it tracks the lowest trade
   price, starting with the trade that activated it (without an activation price: the next trade), and triggers when
   a trade prints at or above low * (1 + callbackRate / 100); a SELL mirrors it (at or above, highest, 1 - rate). A
-  triggered order fills like MARKET against the current book; when it cannot (book missing or too thin, no margin,
-  nothing left to reduce) it expires with `expireReason`. It reserves no margin while it waits (as on Binance).
+  triggered order (`triggered`) takes what the visible book holds as a taker, never better than the trade at hand
+  (the book can be older), and the rest on the next books (`on_book`), so a protective stop never vanishes. It
+  expires (`expireReason`) only without margin at the trigger or with no position left to reduce. It reserves no
+  margin while it waits (as on Binance).
 - reduceOnly is rejected when it cannot reduce the position; its quantity is cut to the position at every fill, and
   a resting one expires once the position is gone.
 - Orders that leave the book (FILLED, CANCELED, EXPIRED) are collected in `Paper.closed` for the server to log.
@@ -96,6 +102,8 @@ def parse_order(params: dict) -> dict:
     reduce = str(params.get("reduceOnly", "false")).lower()
     if reduce not in ("true", "false"):
         raise Reject(-1100, "reduceOnly must be true or false.")
+    if _positive(params, "quantity") < DUST:
+        raise Reject(-1111, f"quantity must be at least {DUST:g}.")
     callback = _positive(params, "callbackRate") if typ == TRAILING else None
     if callback is not None and not CALLBACK_RATES[0] <= callback <= CALLBACK_RATES[1]:
         raise Reject(-1130, f"callbackRate must be {CALLBACK_RATES[0]}..{CALLBACK_RATES[1]} (percent), got {callback:g}.")
@@ -106,10 +114,13 @@ def parse_order(params: dict) -> dict:
             "reduceOnly": reduce == "true"}
 
 
-def _check_depth(levels: list, qty: float, buy: bool):
-    if walk([lvl[:] for lvl in levels], qty, buy)[0] < qty - DUST:
+def _check_depth(levels: list, qty: float, buy: bool) -> tuple[float, float]:
+    """Dry run of taking `qty` (quantity, quote); rejects it when the visible levels hold less."""
+    got, quote = walk([lvl[:] for lvl in levels], qty, buy)
+    if got < qty - DUST:
         have = sum(lvl[1] for lvl in levels)
         raise Reject(-2020, f"Book too thin: the 20 visible levels hold {have:g} of {qty:g}; order rejected.")
+    return got, quote
 
 
 def walk(levels: list, qty: float, buy: bool, limit: float | None = None) -> tuple[float, float]:
@@ -240,10 +251,12 @@ class Paper:
         levels = book["asks" if buy else "bids"]
         if not levels:
             raise Reject(-1007, f"no {'asks' if buy else 'bids'} in the {sym} book")
+        touch, last = levels[0][0], levels[-1][0]
+        if typ == "MARKET" or (typ == "LIMIT" and (price > last if buy else price < last)):
+            got, quote = _check_depth(levels, qty, buy)  # a limit's rest would rest past liquidity we cannot see
         if not req["reduceOnly"]:
-            self._check_margin(sym, buy, qty, price or req["activationPrice"] or levels[0][0])
-        if typ == "MARKET":
-            _check_depth(levels, qty, buy)
+            ref = quote / got if typ == "MARKET" else price or req["activationPrice"] or touch
+            self._check_margin(sym, buy, qty, ref if buy else max(ref, touch))  # a sell fills at bids above its limit
         oid = self.s["nextOrderId"]
         self.s["nextOrderId"] += 1
         order = {"orderId": oid, "symbol": sym, "status": "NEW", "side": side, "type": typ,
@@ -251,7 +264,7 @@ class Paper:
                  "cumQuote": 0.0, "reduceOnly": req["reduceOnly"], "time": now, "updateTime": now}
         if typ == TRAILING:  # `extreme`: the lowest (BUY) or highest (SELL) trade price since activation
             order.update(priceRate=req["callbackRate"], activatePrice=req["activationPrice"] or 0.0,
-                         activated=req["activationPrice"] is None, extreme=None)
+                         activated=req["activationPrice"] is None, extreme=None, triggered=False)
             self.s["orders"][str(oid)] = order
             return order, []
         fills = self._take(order, levels, qty, now, price)
@@ -348,30 +361,38 @@ class Paper:
             fills.append(self._fill(sym, o["orderId"], o["side"], take, o["price"], True, now))
             self._executed(o, take, take * o["price"], now)
         for o in self.open_orders(sym):
-            if o["type"] == TRAILING and _trail(o, price):
-                fills += self._trigger(o, book, price, now)
+            if o["type"] == TRAILING and (o.get("triggered") or _trail(o, price)):
+                fills += self._fire(o, book, now, price)
         return fills
 
-    def _trigger(self, o: dict, book: dict | None, price: float, now: int) -> list[dict]:
-        buy = o["side"] == "BUY"
+    def on_book(self, sym: str, book: dict, now: int) -> list[dict]:
+        """A fresh book: fills the triggered trailing stops still waiting for liquidity."""
+        return [f for o in self.open_orders(sym) if o.get("triggered") for f in self._fire(o, book, now)]
+
+    def _fire(self, o: dict, book: dict | None, now: int, price: float | None = None) -> list[dict]:
+        """A triggered trailing stop takes what the book holds as a market order; the rest stays triggered for the
+        next book. `price`: the trade at hand, newer than the book, so no level counts as better than it. It expires
+        only when it cannot trade at all: no margin at the trigger, or no position left to reduce."""
+        buy, first = o["side"] == "BUY", not o.get("triggered")
+        o["triggered"] = True
         levels = book["asks" if buy else "bids"] if book else []
-        for lvl in levels:  # the book can be up to 100 ms older than the trade: nothing better than that trade
-            lvl[0] = max(lvl[0], price) if buy else min(lvl[0], price)
+        if price is not None:
+            for lvl in levels:
+                lvl[0] = max(lvl[0], price) if buy else min(lvl[0], price)
+        left = o["origQty"] - o["executedQty"]
         try:
-            if not levels:
-                raise Reject(-1007, f"no fresh {o['symbol']} book when the trailing stop triggered")
             if o["reduceOnly"]:
                 room = self._room(o["symbol"], buy)
                 if room <= DUST:
                     raise Reject(-2022, "ReduceOnly Order is rejected: no position left to reduce.")
-                o["origQty"] = min(o["origQty"], room)
-            else:
-                self._check_margin(o["symbol"], buy, o["origQty"], levels[0][0])
-            _check_depth(levels, o["origQty"], buy)
+                left = min(left, room)
+                o["origQty"] = round(o["executedQty"] + left, 9)
+            elif first:
+                self._check_margin(o["symbol"], buy, left, levels[0][0] if levels else price)
         except Reject as e:
             self._close(o, "EXPIRED", now, expireReason=str(e))
             return []
-        return self._take(o, levels, o["origQty"], now)
+        return self._take(o, levels, left, now) if levels else []
 
     def on_mark(self, sym: str, mark: float, rate: float, next_funding: int, now: int) -> tuple[list, list]:
         """A mark price update: settles funding when the next funding time moved on (the settlement used the rate

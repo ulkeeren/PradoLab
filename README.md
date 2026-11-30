@@ -108,12 +108,14 @@ python -m tgbot.paper margin BTCUSDT isolated                       # or cross (
 - Market orders walk the live `depth20@100ms` book: the fill price is the VWAP of the levels taken, `slippage` is that
   against the best price at arrival (USDT). An order larger than the 20 visible levels is **rejected whole**: we cannot
   price what we cannot see. On BTCUSDT those levels span only a few dollars and one side often holds under 1 BTC.
-- Limit orders take the book as taker up to their price, the rest rests. A resting order fills as maker only when a
+- Limit orders take the book as taker up to their price, the rest rests. A limit priced past the last visible level
+  must fit in the visible levels (else rejected whole, like a market order). A resting order fills as maker only when a
   public trade prints strictly through its price (no queue position), at most that trade's size, so partial fills happen.
 - Trailing stops (`TRAILING_STOP_MARKET`, `--callback-rate` 0.1-10 %, on trade prices): a BUY waits until a trade is at or
   below `--activation-price` (none: active at once), then follows the lowest trade and fires on a rebound of the callback
-  from it, filling like a market order; SELL mirrors it (trailing exit with `--reduce-only`). One that cannot fill
-  (thin book, no margin, nothing to reduce) expires with `expireReason`; `orders --all` shows it.
+  from it; SELL mirrors it (trailing exit with `--reduce-only`). A fired stop takes what the visible book holds, never
+  better than the trade that fired it, and the rest from the next books, so it does not vanish on a thin or stale book.
+  It expires (`expireReason`, see `orders --all`) only without margin at the trigger or with nothing left to reduce.
 - Fees, funding (`markPrice@1s` rate at each funding time, > 0 = paid), initial margin, the leverage tier's position
   limit and liquidation (maintenance margin of the Binance brackets in `<root>/futures/`) match the backtest engine.
 - State in `<root>/paper/`: `state.json` (rewritten atomically after every change and every 5 s; a restart resumes,
