@@ -70,6 +70,13 @@ class Market:
         return max((b["cap"] for b in self.brackets if b["max_leverage"] >= leverage), default=0.0)
 
 
+def liquidation_price(qty: float, wallet: float, rate: float, amount: float) -> float:
+    """Price P at which equity wallet + qty * P falls to the maintenance margin rate * |qty| * P - amount."""
+    if qty > 0:
+        return (-wallet - amount) / (qty * (1 - rate))
+    return (wallet + amount) / (-qty * (1 + rate))
+
+
 @dataclass
 class Trade:
     side: int  # +1 long, -1 short
@@ -144,13 +151,8 @@ class _Book:
             self.liq = None
             return
         b = self.market.bracket(abs(self.qty) * price)
-        rate, amount = self.mm = b["mmr"], b["cum"]
-        wallet = self.iso_wallet if self.isolated else self.cash
-        # equity(P) = wallet + qty * P falls to the maintenance margin rate * |qty| * P - amount
-        if self.qty > 0:
-            self.liq = (-wallet - amount) / (self.qty * (1 - rate))
-        else:
-            self.liq = (wallet + amount) / (-self.qty * (1 + rate))
+        self.mm = b["mmr"], b["cum"]
+        self.liq = liquidation_price(self.qty, self.iso_wallet if self.isolated else self.cash, *self.mm)
 
     def _close_trade(self, i, ts, px, liquidated=False):
         t = self.open

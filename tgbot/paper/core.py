@@ -1,0 +1,388 @@
+"""Paper trading core for Binance USDT-M futures: matching, fees, positions, margin, funding, liquidation. No IO.
+
+All state is one JSON-able dict (`Paper.s`), so the server persists it as is. Times are epoch ms.
+
+Matching (we see the top 20 levels and the public trades, never our place in the queue):
+- MARKET walks the current book level by level; its fill price is the VWAP of the levels it took, and `slippage` is
+  that VWAP against the best price at arrival, in USDT. An order larger than the 20 visible levels is rejected
+  whole: we cannot price what we cannot see (Binance would fill it deeper). The taken size is removed from the
+  stored book, so two orders inside one 100 ms snapshot do not take the same liquidity.
+- LIMIT that is marketable on arrival takes the book as a taker up to its price; the rest rests (GTC). A resting
+  order fills as maker at its own price only when a trade prints strictly through it (a touch is not enough: we
+  could be last in the queue), for at most that trade's quantity, so it can fill partially over several trades.
+- reduceOnly is rejected when it cannot reduce the position; its quantity is cut to the position at every fill, and
+  a resting one expires once the position is gone.
+
+Costs and risk are those of tgbot/backtest/engine.py: fees on traded notional (taker 5 bps, maker 2 bps by default);
+funding = positionAmt * mark * rate at each settlement (> 0 means paid: longs pay a positive rate); liquidation when
+the mark crosses the price where equity falls to the maintenance margin of the Binance bracket (engine
+`liquidation_price`, brackets via engine `Market`): the position is closed at that price without a trading fee and
+the remaining maintenance margin is lost (`liquidationFee`). Cross: the cross wallet plus the other cross positions'
+unrealised PnL minus their maintenance margin backs a position; isolated: only its own wallet (notional / leverage
+moved out of the cross wallet at each increase; funding is taken from it; fees from the cross wallet).
+New exposure needs initial margin (notional / leverage) from the available balance, and a position may not exceed
+the bracket limit of its leverage. Not modelled: tick and lot size, minimum notional, IOC/FOK/post-only, ADL, latency
+and queue position (TG-10).
+"""
+import math
+import re
+
+from ..backtest.engine import Market, liquidation_price
+
+SIDES = ("BUY", "SELL")
+TYPES = ("MARKET", "LIMIT")
+MARGIN_TYPES = {"ISOLATED": "isolated", "CROSSED": "cross", "CROSS": "cross"}
+DEFAULT_LEVERAGE = 20  # Binance's default for a symbol never traded
+DUST = 1e-9  # quantities are rounded to this, so that 0.003 - 0.001 - 0.002 is flat
+SYMBOL = re.compile(r"[A-Z0-9]{2,30}")
+
+
+class Reject(ValueError):
+    """A request Binance would refuse; `code` follows Binance's error codes."""
+
+    def __init__(self, code: int, msg: str):
+        super().__init__(msg)
+        self.code = code
+
+
+def new_state(balance: float) -> dict:
+    return {"balance": float(balance), "positions": {}, "orders": {}, "marks": {}, "nextOrderId": 1,
+            "nextTradeId": 1, "fees": 0.0, "funding": 0.0, "realizedPnl": 0.0, "liquidationFees": 0.0,
+            "liquidations": 0}
+
+
+def parse_symbol(v) -> str:
+    sym = str(v or "").upper()
+    if not SYMBOL.fullmatch(sym):
+        raise Reject(-1121, f"Invalid symbol {v!r}.")
+    return sym
+
+
+def _positive(params: dict, key: str) -> float:
+    try:
+        v = float(params[key])
+    except KeyError:
+        raise Reject(-1102, f"Mandatory parameter '{key}' was not sent.") from None
+    except (TypeError, ValueError):
+        raise Reject(-1100, f"Illegal characters found in parameter '{key}'.") from None
+    if not (math.isfinite(v) and v > 0):
+        raise Reject(-1100, f"'{key}' must be a positive number, got {params[key]!r}.")
+    return v
+
+
+def parse_order(params: dict) -> dict:
+    """Validated order request from Binance-style string parameters."""
+    side, typ = str(params.get("side", "")).upper(), str(params.get("type", "")).upper()
+    if side not in SIDES:
+        raise Reject(-1100, f"side must be one of {SIDES}.")
+    if typ not in TYPES:
+        raise Reject(-1116, f"type must be one of {TYPES}.")
+    if typ == "MARKET" and params.get("price") not in (None, ""):
+        raise Reject(-1106, "Parameter 'price' sent when not required.")
+    if str(params.get("timeInForce", "GTC")).upper() != "GTC":
+        raise Reject(-1115, "Only timeInForce=GTC is supported.")
+    reduce = str(params.get("reduceOnly", "false")).lower()
+    if reduce not in ("true", "false"):
+        raise Reject(-1100, "reduceOnly must be true or false.")
+    return {"symbol": parse_symbol(params.get("symbol")), "side": side, "type": typ,
+            "quantity": _positive(params, "quantity"), "price": _positive(params, "price") if typ == "LIMIT" else None,
+            "reduceOnly": reduce == "true"}
+
+
+def walk(levels: list, qty: float, buy: bool, limit: float | None = None) -> tuple[float, float]:
+    """Take up to `qty` from `levels` ([[price, size], ...], best first), never past `limit`; removes what it took.
+    Returns (quantity, quote)."""
+    got = quote = 0.0
+    for lvl in levels:
+        if got >= qty - DUST or (limit is not None and (lvl[0] > limit if buy else lvl[0] < limit)):
+            break
+        take = min(lvl[1], qty - got)
+        got += take
+        quote += take * lvl[0]
+        lvl[1] -= take
+    levels[:] = [lvl for lvl in levels if lvl[1] > DUST]
+    return got, quote
+
+
+class Paper:
+    def __init__(self, state: dict, brackets: dict | None = None, taker_bps: float = 5.0, maker_bps: float = 2.0):
+        self.s = state
+        self.brackets = brackets or {}  # {SYMBOL: tiers}, tgbot.record.futures.load_brackets
+        self.taker, self.maker = taker_bps / 1e4, maker_bps / 1e4
+        self._markets: dict[str, Market] = {}
+
+    # --- views -------------------------------------------------------------------------------------------------
+    def market(self, sym: str) -> Market:
+        if sym not in self._markets:
+            self._markets[sym] = Market(brackets=self.brackets.get(sym, []))
+        return self._markets[sym]
+
+    def pos(self, sym: str) -> dict:
+        if sym not in self.s["positions"]:
+            self.s["positions"][sym] = {"positionAmt": 0.0, "entryPrice": 0.0, "leverage": DEFAULT_LEVERAGE,
+                                        "marginType": "cross", "isolatedWallet": 0.0}
+        return self.s["positions"][sym]
+
+    def mark(self, sym: str) -> float:
+        m = self.s["marks"].get(sym)
+        return m["markPrice"] if m else self.pos(sym)["entryPrice"]
+
+    def _open(self):
+        return [(sym, p) for sym, p in self.s["positions"].items() if p["positionAmt"]]
+
+    def symbols(self) -> set[str]:
+        """Symbols that need market data: open positions and open orders."""
+        return {sym for sym, _ in self._open()} | {o["symbol"] for o in self.s["orders"].values()}
+
+    def _upnl(self, sym: str, p: dict) -> float:
+        return p["positionAmt"] * (self.mark(sym) - p["entryPrice"])
+
+    def _maint(self, sym: str, p: dict, price: float | None = None) -> tuple[float, dict]:
+        """(maintenance margin, bracket) of the position at `price` (default: the mark)."""
+        notional = abs(p["positionAmt"]) * (self.mark(sym) if price is None else price)
+        b = self.market(sym).bracket(notional)
+        return max(b["mmr"] * notional - b["cum"], 0.0), b
+
+    def liquidation(self, sym: str) -> float | None:
+        p = self.s["positions"].get(sym)
+        if not p or not p["positionAmt"]:
+            return None
+        q = p["positionAmt"]
+        if p["marginType"] == "isolated":
+            wallet = p["isolatedWallet"]
+        else:  # Binance's cross formula: the other cross positions are held at their marks
+            wallet = self.s["balance"] + sum(self._upnl(o, op) - self._maint(o, op)[0] for o, op in self._open()
+                                             if o != sym and op["marginType"] == "cross")
+        b = self._maint(sym, p)[1]
+        px = liquidation_price(q, wallet - q * p["entryPrice"], b["mmr"], b["cum"])
+        return px if px > 0 else None
+
+    def available(self) -> float:
+        cross = [(sym, p) for sym, p in self._open() if p["marginType"] == "cross"]
+        upnl = sum(self._upnl(sym, p) for sym, p in cross)
+        im = sum(abs(p["positionAmt"]) * self.mark(sym) / p["leverage"] for sym, p in cross)
+        # shortcut: every non-reduce-only open order reserves margin, also one that would reduce a position
+        om = sum((o["origQty"] - o["executedQty"]) * o["price"] / self.pos(o["symbol"])["leverage"]
+                 for o in self.s["orders"].values() if not o["reduceOnly"])
+        return self.s["balance"] + upnl - im - om
+
+    def positions(self) -> list[dict]:
+        out = []
+        for sym, p in self._open():
+            liq = self.liquidation(sym)
+            out.append({"symbol": sym, "positionAmt": p["positionAmt"], "entryPrice": p["entryPrice"],
+                        "markPrice": self.mark(sym), "unRealizedProfit": self._upnl(sym, p),
+                        "liquidationPrice": liq or 0.0, "leverage": p["leverage"], "marginType": p["marginType"],
+                        "isolatedWallet": p["isolatedWallet"], "notional": p["positionAmt"] * self.mark(sym),
+                        "maintMargin": self._maint(sym, p)[0]})
+        return out
+
+    def account(self) -> dict:
+        pos = self.positions()
+        wallet = self.s["balance"] + sum(p["isolatedWallet"] for p in pos)
+        upnl = sum(p["unRealizedProfit"] for p in pos)
+        return {"totalWalletBalance": wallet, "crossWalletBalance": self.s["balance"],
+                "totalUnrealizedProfit": upnl, "totalMarginBalance": wallet + upnl,
+                "availableBalance": max(self.available(), 0.0), "totalMaintMargin": sum(p["maintMargin"] for p in pos),
+                **{k: self.s[k] for k in ("realizedPnl", "fees", "funding", "liquidationFees", "liquidations")}}
+
+    def open_orders(self, sym: str | None = None) -> list[dict]:
+        return [o for o in self.s["orders"].values() if sym is None or o["symbol"] == sym]
+
+    # --- requests ----------------------------------------------------------------------------------------------
+    def place(self, req: dict, book: dict, now: int) -> tuple[dict, list[dict]]:
+        """`req` from parse_order, `book` {"bids", "asks"} best first. Returns (order, fills); raises Reject."""
+        sym, side, qty, price = req["symbol"], req["side"], req["quantity"], req["price"]
+        buy = side == "BUY"
+        q = self.pos(sym)["positionAmt"]
+        if req["reduceOnly"]:
+            if q * (1 if buy else -1) >= 0:
+                raise Reject(-2022, "ReduceOnly Order is rejected: it would not reduce the position.")
+            qty = min(qty, abs(q))
+        levels = book["asks" if buy else "bids"]
+        if not levels:
+            raise Reject(-1007, f"no {'asks' if buy else 'bids'} in the {sym} book")
+        touch = levels[0][0]
+        if not req["reduceOnly"]:
+            self._check_margin(sym, buy, qty, price or touch)
+        if req["type"] == "MARKET" and walk([lvl[:] for lvl in levels], qty, buy)[0] < qty - DUST:
+            have = sum(lvl[1] for lvl in levels)
+            raise Reject(-2020, f"Book too thin: the 20 visible levels hold {have:g} of {qty:g}; order rejected.")
+        oid = self.s["nextOrderId"]
+        self.s["nextOrderId"] += 1
+        order = {"orderId": oid, "symbol": sym, "status": "NEW", "side": side, "type": req["type"],
+                 "timeInForce": "GTC", "origQty": qty, "price": price or 0.0, "avgPrice": 0.0, "executedQty": 0.0,
+                 "cumQuote": 0.0, "reduceOnly": req["reduceOnly"], "time": now, "updateTime": now}
+        got, quote = walk(levels, qty, buy, price)
+        fills = []
+        if got > DUST:
+            fills.append(self._fill(sym, oid, side, got, round(quote / got, 8), False, now, touch))  # no float noise
+            self._executed(order, got, quote, now)
+        if order["status"] != "FILLED":  # only a limit gets here: the rest rests
+            self.s["orders"][str(oid)] = order
+        return order, fills
+
+    def _check_margin(self, sym: str, buy: bool, qty: float, price: float):
+        p = self.pos(sym)
+        q, lev = p["positionAmt"], p["leverage"]
+        dq = qty if buy else -qty
+        opened = qty - (min(qty, abs(q)) if q * dq < 0 else 0.0)
+        if opened <= DUST:
+            return
+        need, avail = opened * price / lev, self.available()
+        if need > avail:
+            raise Reject(-2019, f"Margin is insufficient: needs {need:.2f} USDT at {lev}x, available {avail:.2f}.")
+        cap = self.market(sym).max_notional(lev)
+        if abs(q + dq) * price > cap:
+            raise Reject(-2027, f"Exceeded the maximum allowable position at current leverage: {cap:,.0f} USDT "
+                                f"at {lev}x.")
+
+    def cancel(self, sym: str, order_id, now: int) -> dict:
+        o = self.s["orders"].get(str(order_id))
+        if o is None or o["symbol"] != sym:
+            raise Reject(-2011, f"Unknown order sent: {sym} {order_id}.")
+        del self.s["orders"][str(order_id)]
+        o.update(status="CANCELED", updateTime=now)
+        return o
+
+    def set_leverage(self, sym: str, leverage) -> dict:
+        try:
+            lev = int(leverage)
+        except (TypeError, ValueError):
+            raise Reject(-4028, f"Leverage {leverage!r} is not valid.") from None
+        tiers = self.brackets.get(sym)
+        top = tiers[0]["max_leverage"] if tiers else 125
+        if not 1 <= lev <= top:
+            raise Reject(-4028, f"Leverage {lev} is not valid: {sym} allows 1..{top}.")
+        p = self.pos(sym)
+        cap = self.market(sym).max_notional(lev)
+        if abs(p["positionAmt"]) * self.mark(sym) > cap:
+            raise Reject(-2027, f"The position is larger than {cap:,.0f} USDT, the limit at {lev}x.")
+        p["leverage"] = lev
+        return {"symbol": sym, "leverage": lev, "maxNotionalValue": cap if math.isfinite(cap) else None}
+
+    def set_margin_type(self, sym: str, margin_type) -> dict:
+        mt = MARGIN_TYPES.get(str(margin_type).upper())
+        if mt is None:
+            raise Reject(-1100, "marginType must be ISOLATED or CROSSED.")
+        p = self.pos(sym)
+        if p["positionAmt"] or self.open_orders(sym):
+            raise Reject(-4048, "Margin type cannot be changed if there exists position or open orders.")
+        p["marginType"] = mt
+        return {"code": 200, "msg": "success", "symbol": sym, "marginType": mt}
+
+    # --- market data -------------------------------------------------------------------------------------------
+    def on_trade(self, sym: str, price: float, qty: float, now: int) -> list[dict]:
+        """A public trade: fills resting orders it printed strictly through, best price first, up to its size."""
+        fills, left = [], qty
+        orders = sorted(self.open_orders(sym), key=lambda o: -o["price"] if o["side"] == "BUY" else o["price"])
+        for o in orders:
+            buy = o["side"] == "BUY"
+            if left <= DUST or not (price < o["price"] if buy else price > o["price"]):
+                continue
+            take = min(o["origQty"] - o["executedQty"], left)
+            if o["reduceOnly"]:
+                q = self.pos(sym)["positionAmt"]
+                room = abs(q) if q * (1 if buy else -1) < 0 else 0.0
+                if room <= DUST:
+                    del self.s["orders"][str(o["orderId"])]
+                    o.update(status="EXPIRED", updateTime=now)
+                    continue
+                take = min(take, room)
+            left -= take
+            fills.append(self._fill(sym, o["orderId"], o["side"], take, o["price"], True, now))
+            self._executed(o, take, take * o["price"], now)
+        return fills
+
+    def on_mark(self, sym: str, mark: float, rate: float, next_funding: int, now: int) -> tuple[list, list]:
+        """A mark price update: settles funding when the next funding time moved on (the settlement used the rate
+        published just before it), then liquidates what the new mark crossed. Returns (funding events, fills)."""
+        prev = self.s["marks"].get(sym)
+        events = []
+        # shortcut: settlements missed while the server was down are charged once at the last rate seen; upgrade:
+        # GET /fapi/v1/fundingRate for the gap
+        if prev and next_funding > prev["nextFundingTime"]:
+            p = self.s["positions"].get(sym)
+            if p and p["positionAmt"]:
+                pay = p["positionAmt"] * mark * prev["fundingRate"]  # > 0: paid
+                if p["marginType"] == "isolated":
+                    p["isolatedWallet"] -= pay
+                else:
+                    self.s["balance"] -= pay
+                self.s["funding"] += pay
+                events.append({"symbol": sym, "positionAmt": p["positionAmt"], "markPrice": mark,
+                               "fundingRate": prev["fundingRate"], "funding": pay, "time": prev["nextFundingTime"]})
+        self.s["marks"][sym] = {"markPrice": mark, "fundingRate": rate, "nextFundingTime": next_funding, "time": now}
+        return events, self._liquidate_crossed(now)
+
+    def _liquidate_crossed(self, now: int) -> list[dict]:
+        fills = []
+        hit = True
+        while hit:  # a cross liquidation moves the other cross positions' liquidation prices
+            hit = False
+            for sym, p in self._open():
+                liq = self.liquidation(sym)
+                if liq is not None and (self.mark(sym) - liq) * p["positionAmt"] <= 0:
+                    fills.append(self._liquidate(sym, p, liq, now))
+                    hit = True
+                    break
+        return fills
+
+    def _liquidate(self, sym: str, p: dict, px: float, now: int) -> dict:
+        for o in self.open_orders(sym):
+            self.cancel(sym, o["orderId"], now)
+        lost = self._maint(sym, p, px)[0]  # what is left of the margin at the liquidation price: the clearance fee
+        q = p["positionAmt"]
+        fill = self._fill(sym, None, "SELL" if q > 0 else "BUY", abs(q), px, False, now, fee_rate=0.0)
+        self.s["balance"] -= lost
+        self.s["liquidationFees"] += lost
+        self.s["liquidations"] += 1
+        fill.update(liquidation=True, liquidationFee=lost)
+        return fill
+
+    # --- accounting --------------------------------------------------------------------------------------------
+    def _executed(self, o: dict, qty: float, quote: float, now: int):
+        o["executedQty"] = round(o["executedQty"] + qty, 9)
+        o["cumQuote"] += quote
+        o["avgPrice"] = o["cumQuote"] / o["executedQty"]
+        o["status"] = "FILLED" if o["executedQty"] >= o["origQty"] - DUST else "PARTIALLY_FILLED"
+        o["updateTime"] = now
+        if o["status"] == "FILLED":
+            self.s["orders"].pop(str(o["orderId"]), None)
+
+    def _fill(self, sym, order_id, side, qty, price, maker, now, touch=None, fee_rate=None) -> dict:
+        p = self.pos(sym)
+        q, entry, iso = p["positionAmt"], p["entryPrice"], p["marginType"] == "isolated"
+        dq = qty if side == "BUY" else -qty
+        rate = (self.maker if maker else self.taker) if fee_rate is None else fee_rate
+        fee = qty * price * rate
+        closed = min(qty, abs(q)) if q * dq < 0 else 0.0
+        realized = closed * (price - entry) * (1 if q > 0 else -1) if closed else 0.0
+        if closed and iso:  # the closed share of the isolated wallet goes back to the cross wallet
+            released = p["isolatedWallet"] * closed / abs(q)
+            p["isolatedWallet"] -= released
+            self.s["balance"] += released
+        opened = qty - closed
+        new_q = round(q + dq, 9) + 0.0  # + 0.0: no -0.0
+        if opened > DUST:
+            p["entryPrice"] = price if closed or not q else (abs(q) * entry + opened * price) / (abs(q) + opened)
+            if iso:
+                margin = opened * price / p["leverage"]
+                p["isolatedWallet"] += margin
+                self.s["balance"] -= margin
+        if not new_q:
+            p["entryPrice"] = 0.0
+            self.s["balance"] += p["isolatedWallet"]
+            p["isolatedWallet"] = 0.0
+        p["positionAmt"] = new_q
+        self.s["balance"] += realized - fee
+        self.s["fees"] += fee
+        self.s["realizedPnl"] += realized
+        tid = self.s["nextTradeId"]
+        self.s["nextTradeId"] += 1
+        fill = {"id": tid, "orderId": order_id, "symbol": sym, "side": side, "price": price, "qty": qty,
+                "quoteQty": qty * price, "commission": fee, "commissionAsset": "USDT", "realizedPnl": realized,
+                "maker": maker, "time": now}
+        if touch is not None:
+            fill.update(touchPrice=touch, slippage=round((price - touch) * dq, 8) + 0.0)  # > 0: cost against the best price
+        return fill

@@ -7,6 +7,7 @@ MODULES = [
     "tgbot.main", "tgbot.supervisor", "tgbot.ctl", "tgbot.control", "tgbot.refresh", "tgbot.feed",
     "tgbot.record.__main__", "tgbot.record.meta", "tgbot.record.vision", "tgbot.replay.__main__",
     "tgbot.backtest.__main__", "tgbot.backtest.market", "tgbot.record.futures", "tgbot.ui.__main__",
+    "tgbot.paper.__main__",
 ]
 
 
