@@ -84,6 +84,7 @@ class Service:
         self.routes = {
             ("POST", "/fapi/v1/order"): self.order,
             ("DELETE", "/fapi/v1/order"): self.cancel,
+            ("GET", "/fapi/v1/order"): self.query_order,
             ("GET", "/fapi/v1/openOrders"): self.open_orders,
             ("GET", "/fapi/v2/positionRisk"): lambda _: self._read(self.paper.positions),
             ("GET", "/fapi/v2/account"): lambda _: self._read(self.paper.account),
@@ -190,6 +191,13 @@ class Service:
 
     def fills(self, params: dict) -> list:
         return self._log("fills.jsonl", params)[-_limit(params):]
+
+    def query_order(self, params: dict) -> dict:
+        oid = str(params.get("orderId"))  # shortcut: looks at the last 1000 orders only
+        for o in self.all_orders({"symbol": params.get("symbol"), "limit": 1000})[::-1]:
+            if str(o["orderId"]) == oid:
+                return o
+        raise Reject(-2013, "Order does not exist.")
 
     def all_orders(self, params: dict) -> list:
         """Open orders and the ones that left the book (orders.jsonl), oldest first."""

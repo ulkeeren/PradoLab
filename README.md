@@ -124,6 +124,36 @@ python -m tgbot.paper margin BTCUSDT isolated                       # or cross (
 - Not modelled: tick/lot size, minimum notional, IOC/FOK/post-only, ADL, latency and queue position (TG-10). Funding
   settlements missed while the server is down are charged once, at the last rate it saw.
 
+## Execution layer and testnet
+
+`tgbot/exec/` puts the paper server and Binance USDⓈ-M futures **testnet** behind one interface (`place`, `cancel`,
+`order`, `open_orders`, `positions`, `account`; fills arrive on a queue). Live trading is not wired up: the client
+refuses every host except the testnet's (`demo-fapi.binance.com`, `testnet.binancefuture.com`) and the local paper
+server, and keys only ever go to a testnet host.
+
+```bash
+$env:BINANCE_TESTNET_API_KEY = "..."; $env:BINANCE_TESTNET_API_SECRET = "..."   # testnet keys only, never mainnet
+python -m tgbot.exec status                          # paper server up? testnet keys set and accepted?
+python -m tgbot.exec probe --symbol BTCUSDT          # public testnet endpoints, no keys: time, exchangeInfo, depth
+python -m tgbot.exec ladder --backend paper --root E:\tgdata --symbol BTCUSDT --sizes 0.002,0.02,0.2,1
+python -m tgbot.exec report --root E:\tgdata [--backend testnet] [--symbol ORDIUSDT] [--slippage-bps 1]
+```
+
+- Signed requests: HMAC-SHA256, `recvWindow` 5000, `timestamp` on the server clock (offset from `/fapi/v1/time`,
+  resynced on -1021; this PC ran 3.5 s behind). Rate limits come from exchangeInfo (testnet: 6000 weight/min);
+  used weight and order count are read from every reply and the client waits for the next window near a limit.
+  429 and 503 "Service Unavailable" back off and retry; a 418 ban blocks every request until it ends; an unknown
+  outcome (timeout, 503 "Unknown error") is never resent. Error codes map to typed errors (`InsufficientMargin`,
+  `OrderRejected`, `UnknownOrder`, `RateLimited`, `ClockSkew`, `AuthError`, `ExecutionUnknown`...).
+- Fills: testnet from the user-data stream (listenKey kept alive every 30 min, recreated on -1125); paper by polling
+  `userTrades`. Keys are read from the environment only and never logged; without them the testnet backend says it
+  is disabled and everything else works.
+- `ladder` sends a market BUY and a reduce-only market SELL per size and records the depth20 book seen at send, the
+  latency and the fills in `<root>/exec/<backend>.jsonl`. `report` compares, per symbol and size bucket (notional,
+  and % of the best level's quantity), the engine's flat `--slippage-bps`, walking that book snapshot, and the fills.
+- The testnet book is thin and unrealistic (BTCUSDT: 0.005 BTC at the best bid, thousands of BTC spread over $100),
+  so testnet slippage is not live slippage: testnet checks signing, fills and latency, not costs.
+
 ## Record and replay
 
 ```bash
