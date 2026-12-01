@@ -148,12 +148,12 @@ def test_cross_puts_the_whole_account_behind_every_leg():
     assert cross.pnl[-1].sum() == pytest.approx(-10_000)
 
 
-def test_metrics_include_dsr_and_exposure():
+def test_metrics_include_psr_and_exposure():
     rng = np.random.default_rng(3)
     p = 100 * np.exp(np.cumsum(rng.normal(0, 0.01, (300, 2)), axis=0))
     res = run([p[:, 0], p[:, 1]], [0.5, -0.5], fee_bps=5, slippage_bps=1)
     m = res.metrics
-    assert 0 <= m["dsr"] <= 1 and math.isfinite(m["sharpe"])
+    assert 0 <= m["psr"] <= 1 and "dsr" not in m and math.isfinite(m["sharpe"])  # one trial: deflate in the caller
     assert m["total_return"] == pytest.approx(res.equity[-1] / 10_000 - 1)
     assert m["fees"] == pytest.approx(sum(leg["fees"] for leg in res.legs))
     assert res.pnl[-1].sum() == pytest.approx(res.equity[-1] - 10_000)
@@ -168,3 +168,102 @@ def test_grid_prices_puts_each_symbol_on_one_minute_grid(tmp_path):
     t, price = grid_prices(tmp_path, EX, ["A", "B"], None, None, 60)
     assert t.tolist() == [T0 + k * m + m - 1 for k in range(4)]
     np.testing.assert_array_equal(price, [[100, np.nan], [101, 51], [np.nan, 52], [103, np.nan]])
+
+
+# --- margin at the fill, stale prices, row-wise resizing (TG-6 review) --------------------------------------------
+
+BRACKETS = [{"cap": 5_000, "mmr": 0.01, "cum": 0.0, "max_leverage": 50},
+            {"cap": 20_000, "mmr": 0.025, "cum": 75.0, "max_leverage": 20},
+            {"cap": 100_000, "mmr": 0.05, "cum": 575.0, "max_leverage": 10}]
+
+
+def test_isolated_legs_cannot_borrow_another_legs_unrealised_profit():
+    """A opens at 5x isolated and rises 40%, then B is added. B and A's top-up may only use the free wallet (5,000),
+    not A's profit, which stays locked in A until realised: both are cut to it, and when both legs are liquidated the
+    account ends at 0 with the per-leg PnL adding up."""
+    a, b = [100, 100, 140, 140, 80], [100, 100, 100, 100, 125]
+    res = run([a, b], [[0.5, 0], [0.5, 0], [0.5, -0.5], [0.5, -0.5], [0.5, -0.5]], leverage=5, margin="isolated")
+    f = 5000 / 13000  # free wallet / margin wanted (A +3,000 to reach 50,000 notional, B 10,000)
+    assert [leg["orders_capped"] for leg in res.legs] == [1, 1]
+    assert [leg["liquidations"] for leg in res.legs] == [1, 1]
+    assert res.legs[1]["pnl"] == pytest.approx(-10_000 * f)  # B loses its margin and no more
+    assert res.legs[0]["pnl"] == pytest.approx(-(5000 + 3000 * f))  # A its margin, and its locked profit with it
+    assert res.equity[-1] == pytest.approx(0, abs=1e-6) and res.metrics["ruined"]
+    np.testing.assert_allclose(res.pnl.sum(axis=1), res.equity - 10_000, atol=1e-6)
+
+
+def test_cross_check_waits_while_a_held_leg_has_no_price():
+    """B has no price at bar 2. Marking it at its old price while A is marked fresh shows an 18% loss on 10x that is
+    not there (both fell). The check waits for a bar where every held leg is priced; the stale bar is flagged."""
+    res = run([[100, 100, 82, 82], [100, 100, math.nan, 82]], [0.5, -0.5], leverage=10)
+    assert res.metrics["liquidations"] == 0 and res.metrics["stale_bars"] == 1
+    assert res.equity[-1] == pytest.approx(10_000)
+
+
+def test_a_target_change_resizes_every_priced_leg_on_the_same_equity():
+    a, b = [100, 100, 200, 200], [100, 100, 100, 100]
+    res = run([a, b], [[0.5, -0.5], [0.5, -0.5], [0.5, -0.49], [0.5, -0.49]])
+    assert res.notional[-1].tolist() == pytest.approx([7_500, -7_350])  # A re-sized too, not left at 10,000
+
+
+def test_rebalance_threshold_brings_drifted_legs_back_to_their_weights():
+    a, b = [100, 100, 150, 150], [100.0] * 4
+    drift = run([a, b], [0.4, -0.4], leverage=2)
+    held = run([a, b], [0.4, -0.4], leverage=2, rebalance=0.05)
+    assert drift.notional[-1].sum() / drift.equity[-1] == pytest.approx(4_000 / 14_000)  # long-biased by the drift
+    assert held.notional[-1].tolist() == pytest.approx([11_200, -11_200])  # 0.8 x 14,000 each again
+
+
+def test_margin_is_checked_at_the_fill():
+    """A's exit waits for a price while B's entry fills: at 1x B gets only the margin A does not hold, the rest once A
+    is closed."""
+    res = run([[100, 100, math.nan, 100, 100], [100.0] * 5], [[0.9, 0], [0, 0.9], [0, 0.9], [0, 0.9], [0, 0.9]])
+    assert res.notional[2].tolist() == pytest.approx([9_000, 1_000]) and res.legs[1]["orders_capped"] == 1
+    assert res.notional[3].tolist() == pytest.approx([0, 9_000])
+
+
+def test_brackets_cap_and_refuse_per_leg():
+    first_5x = Market(brackets=[{"cap": 50_000, "mmr": 0.02, "cum": 0.0, "max_leverage": 5}])
+    res = run([[100.0] * 3, [100.0] * 3], [0.5, -0.5], leverage=20,
+              markets={"A": Market(brackets=BRACKETS), "B": first_5x})
+    a, b = res.legs
+    assert (a["orders_capped"], a["orders_rejected"], b["orders_capped"], b["orders_rejected"]) == (1, 0, 0, 1)
+    assert res.notional[-1].tolist() == pytest.approx([20_000, 0])  # A cut to the last tier allowing 20x
+
+
+@pytest.mark.parametrize("price, liquidated", [(94.2, False), (94.1, True)])
+def test_cross_maintenance_margin_uses_the_tier_amount(price, liquidated):
+    """10x, 100,000 notional in tier 3 (5%, amount 575): equity 1000p - 90,000 meets 50p - 575 at p = 94.13; without
+    the amount it would be 94.74."""
+    res = backtest_legs(grid(3), ["A"], np.array([[100.0], [100.0], [price]]), np.ones((3, 1)), fee_bps=0,
+                        slippage_bps=0, leverage=10, markets={"A": Market(brackets=BRACKETS)})
+    assert res.metrics["liquidations"] == int(liquidated)
+
+
+@pytest.mark.parametrize("rate, liquidated", [(0.0, False), (0.04, True)])
+def test_isolated_funding_moves_the_liquidation_price(rate, liquidated):
+    """5x isolated long of 25,000: liquidation at 82.05. Paying 1,000 of funding out of its 5,000 margin moves it to
+    86.15, so a drop to 85 liquidates; the leg then has lost exactly its margin."""
+    m = Market(funding_known=True)
+    m.funding_ts, m.funding_rate, m.funding_mark = np.array([2 * DT]), np.array([rate]), np.array([100.0])
+    res = backtest_legs(grid(4), ["A"], np.array([[100.0], [100], [100], [85]]), np.full((4, 1), 0.5), fee_bps=0,
+                        slippage_bps=0, leverage=5, margin="isolated", markets={"A": m})
+    assert res.metrics["liquidations"] == int(liquidated)
+    assert res.legs[0]["pnl"] == pytest.approx(-5_000 if liquidated else -15 * 250)
+
+
+def test_partial_reduction_and_flip_keep_per_leg_pnl():
+    a = [100, 100, 110, 110, 120, 100]
+    w = [[0.5, -0.5], [0.25, -0.5], [-0.5, -0.5], [-0.5, -0.5], [-0.5, -0.5], [-0.5, -0.5]]
+    res = run([a, [100.0] * 6], w)
+    q = 5_250 / 110  # the short opened at bar 3 on equity 10,500
+    assert res.pnl[:, 0].tolist() == pytest.approx([0, 0, 500, 500, 500 - 10 * q, 500 + 10 * q])
+    np.testing.assert_allclose(res.pnl[:, 1], 0, atol=1e-9)
+    np.testing.assert_allclose(res.pnl.sum(axis=1), res.equity - 10_000, atol=1e-9)
+
+
+def test_rebalancing_with_no_free_margin_only_reduces():
+    """10x cross: A falls 5% while B has no price (marked at 100). Equity 7,500 against 9,750 of initial margin, so
+    the free margin is negative; the rebalance can only cut A to 0.5 x 10 x 7,500 and must not need any margin."""
+    res = run([[100, 100, 95], [100, 100, math.nan]], [0.5, -0.5], leverage=10, rebalance=0.0)
+    assert res.notional[-1].tolist() == pytest.approx([37_500, -50_000]) and res.metrics["orders_capped"] == 0

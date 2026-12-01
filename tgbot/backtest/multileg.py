@@ -1,35 +1,53 @@
 """Multi-leg backtest: target weights on an aligned T x N price panel, all legs in one USDT-M account.
 
 Input: `t[T]` (ms, ascending), `symbols[N]`, `price[T x N]` (NaN while a symbol is not tradable) and `weights[T x N]`,
-the strategy's targets after seeing bar i (rows of a pairs, basket or beta-neutral strategy). `weights[i, k]` is the
-share of account equity put up as margin for leg k, sign = side; its notional is |w| * leverage * equity at the fill.
-A row's |weights| add up to at most 1 (the total initial margin fits in the account). As in the single-leg engine
-(engine.py, which this mirrors and does not change): a target is filled at the next bar's price, i.e. on information the
-strategy had; a leg is resized only when its target changes and its quantity is held in between; a flip is a close
-then an open. Legs closed or flipped in a bar are closed first, then every new size is based on the equity after those
-closes, so the order of the legs does not matter. With one leg and bars whose open is the close the results equal the
-single-leg engine's (tests/test_multileg.py checks this on every strategy).
+the strategy's targets after seeing grid point i (rows of a pairs, basket or beta-neutral strategy). `weights[i, k]`
+is the share of account equity put up as margin for leg k, sign = side; its notional is |w| * leverage * equity. A
+row's |weights| add up to at most 1.
 
-Costs per leg, as in engine.py: `fee_bps` and `slippage_bps` on every fill's notional, funding at each settlement of
-the leg's symbol (`markets`, see market.load_markets) on notional at the settlement's mark price (the leg's last price
-when unknown), applied to the position held before the bar's fill.
+Fills: a target row is filled at the next grid point's price, a full grid step after the signal (the single-leg
+engine fills at the next bar's open, the first trade after it). When any target of a row changes, every leg priced
+there is resized to its weight on the same equity: closes and flips first, then reductions, then increases. So hedge
+ratios hold at every change and the order of the legs does not matter. In between, quantities are held and weights
+drift with prices. `rebalance=x` also resizes the row when a held leg's notional / equity is more than x from its
+target (0 = at every grid point). A liquidated leg stays flat until its own target changes. With one leg on bars
+whose open is the close, the results equal the single-leg engine's (tests check every strategy).
 
-Untradable (NaN) prices: a leg is not filled while its price is NaN; the latest target is filled at its next price.
-Equity and liquidation checks use each leg's last known price, so a leg that stops trading stays open at its last
-price (delisting settlement is not modelled).
+Margin at the fill: Binance refuses orders the account cannot margin. Increases are cut, all by the same share and
+counted in `orders_capped`, to the margin left after the bar's closes and reductions:
+- cross: equity minus every position's initial margin (notional / leverage at its last price);
+- isolated: the wallet not locked in a leg's margin. An isolated leg's unrealised profit stays in that leg until
+  it is realised.
+Position limits of the leverage tier work as in engine.py.
 
-Margin and liquidation, checked at every bar's prices before and after its fills:
+Costs per leg, as in engine.py:
+- `fee_bps` and `slippage_bps` on every fill's notional;
+- funding at each settlement of the leg's symbol (`markets`, see market.load_markets) at its mark price, or at the
+  leg's last price when the mark is unknown. A settlement between two grid points hits the position held before the
+  fill at the later one.
+
+Untradable (NaN) prices: a leg is not filled while its price is NaN; its latest target is filled at its next price.
+Equity marks it at its last price (a leg that stops trading stays open there; delisting is not modelled).
+`stale_bars` counts the grid points where a held leg was marked that way, since their returns are not real ones.
+
+Margin and liquidation are checked at every grid point, before and after its fills:
 - cross: one wallet. The account is liquidated when its equity (wallet + every leg's unrealised PnL) falls to the
-  sum of the legs' maintenance margins (each from its own Binance bracket at its current notional). All legs are
-  closed at the bar's prices and what is left of the equity goes as the clearance fee, so the account ends at 0; a
-  gap below 0 is the insurance fund's. A winning leg's profit backs a losing one, so a hedge whose legs offset is not
-  liquidated by a move that would take out either leg alone, but when the hedge itself loses, everything goes.
-  Binance may liquidate large positions in steps; that is not modelled (shortcut: all legs at once).
-- isolated: each leg has its own margin, notional / leverage at its last fill, and its own liquidation price as in
-  engine.py. A liquidated leg loses that margin and nothing more; the other legs stay open, now unhedged. The leg
-  stays flat until its target changes.
-Shortcut: liquidation is checked on the panel's prices only, not on wicks between them (fewer liquidations than
-reality); use a finer grid when that matters. Not modelled: partial fills, lot sizes, ADL, multi-asset margin.
+  sum of the legs' maintenance margins, each from its own Binance bracket at its current notional.
+  - All legs are closed at the grid prices, and what is left of the equity goes as the clearance fee, so the
+    account ends at 0. A gap below 0 is the insurance fund's.
+  - A winning leg's profit backs a losing one, so a hedge whose legs offset survives a move that would take out
+    either leg alone. When the hedge itself loses, everything goes.
+  - The check waits while a held leg has no price (a stale mark next to fresh ones shows losses that are not there).
+  - Binance may liquidate large positions in steps; that is not modelled (shortcut: all legs at once).
+- isolated: each leg has its own margin.
+  - Notional / leverage is added at each increase, scaled down with the position at each reduction (the realised
+    PnL goes to the wallet), and reduced by the funding the leg pays.
+  - Its liquidation price is computed as in engine.py and checked on the leg's own fresh prices.
+  - A liquidated leg loses its margin and nothing more; the other legs stay open, now unhedged.
+
+Shortcut: liquidation is checked on the grid prices only, not on wicks between them, and mark-price candles in
+`markets` are not used (fewer liquidations than reality); use a finer grid when that matters. Not modelled: partial
+fills, lot sizes, ADL, multi-asset margin.
 """
 import argparse
 import math
@@ -72,14 +90,18 @@ class _Legs:
     def _fill(self, k, dq, price):
         px = price * (1 + self.slip) if dq > 0 else price * (1 - self.slip)
         fee = abs(dq) * px * self.fee
+        q0 = self.qty[k]
         self.cash -= dq * px + fee
         self.cf[k] -= dq * px + fee
         self.qty[k] += dq
         self.fees[k] += fee
         self.slippage[k] += abs(dq) * price * self.slip
         self.traded[k] += abs(dq) * px
-        if self.isolated:  # margin re-based at this fill: notional / leverage
-            self.iso[k] = abs(self.qty[k]) * px / self.leverage - self.qty[k] * px
+        if self.isolated:  # iso = the leg's wallet - qty * entry, so that the leg's equity is iso + qty * price
+            if abs(self.qty[k]) < abs(q0):  # reduction (closes and flips go through 0): margin shrinks with it
+                self.iso[k] *= self.qty[k] / q0
+            else:  # increase: notional / leverage moves from the free wallet into the leg
+                self.iso[k] += abs(dq) * px / self.leverage - dq * px
         self._update_liq(k, px)
 
     def _update_liq(self, k, price):
@@ -92,25 +114,52 @@ class _Legs:
         self.mm[k] = b["mmr"], b["cum"]
         self.liq[k] = liquidation_price(self.qty[k], self.iso[k], *self.mm[k])
 
-    def target(self, tgt, price, last):
-        change = np.isfinite(price) & (tgt != self.w)
-        flip = (self.qty != 0) & ((tgt == 0) | ((tgt > 0) != (self.w > 0)))
-        for k in np.flatnonzero(change & flip):  # flat or flip: close first
+    def free_margin(self, last) -> float:
+        """Margin left for increases: isolated, the wallet not locked in an open leg; cross, equity minus every
+        position's initial margin."""
+        if self.isolated:
+            return self.cash - float(self.iso[self.qty != 0].sum())
+        return self.equity(last) - float(np.abs(self.notional(last)).sum()) / self.leverage
+
+    def target(self, tgt, price, last, rebalance=None):
+        priced = np.isfinite(price)
+        change = priced & (tgt != self.w)
+        held = self.qty != 0
+        if not change.any():
+            eq = self.equity(last)
+            if rebalance is None or eq <= 0 or not (priced & held & (
+                    np.abs(self.notional(last) / eq - self.w) > rebalance)).any():
+                return
+        for k in np.flatnonzero(change & held & ((tgt == 0) | ((tgt > 0) != (self.w > 0)))):  # flat or flip: close
             self._fill(k, -self.qty[k], price[k])
             self.qty[k] = 0.0
         self.w[change] = tgt[change]  # also when the order is cut or refused: no retry until the target changes
         eq = self.equity(last)
         if eq <= 0:
             return
-        for k in np.flatnonzero(change & (tgt != 0)):
-            notional = abs(tgt[k]) * eq
+        legs = np.flatnonzero(priced & (self.w != 0) & (change | (self.qty != 0)))  # not re-entering liquidated legs
+        want = self.qty.copy()
+        cut = np.zeros(len(want), dtype=bool)
+        for k in legs:
+            notional = abs(self.w[k]) * eq
             if notional > self.limit[k]:  # Binance refuses positions above the tier limit of the leverage setting
                 if self.limit[k] <= 0:
                     self.rejected[k] += 1
                     continue
-                self.capped[k] += 1
+                cut[k] = True
                 notional = self.limit[k]
-            self._fill(k, math.copysign(notional, tgt[k]) / price[k] - self.qty[k], price[k])
+            want[k] = math.copysign(notional, self.w[k]) / price[k]
+        for k in legs:  # reductions first: they free margin
+            if abs(want[k]) < abs(self.qty[k]):
+                self._fill(k, want[k] - self.qty[k], price[k])
+        up = [k for k in legs if abs(want[k]) > abs(self.qty[k])]
+        need = sum((abs(want[k]) - abs(self.qty[k])) * price[k] for k in up) / self.leverage
+        free = max(self.free_margin(last), 0.0)  # < 0 when losses ate into the initial margin: nothing to add
+        share = 1.0 if need <= free * (1 + 1e-9) else free / need
+        for k in up:
+            cut[k] |= share < 1
+            self._fill(k, (want[k] - self.qty[k]) * share, price[k])
+        self.capped += cut
 
     def settle(self, k, rate, mark):
         if not self.qty[k]:
@@ -123,29 +172,30 @@ class _Legs:
             self.iso[k] -= pay
         self._update_liq(k, mark)
 
-    def check_liquidation(self, last):
+    def check_liquidation(self, price):
+        """At this grid point's prices; NaN = no new price (isolated: no check for that leg, cross: no check)."""
         q = self.qty
         if self.isolated:
-            for k in np.flatnonzero(((q > 0) & (last <= self.liq)) | ((q < 0) & (last >= self.liq))):
+            for k in np.flatnonzero(((q > 0) & (price <= self.liq)) | ((q < 0) & (price >= self.liq))):
                 px, (rate, amount) = self.liq[k], self.mm[k]
                 lost = max(rate * abs(q[k]) * px - amount, 0.0)  # what is left of the leg's margin
                 self.cash += q[k] * px - lost
                 self.cf[k] += q[k] * px - lost
                 self.liq_loss[k] += lost
                 self.liquidations[k] += 1
-                q[k] = 0.0
+                q[k] = self.iso[k] = 0.0
                 self.liq[k] = math.nan
             return
         legs = np.flatnonzero(q)
-        if not len(legs):
+        if not len(legs) or not np.isfinite(price[legs]).all():  # a stale mark next to fresh ones: wait
             return
-        mm = np.array([(b := self.markets[k].bracket(abs(q[k]) * last[k]))["mmr"] * abs(q[k]) * last[k] - b["cum"]
+        mm = np.array([(b := self.markets[k].bracket(abs(q[k]) * price[k]))["mmr"] * abs(q[k]) * price[k] - b["cum"]
                        for k in legs])
-        eq = self.equity(last)
+        eq = self.equity(price)
         if eq > mm.sum():
             return
         share = mm / mm.sum()  # the clearance fee (or the insurance fund's gap) split by maintenance margin
-        self.cf[legs] += q[legs] * last[legs] - eq * share
+        self.cf[legs] += q[legs] * price[legs] - eq * share
         self.liq_loss[legs] += max(eq, 0.0) * share
         self.liquidations[legs] += 1
         q[legs] = 0.0
@@ -154,11 +204,13 @@ class _Legs:
 
 def backtest_legs(t, symbols, price, weights, *, fee_bps: float = 5.0, slippage_bps: float = 1.0,
                   capital: float = 10_000.0, leverage: float = 1.0, margin: str = "cross",
-                  markets: dict | None = None) -> LegsResult:
+                  markets: dict | None = None, rebalance: float | None = None) -> LegsResult:
     if margin not in MARGINS:
         raise ValueError(f"margin must be one of {MARGINS}, got {margin!r}")
     if not leverage > 0:
         raise ValueError("leverage must be > 0")
+    if rebalance is not None and not rebalance >= 0:
+        raise ValueError("rebalance must be None or >= 0")
     t = np.asarray(t, dtype=np.int64)
     price = np.asarray(price, dtype=float)
     w = np.nan_to_num(np.asarray(weights, dtype=float))
@@ -180,7 +232,7 @@ def backtest_legs(t, symbols, price, weights, *, fee_bps: float = 5.0, slippage_
                if len(m.funding_ts)]
     nxt = {k: int(np.searchsorted(m.funding_ts, t[0], "right")) if n_bars else 0 for k, m in enumerate(mk)}
     equity, held, notional, pnl = np.zeros(n_bars), np.zeros((n_bars, n)), np.zeros((n_bars, n)), np.zeros((n_bars, n))
-    ruin = capital * 1e-9
+    ruin, stale = capital * 1e-9, 0
     for i in range(n_bars):
         if i > 0:
             for k, f_ts, f_rate, f_mark in funding:  # settlements since the last bar hit the positions held then
@@ -189,9 +241,10 @@ def backtest_legs(t, symbols, price, weights, *, fee_bps: float = 5.0, slippage_
                     book.settle(k, f_rate[j], f_mark[j] if f_mark[j] == f_mark[j] else last[i - 1, k])
                     j += 1
                 nxt[k] = j
-            book.check_liquidation(last[i])
-            book.target(tgt[i - 1], price[i], last[i])
-            book.check_liquidation(last[i])
+            book.check_liquidation(price[i])
+            book.target(tgt[i - 1], price[i], last[i], rebalance)
+            book.check_liquidation(price[i])
+        stale += bool((book.qty != 0)[~np.isfinite(price[i])].any())
         notional[i] = book.notional(last[i])
         equity[i] = book.cash + notional[i].sum()
         held[i] = np.where(book.qty != 0, book.w, 0.0)
@@ -208,13 +261,15 @@ def backtest_legs(t, symbols, price, weights, *, fee_bps: float = 5.0, slippage_
                  else 0.0, "orders_capped": int(book.capped[k]), "orders_rejected": int(book.rejected[k])}
                 for k, s in enumerate(symbols)]
     res.metrics = metrics(t, res, capital, leverage, mk)
+    res.metrics["stale_bars"] = stale
     return res
 
 
 def metrics(t, res: LegsResult, capital: float, leverage: float, markets: list) -> dict:
     """Portfolio numbers, named as in engine.metrics. Exposures are notional / equity per bar: gross sums |notional|
     of all legs, net keeps the signs (0 = dollar neutral). `turnover` is traded notional / capital, `funding` > 0
-    means paid, `liquidations` counts legs liquidated. `dsr` is the Deflated Sharpe Ratio of this one run."""
+    means paid, `liquidations` counts legs liquidated. `psr` is the Probabilistic Sharpe Ratio of this one run, P(true
+    Sharpe > 0); a caller that tried several runs deflates them together (overfit.deflate_all)."""
     n, eq = len(res.equity), res.equity
     if n == 0:
         return {"bars": 0}
@@ -236,7 +291,7 @@ def metrics(t, res: LegsResult, capital: float, leverage: float, markets: list) 
         "max_drawdown": float((eq / np.maximum.accumulate(np.maximum(eq, 1e-12)) - 1).min()),
         "sharpe": _ratio(r.mean(), sd, per_year) if len(r) > 1 else math.nan,
         "sortino": _ratio(r.mean(), downside, per_year) if len(r) > 1 else math.nan,
-        "dsr": deflated_sharpe(r),
+        "psr": deflated_sharpe(r),
         "gross_exposure": float(np.nanmean(gross)) if np.isfinite(gross).any() else math.nan,
         "max_gross_exposure": float(np.nanmax(gross)) if np.isfinite(gross).any() else math.nan,
         "net_exposure": float(np.nanmean(net)) if np.isfinite(net).any() else math.nan,
@@ -292,6 +347,8 @@ def main():
     p.add_argument("--margin", default="cross", choices=MARGINS)
     p.add_argument("--capital", type=float, default=10_000.0)
     p.add_argument("--no-funding", action="store_true")
+    p.add_argument("--rebalance", type=float, help="resize both legs when one drifts this far from its weight x "
+                                                   "leverage (0 = every grid point; default: never after the entry)")
     args = p.parse_args()
     sys.stdout.reconfigure(errors="replace")
 
@@ -302,7 +359,8 @@ def main():
     markets = load_markets(args.root, args.exchange, symbols, int(t[0]), int(t[-1]), funding=not args.no_funding)
     weights = np.tile([args.weight, -args.weight * args.ratio], (len(t), 1))
     res = backtest_legs(t, symbols, price, weights, fee_bps=args.fee_bps, slippage_bps=args.slippage_bps,
-                        capital=args.capital, leverage=args.leverage, margin=args.margin, markets=markets)
+                        capital=args.capital, leverage=args.leverage, margin=args.margin, markets=markets,
+                        rebalance=args.rebalance)
     m = res.metrics
     if not m["funding_data"]:
         print("funding: " + ("left out (--no-funding)" if args.no_funding else "no data for this range, left out"))
@@ -316,7 +374,7 @@ def main():
         print(f"  {leg['symbol']:<12}" + "".join(f"{fmt(c, leg[c]):>14}" for c in cols))
     print()
     for k, v in m.items():
-        print(f"  {k:<19}{fmt(k, v):>14}")
+        print(f"  {k:<19}{fmt('dsr' if k == 'psr' else k, v):>14}")  # printed like engine.py's one-trial dsr
 
 
 if __name__ == "__main__":
