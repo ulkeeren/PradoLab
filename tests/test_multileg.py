@@ -267,3 +267,17 @@ def test_rebalancing_with_no_free_margin_only_reduces():
     the free margin is negative; the rebalance can only cut A to 0.5 x 10 x 7,500 and must not need any margin."""
     res = run([[100, 100, 95], [100, 100, math.nan]], [0.5, -0.5], leverage=10, rebalance=0.0)
     assert res.notional[-1].tolist() == pytest.approx([37_500, -50_000]) and res.metrics["orders_capped"] == 0
+
+
+def test_fill_price_is_used_for_fills_and_nan_waits():
+    """A thin symbol's panel price at the next close can be the very trade the decision saw. With `fill_price` (e.g.
+    the first trade after each close) a fill pays that price instead; NaN there (no trade soon enough) waits."""
+    price = np.array([[100.0], [100.0], [100.0], [110.0]])
+    fill = np.array([[101.0], [math.nan], [104.0], [math.nan]])
+    res = backtest_legs(grid(4), ["A"], price, np.array([[1.0], [0], [0], [0]]), fill_price=fill, fee_bps=0,
+                        slippage_bps=0, capital=1000)
+    q = 1000 / 101  # sized on equity 1,000, bought at the first trade after the decision
+    assert res.equity.tolist() == pytest.approx([1000, 100 * q, 100 * q, 104 * q])  # exit waits from bar 2 to 3
+    assert res.position[:, 0].tolist() == [0, 1, 1, 0]
+    with pytest.raises(ValueError, match="fill_price"):
+        backtest_legs(grid(4), ["A"], price, np.zeros((4, 1)), fill_price=fill[:3])

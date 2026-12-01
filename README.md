@@ -91,6 +91,8 @@ gross/net exposure, turnover, fees, funding and the one-run PSR (deflate across 
   fills at the next bar's open). Fees, slippage, funding and brackets work as in the single-leg engine; with one leg
   on bars whose open is the close it gives the same results (tested on every strategy). Funding settled between two
   grid points hits the position held before the later fill.
+  `fill_price` (T x N) fills a target decided at row i at its own price instead, e.g. the first trade after that
+  close; NaN there waits.
 - Resizing: when any target in a row changes, every priced leg is resized to its weight on the same equity, so hedge
   ratios hold. In between, quantities are held and drift with prices; `rebalance=x` (`--rebalance`) also resizes when
   a leg drifts more than x from its weight x leverage.
