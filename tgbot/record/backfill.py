@@ -136,11 +136,11 @@ def recorder_signal(root, max_age_s: float = 120) -> dict | None:
 
 class PauseRule:
     """Pause while the recorder suffers: feed lag p99 above `max_p99_ms`, its write queue above `max_queue` (E: is a
-    USB hard disk shared with its WAL), or its gap or reconnect counters grew since the last reading. Resume once
+    USB hard disk shared with its WAL; it holds 131,072 trades, spikes of a few thousand are harmless), or its gap or reconnect counters grew since the last reading. Resume once
     `quiet_s` passed without any of that. A new log file is a new recorder process whose counters restart at 0: a new
     baseline, not a reason to pause."""
 
-    def __init__(self, max_p99_ms: float = 2000, quiet_s: float = 180, max_queue: int = 1000):
+    def __init__(self, max_p99_ms: float = 2000, quiet_s: float = 180, max_queue: int = 5000):
         self.max_p99_ms, self.quiet_s, self.max_queue = max_p99_ms, quiet_s, max_queue
         self.paused, self.last, self.last_bad, self.pauses = False, None, None, 0
 
@@ -679,7 +679,7 @@ def _claim(root):
 
 def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float = 200, top: int = 20,
         widen: int = 100, workers: int = 3, max_p99_ms: float = 2000, quiet_s: float = 180, stop_file=None,
-        max_queue: int = 1000):
+        max_queue: int = 5000):
     root = str(root)
     os.makedirs(meta_path(root, ""), exist_ok=True)
     stop_file = stop_file or meta_path(root, "backfill.stop")

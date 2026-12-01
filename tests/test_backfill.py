@@ -75,7 +75,7 @@ def test_pause_rule_pauses_on_lag_gaps_and_reconnects_and_resumes_after_quiet():
     assert r.pauses == 4
     r.update(None, 400)  # no fresh recorder line: no evidence of harm, the quiet clock keeps running
     assert not r.paused
-    assert "write queue" in r.update(sig(gaps=1, file="tgbot-A-2.log", queue=5000), 410) and r.paused
+    assert "write queue" in r.update(sig(gaps=1, file="tgbot-A-2.log", queue=6000), 410) and r.paused
 
 
 def test_gate_waits_while_paused_and_stops_on_the_stop_file(tmp_path):

@@ -118,8 +118,8 @@ python -m tgbot.record qc --root E:\tgdata   # live recording vs Binance's histo
   files; with that the lag stays at its normal ~130 ms (p99 under ~0.5 s).
 - Disk too: `E:` is a USB hard disk that also holds the recorder's WAL. Rewriting hundreds of mark files in a row
   pushed the recorder's write queue from its usual <250 to 20,000. The backfill now runs in Windows background mode
-  (low I/O priority), pauses while the recorder's `queue=` is above 1000, and its Parquet merges wait at the same
-  gate as the downloads.
+  (low I/O priority), pauses while the recorder's `queue=` is above 5000 (it holds 131,072; spikes of a few thousand
+  during merges were harmless), and its Parquet merges wait at the same gate as the downloads.
 - Progress is in `logs/backfill.log` (a line per month or group of symbols, and every 5 minutes). Finished work is
   kept in `meta/backfill-state.json`, `meta/backfill-funding.json` and the import manifest; a cut download resumes
   where it stopped. `meta/backfill.pid` holds the running process id.

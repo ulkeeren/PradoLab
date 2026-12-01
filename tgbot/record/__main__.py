@@ -62,6 +62,7 @@ def main():
     b.add_argument("--widen", type=int, default=100, help="wave 2: then symbols up to this rank, newest first")
     b.add_argument("--max-p99-ms", type=float, default=2000, help="pause while the recorder's feed lag p99 is above")
     b.add_argument("--quiet-s", type=float, default=180, help="resume after the recorder was fine this long")
+    b.add_argument("--max-queue", type=int, default=5000, help="pause while the recorder's write queue is above")
     b.add_argument("--log-file", help="append logs here (needed under pythonw)")
     q = sub.add_parser("qc", help="compare the live recording with the imported history where both exist")
     q.add_argument("--root", required=True)
@@ -83,7 +84,7 @@ def main():
         from .backfill import run
 
         run(args.root, args.rate_mbit, args.budget_gb, args.min_free_gb, args.top, args.widen,
-            max_p99_ms=args.max_p99_ms, quiet_s=args.quiet_s)
+            max_p99_ms=args.max_p99_ms, quiet_s=args.quiet_s, max_queue=args.max_queue)
         return
     if args.cmd == "qc":
         from .quality import overlap_qc, qc_text
