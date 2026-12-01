@@ -285,6 +285,7 @@ def test_union_of_history_and_live_has_no_duplicates_and_prefers_live(tmp_path):
     g = hour_trades(tmp_path, ex, T0 + 24 * HOUR_MS)["AAA"]
     assert g["agg_id"].tolist() == list(range(1, 11))  # history filled the recorder's gap, nothing twice
     assert g["price"][0] == 101.0  # live wins where both have the trade
+    assert hour_trades(tmp_path, "ex_hist+ex", T0 + 24 * HOUR_MS)["AAA"]["price"][0] == 100.0  # listed first wins
     stats = LoadStats()
     total = sum(len(c["agg_id"]) for groups in iter_trades(tmp_path, ex, stats=stats) for c in groups.values())
     assert total == 20 and stats.hours == 2 and len(stats.missing_hours) == 23  # the day between: neither source

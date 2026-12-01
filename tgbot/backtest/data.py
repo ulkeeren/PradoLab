@@ -173,6 +173,8 @@ def _union_hour(root, sources, hour_ms, symbols, start_ms, end_ms, stats: LoadSt
 
     Live first, history second ("binance_futures+binance_futures_hist") keeps every trade the recorder saw exactly
     as it saw it, and Binance's history fills in the trades the recorder missed (agg ids are the same in both).
+    History first ("binance_futures_hist+binance_futures") takes Binance's final aggregates instead: right at a
+    disconnect the live feed can hold an aggregate that later grew (717 of 368 M trades in Oct-Nov 2026, see `qc`).
     """
     out, found = {}, False
     for ex in sources:
