@@ -103,11 +103,16 @@ class Throttle:
 
 
 SIGNAL_RE = re.compile(r"feed lag p50=-?\d+ms p99=(-?\d+)ms.*?\bgaps=(\d+) reconnects=(\d+)")
+QUEUE_RE = re.compile(r"\bqueue=(\d+)|\bbacklog=\[([\d, ]*)\]")  # Go listener / Python recorder
 
 
 def parse_signal(line: str) -> dict | None:
     m = SIGNAL_RE.search(line)
-    return {"p99_ms": int(m[1]), "gaps": int(m[2]), "reconnects": int(m[3])} if m else None
+    if not m:
+        return None
+    q = QUEUE_RE.search(line)
+    queue = 0 if not q else int(q[1]) if q[1] else sum(int(x) for x in q[2].split(",") if x.strip())
+    return {"p99_ms": int(m[1]), "gaps": int(m[2]), "reconnects": int(m[3]), "queue": queue}
 
 
 def recorder_signal(root, max_age_s: float = 120) -> dict | None:
@@ -130,12 +135,13 @@ def recorder_signal(root, max_age_s: float = 120) -> dict | None:
 
 
 class PauseRule:
-    """Pause while the recorder suffers: feed lag p99 above `max_p99_ms`, or its gap or reconnect counters grew since
-    the last reading. Resume once `quiet_s` passed without any of that. A new log file is a new recorder process
-    whose counters restart at 0: a new baseline, not a reason to pause."""
+    """Pause while the recorder suffers: feed lag p99 above `max_p99_ms`, its write queue above `max_queue` (E: is a
+    USB hard disk shared with its WAL), or its gap or reconnect counters grew since the last reading. Resume once
+    `quiet_s` passed without any of that. A new log file is a new recorder process whose counters restart at 0: a new
+    baseline, not a reason to pause."""
 
-    def __init__(self, max_p99_ms: float = 2000, quiet_s: float = 180):
-        self.max_p99_ms, self.quiet_s = max_p99_ms, quiet_s
+    def __init__(self, max_p99_ms: float = 2000, quiet_s: float = 180, max_queue: int = 1000):
+        self.max_p99_ms, self.quiet_s, self.max_queue = max_p99_ms, quiet_s, max_queue
         self.paused, self.last, self.last_bad, self.pauses = False, None, None, 0
 
     def update(self, sig: dict | None, now: float) -> str | None:
@@ -146,6 +152,8 @@ class PauseRule:
             same = prev is not None and prev["file"] == sig["file"]
             if sig["p99_ms"] > self.max_p99_ms:
                 reason = f"feed lag p99 {sig['p99_ms']} ms"
+            elif sig.get("queue", 0) > self.max_queue:
+                reason = f"recorder write queue {sig['queue']}"
             elif same and sig["gaps"] > prev["gaps"]:
                 reason = f"recorder gaps +{sig['gaps'] - prev['gaps']}"
             elif same and sig["reconnects"] > prev["reconnects"]:
@@ -408,7 +416,7 @@ def month_bounds(month: str) -> tuple[int, int]:
     return int(start.timestamp() * 1000), int(end.timestamp() * 1000)
 
 
-def merge_month(root, sources: dict, start_ms: int, end_ms: int, exchange: str = HIST) -> tuple[dict, int, int]:
+def merge_month(root, sources: dict, start_ms: int, end_ms: int, exchange: str = HIST, gate=None) -> tuple[dict, int, int]:
     """Write several symbols' (hour, table) streams into the hourly segments, each hour's file once.
 
     Hours outside [start_ms, end_ms) are dropped: write_hour replaces a symbol's rows in an hour, so a stray row of
@@ -427,6 +435,8 @@ def merge_month(root, sources: dict, start_ms: int, end_ms: int, exchange: str =
         advance(s)
     days, rows, grew = {}, 0, 0
     while heads:
+        if gate is not None:  # disk writes pause with the downloads: the recorder's WAL is on the same disk
+            gate.check()
         h = min(v[0] for v in heads.values())
         parts = {s: v[1] for s, v in heads.items() if v[0] == h}
         for s in parts:
@@ -475,7 +485,8 @@ def backfill_trades(root, inv: dict, symbols: list[str], gate, state: dict, budg
 
         with ThreadPoolExecutor(workers) as pool:
             paths = {s: p for s, p in pool.map(get, syms) if p}
-        days, rows, grew = merge_month(root, {s: hour_tables(p) for s, p in paths.items()}, *month_bounds(month))
+        days, rows, grew = merge_month(root, {s: hour_tables(p) for s, p in paths.items()}, *month_bounds(month),
+                                       gate=gate)
         manifest = load_manifest(root)
         for s, d in days.items():
             manifest[s] = sorted(set(manifest.get(s, [])) | d)
@@ -553,9 +564,10 @@ def mark_table(path) -> pa.Table:
 
 
 def backfill_mark(root, symbols: list[str], inv: dict, gate, state: dict, fetch=fetch, workers: int = 6,
-                  group: int = 20):
+                  group: int = 20, daily_workers: int = 16):
     """1-minute mark price candles of `symbols` for every month Vision has their trades, `group` symbols at a time
-    (their months download in parallel), one merge per symbol."""
+    (their months download in parallel), one merge per symbol. A finished month whose monthly file is not out yet
+    (it comes ~9 days after the month) is taken from the daily files; it counts as done once every day had one."""
     done = state.setdefault("mark", {})
     tmp = meta_path(root, "backfill-tmp")
     os.makedirs(tmp, exist_ok=True)
@@ -570,21 +582,35 @@ def backfill_mark(root, symbols: list[str], inv: dict, gate, state: dict, fetch=
             ok = fetch(vision_url(f"data/futures/um/monthly/markPriceKlines/{s}/1m/{s}-1m-{m}.zip"), p, gate)
             return s, m, (p if ok else None)
 
+        def get_day(job):
+            s, m, day = job
+            p = os.path.join(tmp, f"{s}-1m-{day}.zip")
+            ok = fetch(vision_url(f"data/futures/um/daily/markPriceKlines/{s}/1m/{s}-1m-{day}.zip"), p, gate)
+            return s, m, (p if ok else None)
+
         got = {}
         with ThreadPoolExecutor(workers) as pool:
             for s, m, p in pool.map(get, jobs):
-                got.setdefault(s, []).append((m, p))
-        for s, files in got.items():
-            tables = [mark_table(p) for _, p in files if p]
-            if tables:
-                futures._merge(futures.mark_path(root, VENUE, s), pa.concat_tables(tables), ["ts"], futures.MARK_SCHEMA)
-            missing = [m for m, p in files if not p]
-            if missing:  # e.g. last month's file is published days after the aggTrades one: try again later
-                log.warning("mark price %s: no Vision file (yet) for %s", s, ", ".join(missing))
-            done[s] = sorted(set(done.get(s, [])) | {m for m, p in files if p})
-            for _, p in files:
-                if p:
-                    os.remove(p)
+                got.setdefault(s, {})[m] = [p] if p else []
+        this_month = datetime.now(timezone.utc).strftime("%Y-%m")
+        days = [(s, m, datetime.fromtimestamp(d / 1000, tz=timezone.utc).date()) for s, ms in got.items()
+                for m, ps in ms.items() if not ps and m < this_month for d in range(*month_bounds(m), 86_400_000)]
+        with ThreadPoolExecutor(daily_workers) as pool:  # ~35 KB files: round trips, not bandwidth, set the pace
+            for s, m, p in pool.map(get_day, days):
+                got[s][m].append(p)
+        for s, months in got.items():
+            gate.check()  # each merge rewrites the symbol's file on the recorder's disk
+            paths = [p for ps in months.values() for p in ps if p]
+            if paths:
+                futures._merge(futures.mark_path(root, VENUE, s), pa.concat_tables([mark_table(p) for p in paths]),
+                               ["ts"], futures.MARK_SCHEMA)
+            complete = {m for m, ps in months.items() if ps and all(ps)}
+            if set(months) - complete:  # not published yet: try again later
+                log.warning("mark price %s: no complete Vision file (yet) for %s", s,
+                            ", ".join(sorted(set(months) - complete)))
+            done[s] = sorted(set(done.get(s, [])) | complete)
+            for p in paths:
+                os.remove(p)
         save_state(root, state)
         log.info("mark price: %d/%d symbols, %.2f GB downloaded so far", min(k + group, len(todo)), len(todo),
                  gate.downloaded / 1e9)
@@ -652,7 +678,8 @@ def _claim(root):
 
 
 def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float = 200, top: int = 20,
-        widen: int = 100, workers: int = 3, max_p99_ms: float = 2000, quiet_s: float = 180, stop_file=None):
+        widen: int = 100, workers: int = 3, max_p99_ms: float = 2000, quiet_s: float = 180, stop_file=None,
+        max_queue: int = 1000):
     root = str(root)
     os.makedirs(meta_path(root, ""), exist_ok=True)
     stop_file = stop_file or meta_path(root, "backfill.stop")
@@ -660,9 +687,10 @@ def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float 
         os.remove(stop_file)
         log.info("removed the old stop file %s", stop_file)
     pid_file = _claim(root)
-    if os.name == "nt":  # below normal: the recorder always gets the CPU first
-        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
-    gate = Gate(root, Throttle(rate_mbit * 125_000, rate_mbit * 125_000 / 4), PauseRule(max_p99_ms, quiet_s), stop_file, min_free_gb * 1e9)
+    if os.name == "nt":  # background mode: low CPU and I/O priority, the recorder (same USB disk) goes first
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00100000)
+    gate = Gate(root, Throttle(rate_mbit * 125_000, rate_mbit * 125_000 / 4), PauseRule(max_p99_ms, quiet_s, max_queue),
+                stop_file, min_free_gb * 1e9)
     log.info("backfill started, pid %d: %.0f Mbit/s, budget %.0f GB, keep %.0f GB free, pause at p99 > %.0f ms; "
              "stop with: echo > %s", os.getpid(), rate_mbit, budget_gb, min_free_gb, max_p99_ms, stop_file)
     state = load_state(root)
@@ -682,7 +710,6 @@ def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float 
                                 min_free_gb * 1e9, workers=workers, label="trades wave 1 (recorded months)", since=since)
             backfill_mark(root, sorted(inv, key=lambda s: (-sum(inv[s].values()), s)), inv, gate, state)
             funding.result()
-        mark_tail(root, gate)
         left = budget_gb * 1e9 - card_bytes(root)
         for i, w in enumerate(waves, 1):
             finished, added = backfill_trades(root, inv, w, gate, state, left, min_free_gb * 1e9, workers=workers,

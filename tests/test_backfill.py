@@ -44,14 +44,16 @@ def test_throttle_holds_the_average_rate_after_one_burst():
 
 # --- pause rule ----------------------------------------------------------------------------------------------------
 
-def sig(p99=150, gaps=0, reconnects=0, file="tgbot-A-1.log"):
-    return {"file": file, "p99_ms": p99, "gaps": gaps, "reconnects": reconnects}
+def sig(p99=150, gaps=0, reconnects=0, file="tgbot-A-1.log", queue=0):
+    return {"file": file, "p99_ms": p99, "gaps": gaps, "reconnects": reconnects, "queue": queue}
 
 
 def test_signal_line_is_parsed():
     line = ("2026/12/01 17:34:51.573807 1569 msg/s | feed lag p50=133ms p99=2135ms | queue=0 | recorded=153457322 "
             "failed=0 gaps=7 reconnects=2 bad=0 | shards 4/4")
-    assert parse_signal(line) == {"p99_ms": 2135, "gaps": 7, "reconnects": 2}
+    assert parse_signal(line) == {"p99_ms": 2135, "gaps": 7, "reconnects": 2, "queue": 0}
+    py = ("1569 msg/s | feed lag p50=133ms p99=210ms | backlog=[3, 1200] | bars=5 gaps=0 reconnects=0 | sink written=1")
+    assert parse_signal(py) == {"p99_ms": 210, "gaps": 0, "reconnects": 0, "queue": 1203}
     assert parse_signal("2026/12/01 local clock is 1989ms behind Binance") is None
 
 
@@ -73,6 +75,7 @@ def test_pause_rule_pauses_on_lag_gaps_and_reconnects_and_resumes_after_quiet():
     assert r.pauses == 4
     r.update(None, 400)  # no fresh recorder line: no evidence of harm, the quiet clock keeps running
     assert not r.paused
+    assert "write queue" in r.update(sig(gaps=1, file="tgbot-A-2.log", queue=5000), 410) and r.paused
 
 
 def test_gate_waits_while_paused_and_stops_on_the_stop_file(tmp_path):
@@ -306,6 +309,7 @@ def test_mark_backfill_retries_months_vision_has_not_published(tmp_path):
         return buf.getvalue()
 
     published = {"2023-10": T0 - 40 * 24 * HOUR_MS}
+    published.update({f"2023-09-{d:02d}": T0 - (80 - d) * 24 * HOUR_MS for d in range(1, 31)})  # dailies only
 
     def fake_fetch(url, dest, gate):
         month = url.rsplit("-1m-", 1)[1].removesuffix(".zip")
@@ -315,11 +319,11 @@ def test_mark_backfill_retries_months_vision_has_not_published(tmp_path):
             f.write(mark_zip(published[month]))
         return True
 
-    inv, state = {"AAA": {"2023-10": 1, "2023-11": 1}}, {}
+    inv, state = {"AAA": {"2023-09": 1, "2023-10": 1, "2023-11": 1}}, {}
     backfill.backfill_mark(tmp_path, ["AAA"], inv, NoGate(), state, fetch=fake_fetch)
-    assert state["mark"] == {"AAA": ["2023-10"]}  # November is not there yet: not marked done
+    assert state["mark"] == {"AAA": ["2023-09", "2023-10"]}  # September from its daily files; November not there yet
     published["2023-11"] = T0
     backfill.backfill_mark(tmp_path, ["AAA"], inv, NoGate(), state, fetch=fake_fetch)
-    assert state["mark"] == {"AAA": ["2023-10", "2023-11"]}
+    assert state["mark"] == {"AAA": ["2023-09", "2023-10", "2023-11"]}
     m = backfill.futures.load_mark(tmp_path, backfill.VENUE, "AAA")
-    assert len(m["ts"]) == 6 and m["high"].max() == 2.0
+    assert len(m["ts"]) == 3 * 30 + 6 and m["high"].max() == 2.0

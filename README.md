@@ -94,7 +94,8 @@ python -m tgbot.backtest --root E:\tgdata --exchange binance_futures_hist --symb
 included (it lists every symbol Vision has, not today's exchangeInfo):
 
 - funding: every settlement since Sep 2019 (REST, all symbols in one paged call) -> `futures/.../funding.parquet`;
-- 1-minute mark prices: Vision's monthly files for every symbol, REST for the current month -> `futures/.../mark_1m/`;
+- 1-minute mark prices: Vision's monthly files for every symbol (daily files for a finished month whose monthly file
+  is not out yet, ~9 days after it ends), REST for the current month -> `futures/.../mark_1m/`;
 - aggTrades: Vision's monthly files -> `trades/exchange=binance_futures_hist`. Symbols are ranked by the total size of
   their files (about their number of trades over their life). Wave 1 = the top 20 over their whole history, wave 2 =
   ranks 21-100, newest month first, until the disk budget (300 GB for all of it, and always 200 GB left free on the
@@ -115,6 +116,10 @@ python -m tgbot.record qc --root E:\tgdata   # live recording vs Binance's histo
   average still arrived in line-rate bursts and pushed the recorder's feed lag p99 to 4-7 s. Each download connection
   now has a 128 KB receive buffer (so at most that much per connection is ever in flight) and is kept alive between
   files; with that the lag stays at its normal ~130 ms (p99 under ~0.5 s).
+- Disk too: `E:` is a USB hard disk that also holds the recorder's WAL. Rewriting hundreds of mark files in a row
+  pushed the recorder's write queue from its usual <250 to 20,000. The backfill now runs in Windows background mode
+  (low I/O priority), pauses while the recorder's `queue=` is above 1000, and its Parquet merges wait at the same
+  gate as the downloads.
 - Progress is in `logs/backfill.log` (a line per month or group of symbols, and every 5 minutes). Finished work is
   kept in `meta/backfill-state.json`, `meta/backfill-funding.json` and the import manifest; a cut download resumes
   where it stopped. `meta/backfill.pid` holds the running process id.
