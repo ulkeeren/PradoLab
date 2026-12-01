@@ -467,7 +467,9 @@ def run(primaries: list, cfg: dict, root, data: dict, progress=None, experiment:
     progress("logging to MLflow", 0.9)
     experiment = experiment or f"meta-{data.get('symbol') or 'panel'}-{data.get('kind') or 'statarb'}"
     params = {k: v for k, v in cfg.items() if k not in ("band", "experiment")}
-    parent = tracking.start_run(root, experiment, f"meta {len(results)} primaries", "meta", params=params,
+    name = ", ".join(r["name"] for r in results) + f" · label {cfg.get('label_rule', 'take')}"
+    name += f" · {len(skipped)} skipped" if skipped else ""
+    parent = tracking.start_run(root, experiment, name[:250], "meta", params=params,
                                 tags={**{f"data_{k}": v for k, v in data.items()}, "fingerprint": fp,
                                       "git_commit": tracking.git_commit()["commit"] or ""})
     try:

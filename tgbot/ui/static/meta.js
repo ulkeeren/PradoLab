@@ -89,9 +89,6 @@ function renderMetaForm() {
         day, rolling. Each ${fam === 'pairs' ? 'pair' : 'residual portfolio'} becomes one ETF-trick series: what $1 put in
         it is worth over time. Fills at the first trade after each close; funding where it was recorded.</p>`;
   }
-  const curveP = Array.from({ length: 99 }, (_, i) => 0.01 * (i + 1));
-  const step = Number(ms.step) || 0;
-  const sized = curveP.map((p) => { const m = Math.max(0, betSize(p)); return step > 0 ? Math.round(m / step) * step : m; });
   $('ml_form').innerHTML = `${modeSwitch()}
     <fieldset><legend>Primary model · picks the side</legend>
       <p class="pdoc">The primary decides long or short. Every time it opens or flips a position is one bet. The meta
@@ -114,9 +111,7 @@ function renderMetaForm() {
     <fieldset><legend>Bet sizing</legend>
       <label>Round sizes to <input id="meta_step" type="number" min="0" max="0.5" step="0.05" value="${esc(ms.step)}"></label>
       <p class="pdoc">0 = no rounding. Rounding to 0.1 or 0.25 avoids many tiny resizes, each of which pays fees.</p>
-      ${legend([['size from p', 'var(--s2)'], ['straight line 2p − 1', 'var(--bench)', true]])}
-      ${plot({ series: [{ x: [0.5, 1], y: [0, 1], color: 'var(--bench)', dash: true, width: 1 }, { x: curveP, y: sized, color: 'var(--s2)' }],
-    xFmt: (v) => v.toFixed(2), yFmt: (v) => v.toFixed(1), label: 'bet size against probability' })}
+      ${legend([['size from p', 'var(--s2)'], ['line 2p − 1', 'var(--bench)', true]])}${sizeCurve(Number(ms.step) || 0)}
       <p class="pdoc">z = (p − 0.5) / √(p(1 − p)) asks "how sure are we this bet wins more often than it loses?";
         size = 2Φ(z) − 1. Near 0.5 the size grows slower than the line (weak evidence, small bets), fastest around
         0.9, then flattens at 1. Below 0.5 the bet is skipped, not reversed.</p>
@@ -137,6 +132,24 @@ function renderMetaForm() {
   $('meta_model').addEventListener('change', () => { mlState.model = $('meta_model').value; save(); });
   $('meta_run').addEventListener('click', metaStart);
   setMlBusy(mlPolling);
+}
+
+function sizeCurve(step) {
+  // small enough for the sidebar: p from 0.5 (size 0) to 1
+  const W = 230;
+  const H = 140;
+  const L = 26;
+  const B = 18;
+  const sx = (p) => L + ((p - 0.5) / 0.5) * (W - L - 6);
+  const sy = (v) => 6 + (1 - v) * (H - B - 6);
+  const ps = Array.from({ length: 101 }, (_, i) => 0.5 + i * 0.005).map((p) => Math.min(p, 0.9999));
+  const sz = (p) => { const m = Math.max(0, betSize(p)); return step > 0 ? Math.round(m / step) * step : m; };
+  const path = ps.map((p, i) => `${i ? 'L' : 'M'}${sx(p).toFixed(1)},${sy(sz(p)).toFixed(1)}`).join('');
+  let g = [0, 0.5, 1].map((v) => `<line class="grid" x1="${L}" x2="${W - 6}" y1="${sy(v)}" y2="${sy(v)}"/><text x="${L - 4}" y="${sy(v) + 3}" text-anchor="end">${v}</text>`).join('');
+  g += [0.5, 0.75, 1].map((p) => `<text x="${sx(p)}" y="${H - 4}" text-anchor="middle">p ${p}</text>`).join('');
+  g += `<path d="M${sx(0.5)},${sy(0)}L${sx(1)},${sy(1)}" fill="none" style="stroke:var(--bench)" stroke-dasharray="4 3"/>`;
+  g += `<path d="${path}" fill="none" style="stroke:var(--s2)" stroke-width="2"/>`;
+  return `<svg class="plot" viewBox="0 0 ${W} ${H}" role="img" aria-label="bet size against the meta model's probability">${g}</svg>`;
 }
 
 function metaRequest() {
