@@ -193,9 +193,11 @@ class Service:
         return self._log("fills.jsonl", params)[-_limit(params):]
 
     def query_order(self, params: dict) -> dict:
-        oid = str(params.get("orderId"))  # shortcut: looks at the last 1000 orders only
+        """By orderId or origClientOrderId. shortcut: looks at the last 1000 orders only."""
+        key, want = (("orderId", params["orderId"]) if params.get("orderId")
+                     else ("clientOrderId", params.get("origClientOrderId")))
         for o in self.all_orders({"symbol": params.get("symbol"), "limit": 1000})[::-1]:
-            if str(o["orderId"]) == oid:
+            if str(o.get(key)) == str(want):
                 return o
         raise Reject(-2013, "Order does not exist.")
 

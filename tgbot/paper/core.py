@@ -51,6 +51,7 @@ MARGIN_TYPES = {"ISOLATED": "isolated", "CROSSED": "cross", "CROSS": "cross"}
 DEFAULT_LEVERAGE = 20  # Binance's default for a symbol never traded
 DUST = 1e-9  # quantities are rounded to this, so that 0.003 - 0.001 - 0.002 is flat
 SYMBOL = re.compile(r"[A-Z0-9]{2,30}")
+CLIENT_ID = re.compile(r"[.A-Z:/a-z0-9_-]{1,36}")  # Binance's rule for newClientOrderId
 
 
 class Reject(ValueError):
@@ -107,7 +108,10 @@ def parse_order(params: dict) -> dict:
     callback = _positive(params, "callbackRate") if typ == TRAILING else None
     if callback is not None and not CALLBACK_RATES[0] <= callback <= CALLBACK_RATES[1]:
         raise Reject(-1130, f"callbackRate must be {CALLBACK_RATES[0]}..{CALLBACK_RATES[1]} (percent), got {callback:g}.")
-    return {"symbol": parse_symbol(params.get("symbol")), "side": side, "type": typ,
+    cid = params.get("newClientOrderId") or None
+    if cid is not None and not CLIENT_ID.fullmatch(str(cid)):
+        raise Reject(-1100, "newClientOrderId must be 1-36 of A-Z a-z 0-9 . : / _ -")
+    return {"symbol": parse_symbol(params.get("symbol")), "side": side, "type": typ, "clientOrderId": cid,
             "quantity": _positive(params, "quantity"), "price": _positive(params, "price") if typ == "LIMIT" else None,
             "callbackRate": callback,
             "activationPrice": _positive(params, "activationPrice") if sent("activationPrice") else None,
@@ -259,7 +263,8 @@ class Paper:
             self._check_margin(sym, buy, qty, ref if buy else max(ref, touch))  # a sell fills at bids above its limit
         oid = self.s["nextOrderId"]
         self.s["nextOrderId"] += 1
-        order = {"orderId": oid, "symbol": sym, "status": "NEW", "side": side, "type": typ,
+        order = {"orderId": oid, "clientOrderId": req.get("clientOrderId") or f"paper_{oid}", "symbol": sym,
+                 "status": "NEW", "side": side, "type": typ,
                  "timeInForce": "GTC", "origQty": qty, "price": price or 0.0, "avgPrice": 0.0, "executedQty": 0.0,
                  "cumQuote": 0.0, "reduceOnly": req["reduceOnly"], "time": now, "updateTime": now}
         if typ == TRAILING:  # `extreme`: the lowest (BUY) or highest (SELL) trade price since activation

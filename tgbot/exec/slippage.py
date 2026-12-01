@@ -7,6 +7,7 @@ size. Here each recorded market order is compared three ways, all in bps against
 - walk_bps:   walking that 20-level snapshot (what an instant fill would have cost);
 - real_bps:   the fills that came back (the book moved meanwhile: latency), also against the touch (touch_bps).
 Sizes are bucketed by notional (USDT) and by % of the quantity at the best level on the side the order takes.
+Failed sends are counted apart: `rejected` (refused by the exchange) and `unknown` (no usable answer: may have run).
 """
 import bisect
 import json
@@ -47,7 +48,8 @@ def analyse(order: dict, fills: list, slippage_bps: float) -> dict:
             "real_bps": adverse_bps(side, vwap, m), "touch_bps": adverse_bps(side, vwap, touch),
             "ack_ms": order["ack"] - order["sent"],
             "fill_ms": None if first is None else first - order["offset"] - order["sent"],
-            "book_age_ms": order["sent"] - book["recv"], "filled": filled, "rejected": bool(order.get("error"))}
+            "book_age_ms": order["sent"] - book["recv"], "filled": filled,
+            "rejected": bool(order.get("error")) and not order.get("unknown"), "unknown": bool(order.get("unknown"))}
 
 
 def load(path, slippage_bps: float) -> list[dict]:
@@ -93,13 +95,14 @@ def summarize(rows: list[dict], key: str, edges: list[float]) -> list[dict]:
     for label, g in zip(labels, groups):
         done = [r for r in g if r["filled"] > 0]
         out.append({"bucket": label, "n": len(done), "rejected": sum(r["rejected"] for r in g),
+                    "unknown": sum(r["unknown"] for r in g),
                     **{k: _mean(done, k) for k in ("notional", "depth_pct", "engine_bps", "walk_bps", "real_bps",
                                                     "touch_bps")},
                     **{k: _median(done, k) for k in ("ack_ms", "fill_ms", "book_age_ms")}})
     return out
 
 
-COLUMNS = (("bucket", "{}"), ("n", "{}"), ("rejected", "{}"), ("notional", "{:,.0f}"), ("depth_pct", "{:,.1f}"),
+COLUMNS = (("bucket", "{}"), ("n", "{}"), ("rejected", "{}"), ("unknown", "{}"), ("notional", "{:,.0f}"), ("depth_pct", "{:,.1f}"),
            ("engine_bps", "{:.2f}"), ("walk_bps", "{:.2f}"), ("real_bps", "{:.2f}"), ("touch_bps", "{:.2f}"),
            ("ack_ms", "{:.0f}"), ("fill_ms", "{:.0f}"), ("book_age_ms", "{:.0f}"))
 

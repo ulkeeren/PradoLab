@@ -48,6 +48,8 @@ def status(args):
     offset = t.rest.sync_time()
     a = t.account()
     print(f"testnet: keys work, wallet {float(a['totalWalletBalance']):,.2f} USDT, clock offset {offset} ms")
+    if t.hedge_mode():
+        print("testnet: hedge mode is on; `ladder` needs one-way mode (Position Mode in the testnet UI)")
 
 
 def probe(args):
@@ -70,37 +72,61 @@ def probe(args):
         print(f"mainnet: depth not reachable ({type(e).__name__})")
 
 
+def _position(ex, symbol: str) -> float:
+    return sum(float(p["positionAmt"]) for p in ex.positions() if p["symbol"] == symbol)
+
+
+def run_ladder(ex, books, rec, symbol: str, sizes: list[float], pause: float, wait: float, out=print):
+    """A market BUY and a reduce-only market SELL per size, recorded by `rec`. Starts only from a flat one-way
+    position, so whatever is left at the end was opened by this run and is closed."""
+    if ex.hedge_mode():
+        raise SystemExit("hedge mode (dualSidePosition) is on: the ladder's reduce-only orders need one-way mode")
+    start = _position(ex, symbol)
+    if abs(start) > 1e-12:
+        raise SystemExit(f"{symbol} position is {start:g}: the ladder only runs from flat (close it or use another "
+                         f"account); it never touches a position it did not open")
+    keep = None
+    try:
+        book = books.wait(symbol)
+        if ex.name == "paper":  # the paper server drops flat symbols from its feed; a far resting bid keeps it
+            keep = ex.place(symbol, "BUY", sizes[0], type="LIMIT", price=round(mid(book) * 0.5, 1))
+        for q in sizes:
+            for side in ("BUY", "SELL"):
+                time.sleep(pause)  # the book refills between orders
+                try:
+                    ack = rec.place(symbol, side, q, reduce_only=side == "SELL")
+                except bn.ExecutionUnknown as e:
+                    out(f"{side:4} {q:g}: outcome unknown ({e}); stopping, look it up by its clientOrderId")
+                    return
+                except bn.BinanceError as e:
+                    out(f"{side:4} {q:g}: {e}")
+                    break  # no reduce-only SELL after a failed BUY
+                sent = float(ack.get("origQty") or q)
+                fills = rec.wait_filled(ack["orderId"], sent, wait)
+                got = sum(f["qty"] for f in fills)
+                vwap = sum(f["price"] * f["qty"] for f in fills) / got if got else float("nan")
+                out(f"{side:4} {sent:g}: filled {got:g} at {vwap:,.8g} in {len(fills)} fill(s)")
+    finally:
+        if keep:
+            ex.cancel(symbol, keep["orderId"])
+        left = _position(ex, symbol)  # all of it is this run's: it started flat
+        if abs(left) > 1e-12:  # a SELL that did not fill, an unknown outcome or an interruption
+            ex.place(symbol, "SELL" if left > 0 else "BUY", abs(left), reduce_only=True)
+            out(f"closed the leftover position of {left:g}")
+
+
 def ladder(args):
     sizes = [float(s) for s in args.sizes.split(",")]
     ex = Paper(args.port) if args.backend == "paper" else Testnet.from_env()
     books = BookWatcher(ex.ws, [args.symbol]).start()
-    ex.start()
-    rec = Recorder(ex, books, os.path.join(args.root, "exec", f"{ex.name}.jsonl")).start()
-    keep = None
+    rec = None
     try:
-        book = books.wait(args.symbol)
-        if ex.name == "paper":  # the paper server drops flat symbols from its feed; a far resting bid keeps it
-            keep = ex.place(args.symbol, "BUY", sizes[0], type="LIMIT", price=round(mid(book) * 0.5, 1))
-        for q in sizes:
-            for side in ("BUY", "SELL"):
-                time.sleep(args.pause)  # the book refills between orders
-                try:
-                    ack = rec.place(args.symbol, side, q, reduce_only=side == "SELL")
-                except bn.BinanceError as e:
-                    print(f"{side:4} {q:g}: {e}")
-                    break  # no reduce-only SELL after a failed BUY
-                fills = rec.wait_filled(ack["orderId"], q, args.wait)
-                got = sum(f["qty"] for f in fills)
-                vwap = sum(f["price"] * f["qty"] for f in fills) / got if got else float("nan")
-                print(f"{side:4} {q:g}: filled {got:g} at {vwap:,.8g} in {len(fills)} fill(s)")
+        ex.start()
+        rec = Recorder(ex, books, os.path.join(args.root, "exec", f"{ex.name}.jsonl")).start()
+        run_ladder(ex, books, rec, args.symbol, sizes, args.pause, args.wait)
     finally:
-        if keep:
-            ex.cancel(args.symbol, keep["orderId"])
-        left = sum(float(p["positionAmt"]) for p in ex.positions() if p["symbol"] == args.symbol)
-        if abs(left) > 1e-12:  # a SELL that did not fill (or an interruption) would leave a position open
-            ex.place(args.symbol, "SELL" if left > 0 else "BUY", abs(left), reduce_only=True)
-            print(f"closed the leftover position of {left:g}")
-        rec.close()
+        if rec:
+            rec.close()
         ex.close()
         books.close()
     report(argparse.Namespace(**{**vars(args), "backend": ex.name}))
@@ -151,8 +177,10 @@ def main(argv=None):
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
         {"status": status, "probe": probe, "ladder": ladder, "report": report}[args.cmd](args)
-    except bn.Disabled as e:
+    except (bn.Disabled, bn.HostRefused) as e:
         sys.exit(str(e))
+    except bn.BinanceError as e:  # typed errors carry Binance's message, never a key
+        sys.exit(f"{type(e).__name__}: {e}")
 
 
 if __name__ == "__main__":
