@@ -83,17 +83,28 @@ the output says so. "Before costs" in the results adds fees, slippage, funding a
 ### Multi-leg backtests (pairs, baskets)
 
 `tgbot/backtest/multileg.py` backtests several symbols in one account: `backtest_legs(t, symbols, price, weights)`
-takes an aligned panel (`price[T x N]`, NaN while a symbol is not tradable) and target weights per bar (share of
-equity used as margin per leg, sign = side, a row's |weights| add up to at most 1). Fills, fees, slippage, funding and
-brackets follow the single-leg engine; with one leg it gives the same results (tested on every strategy). Results:
-equity, per-leg PnL, gross/net exposure, turnover, fees, funding and the Deflated Sharpe Ratio.
+takes an aligned panel (`price[T x N]`, NaN while a symbol is not tradable) and target weights per grid point (share
+of equity used as margin per leg, sign = side, a row's |weights| add up to at most 1). Results: equity, per-leg PnL,
+gross/net exposure, turnover, fees, funding and the one-run PSR (deflate across trials in the caller).
 
+- Fills: a target is filled at the next grid point's price, a full grid step after the signal (the single-leg engine
+  fills at the next bar's open). Fees, slippage, funding and brackets work as in the single-leg engine; with one leg
+  on bars whose open is the close it gives the same results (tested on every strategy). Funding settled between two
+  grid points hits the position held before the later fill.
+- Resizing: when any target in a row changes, every priced leg is resized to its weight on the same equity, so hedge
+  ratios hold. In between, quantities are held and drift with prices; `rebalance=x` (`--rebalance`) also resizes when
+  a leg drifts more than x from its weight x leverage.
+- Margin at the fill: increases are cut to the margin available (cross: equity minus every position's notional /
+  leverage; isolated: the wallet not locked in a leg) and counted in `orders_capped`. An isolated leg's unrealised
+  profit cannot fund another leg.
 - `--margin cross`: one wallet. The account is liquidated when equity falls to the sum of the legs' maintenance
   margins; then all legs close and the account is gone. Profit on one leg backs the other, so a hedge whose legs offset
   survives moves that would liquidate either leg on its own.
-- `--margin isolated`: each leg has its own margin (notional / leverage). A liquidated leg loses only that margin, and
-  the other legs stay open, now unhedged.
-- Liquidation is checked on the panel's prices, not on the wicks between them, so use a fine grid.
+- `--margin isolated`: each leg has its own margin. A liquidated leg loses only that margin, and the other legs stay
+  open, now unhedged.
+- Liquidation is checked on the grid prices, not on the wicks between them, so use a fine grid. Mark candles are not
+  used. While a held leg has no price the cross check waits, and `stale_bars` counts those grid points (their equity
+  marks a leg at an old price).
 
 ```bash
 python -m tgbot.backtest.multileg --root E:\tgdata --long ETHUSDT --short BTCUSDT --start 2026-10-07 --end 2026-10-18 --leverage 10 --margin isolated
@@ -101,7 +112,9 @@ python -m tgbot.backtest.multileg --root E:\tgdata --long ETHUSDT --short BTCUSD
 
 That demo holds long ETH / short BTC (equal notional) on a 1-minute grid built from time bars (demo only; the real
 panel is TG-2). Over 7–18 Oct 2026, at 10x: cross ended at -21% with no liquidation; isolated lost the ETH leg to
-liquidation, carried the BTC short alone (net exposure -2.3x) and ended at -37%.
+liquidation, carried the BTC short alone (net exposure -2.3x) and ended at -37%. Rebalancing cross whenever a leg
+drifted 0.5 from its 5x weight (`--rebalance 0.5`) kept net exposure near 0 (0.02 vs -0.13) for 29% more fees, and
+ended at the same -21%.
 
 Three hours of recordings are too little for most strategies. Binance publishes every day's aggTrades; this imports
 them into `exchange=binance_futures_hist` (same layout, checked against the published SHA-256, about 15 MB/day for BTC):
