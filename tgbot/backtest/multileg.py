@@ -6,7 +6,9 @@ is the share of account equity put up as margin for leg k, sign = side; its noti
 row's |weights| add up to at most 1.
 
 Fills: a target row is filled at the next grid point's price, a full grid step after the signal (the single-leg
-engine fills at the next bar's open, the first trade after it). When any target of a row changes, every leg priced
+engine fills at the next bar's open, the first trade after it). `fill_price[i]` overrides that with the price a
+target decided at row i is filled at, e.g. the first trade after that close: on a thin symbol the next grid price can
+be the very trade the decision saw. NaN there means no fill on that row (the target waits). When any target of a row changes, every leg priced
 there is resized to its weight on the same equity: closes and flips first, then reductions, then increases. So hedge
 ratios hold at every change and the order of the legs does not matter. In between, quantities are held and weights
 drift with prices. `rebalance=x` also resizes the row when a held leg's notional / equity is more than x from its
@@ -204,7 +206,7 @@ class _Legs:
 
 def backtest_legs(t, symbols, price, weights, *, fee_bps: float = 5.0, slippage_bps: float = 1.0,
                   capital: float = 10_000.0, leverage: float = 1.0, margin: str = "cross",
-                  markets: dict | None = None, rebalance: float | None = None) -> LegsResult:
+                  markets: dict | None = None, rebalance: float | None = None, fill_price=None) -> LegsResult:
     if margin not in MARGINS:
         raise ValueError(f"margin must be one of {MARGINS}, got {margin!r}")
     if not leverage > 0:
@@ -218,6 +220,10 @@ def backtest_legs(t, symbols, price, weights, *, fee_bps: float = 5.0, slippage_
     if price.ndim != 2 or w.shape != price.shape or len(t) != n_bars or len(symbols) != n:
         raise ValueError(f"need t[T], symbols[N], price and weights [T x N]; got {len(t)}, {len(symbols)}, "
                          f"{price.shape}, {w.shape}")
+    if fill_price is not None:
+        fill_price = np.asarray(fill_price, dtype=float)
+        if fill_price.shape != price.shape:
+            raise ValueError(f"fill_price must be [T x N] like price, got {fill_price.shape}")
     if np.any(np.diff(t) <= 0):
         raise ValueError("t must be strictly ascending")
     if np.any(np.abs(w).sum(axis=1) > 1 + 1e-9):
@@ -242,7 +248,7 @@ def backtest_legs(t, symbols, price, weights, *, fee_bps: float = 5.0, slippage_
                     j += 1
                 nxt[k] = j
             book.check_liquidation(price[i])
-            book.target(tgt[i - 1], price[i], last[i], rebalance)
+            book.target(tgt[i - 1], price[i] if fill_price is None else fill_price[i - 1], last[i], rebalance)
             book.check_liquidation(price[i])
         stale += bool((book.qty != 0)[~np.isfinite(price[i])].any())
         notional[i] = book.notional(last[i])
