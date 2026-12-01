@@ -140,6 +140,30 @@ p.every(10)  # the clock that closes every 10th bar; corr(p.returns) = pairwise-
   so most of its returns are zero and its moves land a bar late. The CLI and the UI page (`/panel.html`, linked from
   the main page) show each symbol's median staleness and the correlation again on a coarser clock.
 
+### Stat-arb: pairs and PCA residuals (`tgbot/backtest/statarb.py`)
+
+```bash
+python -m tgbot.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2026-10-18 --top 40   # or pairs / pca
+```
+
+- Panel: built one UTC day at a time (cached in `ROOT/statarb/panel/`). The universe (top N by dollar volume) and
+  the clock size come from the first day only, which is never traded. Strategies trade on every 5th panel bar.
+- Walk-forward: 2 formation days, then 1 trading day, rolling daily. A fold's universe, pairs and hedge ratios come
+  from its formation rows only. Each fold starts flat. Tests check that changing trading-window data leaves the
+  formation choices and earlier targets unchanged.
+- Pairs: Engle-Granger in formation (OLS hedge ratio, our own ADF against MacKinnon's 5% value, both directions),
+  z-score entry/exit bands and a stop.
+- PCA residuals (Avellaneda-Lee): rolling PCA of standardized returns, residuals against the top k eigenportfolios,
+  AR(1) s-scores, positions hedged to be factor-neutral when they open.
+- Costs and margin: the multi-leg engine's fees, slippage and funding, cross margin, 1x by default. Targets change only
+  when positions open or close, so hedge ratios drift between those events (no periodic rebalancing).
+- Overfitting: every parameter combination (12 pairs + 12 PCA) is a trial. DSR counts all of them, and PBO runs on
+  their aligned per-bar returns. Baselines (equal weight long; alts long against BTC short by formation beta) are not
+  trials.
+- Output: a trial table (after- and before-cost return, Sharpe, DSR, turnover, fees, funding, gross exposure, realized
+  beta to BTC and to the first principal component), PBO, and a falling-market breakdown. Saved to
+  `ROOT/statarb/run-START-END-WHICH/` (`report.json`, `trials.csv`, `returns.npz`).
+
 ## Record and replay
 
 ```bash
