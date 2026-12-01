@@ -44,6 +44,7 @@ import pyarrow as pa
 import pyarrow.csv as pacsv
 
 from ..ctl import alive
+from ..replay.source import _recorded_bounds
 from . import futures
 from .vision import CSV_COLS, CSV_TYPES, _save_manifest, day_url, dedupe, import_days, load_manifest, to_millis, write_hour
 from .vision import EXCHANGE as HIST
@@ -442,15 +443,15 @@ def merge_month(root, sources: dict, start_ms: int, end_ms: int, exchange: str =
 
 
 def backfill_trades(root, inv: dict, symbols: list[str], gate, state: dict, budget: float, min_free: float,
-                    fetch=fetch, workers: int = 4, label: str = "trades") -> tuple[bool, int]:
-    """Monthly aggTrade files of `symbols`, newest month first. Returns (finished, bytes added); not finished when
-    the next month would cross `budget` bytes or leave less than `min_free` bytes free."""
+                    fetch=fetch, workers: int = 3, label: str = "trades", since: str = "") -> tuple[bool, int]:
+    """Monthly aggTrade files of `symbols` from month `since` on, newest month first. Returns (finished, bytes
+    added); not finished when the next month would cross `budget` bytes or leave less than `min_free` bytes free."""
     root = str(root)
     done = state.setdefault("trades", {})
     tmp = meta_path(root, "backfill-tmp")
     os.makedirs(tmp, exist_ok=True)
     todo = []
-    for m in sorted({m for s in symbols for m in inv.get(s, {})}, reverse=True):
+    for m in sorted({m for s in symbols for m in inv.get(s, {}) if m >= since}, reverse=True):
         syms = [s for s in symbols if m in inv.get(s, {}) and m not in done.get(s, [])]
         if syms:
             todo.append((m, syms))
@@ -672,8 +673,13 @@ def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float 
             zips = sum(sum(inv[s].values()) for s in w)
             log.info("plan: wave %d = %d symbols (%s ... %s), %.0f GB of zips, ~%.0f GB as Parquet", i, len(w),
                      w[0] if w else "-", w[-1] if w else "-", zips / 1e9, zips * 0.65 / 1e9)
-        with ThreadPoolExecutor(1) as pool:  # funding is REST at ~1 page/s: it runs beside the mark downloads
+        with ThreadPoolExecutor(1) as pool:  # funding is REST at ~1 page/s: it runs beside the downloads
             funding = pool.submit(backfill_funding, root, gate)
+            live = _recorded_bounds(root, VENUE)[0]
+            if live:  # wave 1 over the recorded months first, so the overlap check (qc) can run early
+                since = datetime.fromtimestamp(live / 1000, tz=timezone.utc).strftime("%Y-%m")
+                backfill_trades(root, inv, waves[0], gate, state, budget_gb * 1e9 - card_bytes(root),
+                                min_free_gb * 1e9, workers=workers, label="trades wave 1 (recorded months)", since=since)
             backfill_mark(root, sorted(inv, key=lambda s: (-sum(inv[s].values()), s)), inv, gate, state)
             funding.result()
         mark_tail(root, gate)
