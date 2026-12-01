@@ -27,6 +27,7 @@ from ..ml import config as ml_config, dataset as ml_dataset, models as ml_models
 from ..ml import tune as ml_tune
 from ..ml.features import FEATURES
 from ..ml.jobs import Jobs
+from .correlation import correlation_view
 
 log = logging.getLogger("tgbot.ui")
 
@@ -36,6 +37,8 @@ FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/ml.js": ("ml.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/panel.html": ("panel.html", "text/html; charset=utf-8"),
+    "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -329,6 +332,10 @@ class Api:
         ml_models.require()
         return ml_tracking.register(self.root, str(req.get("run_id")), req.get("name"), req.get("alias") or "champion")
 
+    def correlation(self, req: dict) -> dict:
+        """Correlation heatmap of the top-N symbols on a common dollar clock (tgbot/ui/correlation.py)."""
+        return correlation_view(self, req)
+
 
 class Handler(BaseHTTPRequestHandler):
     api: Api = None  # set by make_server
@@ -382,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         routes = {"/api/run": self.api.run, "/api/scan": self.api.scan, "/api/ml/dataset": self.api.ml_dataset,
                   "/api/ml/train": self.api.ml_train, "/api/ml/tune": self.api.ml_tune, "/api/ml/stop": self.api.ml_stop,
-                  "/api/ml/register": self.api.ml_register}
+                  "/api/ml/register": self.api.ml_register, "/api/correlation": self.api.correlation}
         if self.path not in routes:
             return self._json(404, {"error": "not found"})
         self._answer(lambda: routes[self.path](

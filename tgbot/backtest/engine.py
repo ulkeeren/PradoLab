@@ -72,6 +72,13 @@ class Market:
         return max((b["cap"] for b in self.brackets if b["max_leverage"] >= leverage), default=0.0)
 
 
+def liquidation_price(qty: float, wallet: float, rate: float, amount: float) -> float:
+    """Price P at which equity wallet + qty * P falls to the maintenance margin rate * |qty| * P - amount."""
+    if qty > 0:
+        return (-wallet - amount) / (qty * (1 - rate))
+    return (wallet + amount) / (-qty * (1 + rate))
+
+
 @dataclass
 class Trade:
     side: int  # +1 long, -1 short

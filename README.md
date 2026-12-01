@@ -80,6 +80,46 @@ python -m tgbot.backtest --root E:\tgdata --symbol all --strategy ema_cross --le
 Without that data funding is left out, liquidations are checked on trade prices with a 2.5% maintenance rate, and
 the output says so. "Before costs" in the results adds fees, slippage, funding and liquidation losses back.
 
+### Multi-leg backtests (pairs, baskets)
+
+`tgbot/backtest/multileg.py` backtests several symbols in one account: `backtest_legs(t, symbols, price, weights)`
+takes an aligned panel (`price[T x N]`, NaN while a symbol is not tradable) and target weights per grid point (share
+of equity used as margin per leg, sign = side, a row's |weights| add up to at most 1). Results: equity, per-leg PnL,
+gross/net exposure, turnover, fees, funding and the one-run PSR (deflate across trials in the caller).
+
+- Fills: a target is filled at the next grid point's price, a full grid step after the signal (the single-leg engine
+  fills at the next bar's open). Fees, slippage, funding and brackets work as in the single-leg engine; with one leg
+  on bars whose open is the close it gives the same results (tested on every strategy). Funding settled between two
+  grid points hits the position held before the later fill.
+  `fill_price` (T x N) fills a target decided at row i at its own price instead, e.g. the first trade after that
+  close; NaN there waits.
+- Resizing: when any target in a row changes, every priced leg is resized to its weight on the same equity, so hedge
+  ratios hold. In between, quantities are held and drift with prices; `rebalance=x` (`--rebalance`) also resizes when
+  a leg drifts more than x from its weight x leverage.
+- Margin at the fill: increases are cut to the margin available (cross: equity minus every position's notional /
+  leverage; isolated: the wallet not locked in a leg) and counted in `orders_capped`. An isolated leg's unrealised
+  profit cannot fund another leg.
+- `--margin cross`: one wallet. The account is liquidated when equity falls to the sum of the legs' maintenance
+  margins; then all legs close and the account is gone. Profit on one leg backs the other, so a hedge whose legs offset
+  survives moves that would liquidate either leg on its own.
+- `--margin isolated`: each leg has its own margin. A liquidated leg loses only that margin, and the other legs stay
+  open, now unhedged.
+- Liquidation is checked on the grid prices, not on the wicks between them, so use a fine grid. Mark candles are not
+  used. While a held leg has no price the cross check waits, and `stale_bars` counts those grid points (their equity
+  marks a leg at an old price).
+- Orders are sized on equity marked at the grid point where the fill is booked. With `fill_price` the fill itself
+  happens earlier, just after the previous close (a known, small inconsistency).
+
+```bash
+python -m tgbot.backtest.multileg --root E:\tgdata --long ETHUSDT --short BTCUSDT --start 2026-10-07 --end 2026-10-18 --leverage 10 --margin isolated
+```
+
+That demo holds long ETH / short BTC (equal notional) on a 1-minute grid built from time bars (demo only; the real
+panel is TG-2). Over 7–18 Oct 2026, at 10x: cross ended at -21% with no liquidation; isolated lost the ETH leg to
+liquidation, carried the BTC short alone (net exposure -2.3x) and ended at -37%. Rebalancing cross whenever a leg
+drifted 0.5 from its 5x weight (`--rebalance 0.5`) kept net exposure near 0 (0.02 vs -0.13) for 29% more fees, and
+ended at the same -21%.
+
 Three hours of recordings are too little for most strategies. Binance publishes every day's aggTrades; this imports
 them into `exchange=binance_futures_hist` (same layout, checked against the published SHA-256, about 15 MB/day for BTC):
 
@@ -166,6 +206,122 @@ MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and th
   runs and trials a killed process left RUNNING as FAILED. The server answers only requests addressed to
   127.0.0.1/localhost on its port, from its own page, and POSTs only as JSON (no cross-site or DNS-rebinding calls). Not in this version: sample weights by label
   uniqueness, a CUSUM event filter and meta-labelling (AFML ch. 3-4) would sharpen the labels.
+
+## Cross-sectional panel (common dollar-bar clock)
+
+Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their
+own times, so `tgbot/backtest/panel.py` puts all symbols on one clock: a bar closes when the summed dollar volume of
+the chosen symbols crosses the next multiple of the threshold (the live dollar bars' carry rule, at millisecond
+resolution). At each close every symbol gets its previous-tick price, its last trade at or before the close.
+
+```bash
+python -m tgbot.backtest.panel --root E:\tgdata --start 2026-11-30 --top 50 --bars-per-day 1000 --save
+python -m tgbot.backtest.panel --root E:\tgdata --start 2026-11-30T00:00 --end 2026-12-01 --symbols BTCUSDT,ETHUSDT,SOLUSDT --threshold 5e7
+```
+
+```python
+from tgbot.backtest.panel import Panel, build_panel, corr
+p = build_panel(root, "binance_futures", None, start_ms, end_ms, top=50, bars_per_day=1000)  # or Panel.load(path)
+p.t_close    # [T] int64 ms          p.symbols    # [N], biggest dollar volume first
+p.price      # [T, N] float64, NaN before a symbol's first trade
+p.staleness  # [T, N] ms since that trade        p.returns    # [T, N] log returns, row 0 and gap rows NaN
+p.next_price # [T, N] first trade strictly after the close (p.next_ts: its ms); NaN if none in the range
+p.gap        # [T] the bar spans a recording outage (an unrecorded hour, or > 30x the median bar length)
+p.every(10)  # the clock that closes every 10th bar
+corr(p.returns)                 # pairwise-complete correlation, NaN below max(30, T/10) shared rows
+corr(p.returns, complete=True)  # only rows where every symbol exists: positive semi-definite, for PCA
+```
+
+- `price` is a mark for signals, not a fill price: for a thin symbol it is often a trade printed long before the
+  close (and `price[t+1]` is often the same trade). Fill a decision taken at close t at `next_price[t]` or later.
+  The clock runs on exchange event time; a live system sees trades after a network delay, so even that is
+  optimistic on a fine clock.
+- Trades stream hour by hour (reading only the columns the panel needs), so memory is one hour of the chosen
+  symbols plus the T x N arrays: about 0.65 GB for the busiest recorded hour (7M aggTrades, every symbol).
+- `--save` writes `.npz` (default `ROOT/panel/panel-START-END-nN.npz`); `Panel.load` reads it back.
+- Look-ahead: `--top` ranks symbols over the whole range and `--bars-per-day` sizes the threshold from the whole
+  range's dollar volume. For backtests pass explicit `--symbols` and `--threshold` picked on earlier data.
+- Stale prices bias correlations toward zero (the Epps effect): a thin symbol's price barely moves on a fast clock,
+  so most of its returns are zero and its moves land a bar late. The CLI and the UI page (`/panel.html`, linked from
+  the main page) show each symbol's median staleness and the correlation again on a coarser clock.
+- The UI endpoint runs on the recorder's machine, so it takes at most 31 days and 10 million T x N cells and builds
+  one panel at a time.
+
+### Stat-arb: pairs and PCA residuals (`tgbot/backtest/statarb.py`)
+
+```bash
+python -m tgbot.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2026-10-18 --top 40   # or pairs / pca
+```
+
+- Panel: built one UTC day at a time (cached in `ROOT/statarb/panel/`). The universe (top N by dollar volume) and
+  the clock size come from the first day only, which is never traded. Strategies trade on every 5th panel bar.
+- Fills: at the first trade after each decision's close (`next_price`), when it comes within `--max-fill-delay` (60 s)
+  and before the next close; otherwise the fill waits a row. Never at the previous-tick `price`, which for a thin
+  symbol can be the trade the decision already saw.
+- Recording gaps: the return across an outage is NaN. Such rows never open or close a position, and they are left out
+  of ADF regressions, volatilities, betas and PCA windows. PCA fits only rows where every symbol has a return.
+- Walk-forward: 2 formation days, then 1 trading day, rolling daily. A fold's universe, pairs and hedge ratios come
+  from its formation rows only. Each fold starts flat. Tests check that changing trading-window data leaves the
+  formation choices and earlier targets unchanged.
+- Pairs: Engle-Granger in formation (OLS hedge ratio; our own ADF, lags by AIC up to Schwert's maximum, against
+  MacKinnon's 5% value, both directions), z-score entry/exit bands and a stop. Taking the better of two directions
+  lets unrelated random walks pass 8-16% of the time in simulation, so the gate barely filters: selection is
+  effectively the top n pairs by ADF statistic. One fixed lag would be worse with noisy levels (about 18% one-way).
+- PCA residuals (Avellaneda-Lee): rolling PCA of standardized returns, residuals against the top k eigenportfolios,
+  AR(1) s-scores, positions hedged to be factor-neutral when they open, $1 each out of the fold's universe size. A
+  long closes once s >= -exit, a short once s <= exit.
+- Costs and margin: the multi-leg engine's fees, slippage and funding, cross margin, 1x by default. Targets change only
+  when positions open or close. The engine then resizes every leg, so hedge ratios hold at each change and drift in
+  between (`--rebalance` resizes on drift). Every run is flat on the last row, and its exits pay costs.
+- Overfitting: every parameter combination (12 pairs + 12 PCA) is a trial. DSR counts all of them, and PBO runs on
+  their aligned per-bar returns. All metrics use the same sample, the trading span. Baselines (equal weight long;
+  alts long against BTC short by formation beta) are not trials.
+- After costs every Sharpe here is <= 0, so DSR is ~0 by construction and says nothing. The report therefore also
+  deflates the same trials run without fees and slippage (funding kept).
+- Output: a trial table (after- and before-cost return, Sharpe, one-trial PSR, DSR, turnover, fees, funding, gross
+  exposure, realized beta to BTC and to the first principal component), PBO, a falling-market breakdown, and the
+  BTC-hedged baseline's formation vs realized beta per day. Saved to `ROOT/statarb/run-START-END-WHICH/`
+  (`report.json`, `trials.csv`, `returns.npz`).
+
+Run on 7–18 Oct 2026: top 40 by dollar volume on 7 Oct, trading 9–17 Oct (9 folds), 278 bars/day, 1x cross, 5 bps fee
++ 1 bps slippage, funding included. One gap row; 0.15% of fills waited a row.
+
+- After costs no trial makes money. The best by Sharpe (PCA k=1, window 400, entry 1.25) lost 0.41%, and the
+  smallest loss was 0.19%. Every DSR is 0.0%.
+  PBO is 29% (pairs 23%, PCA 3%; PCA's low value only says the low-turnover variants keep losing least).
+- Before fees and slippage, 17 of 24 trials made money (all 12 PCA, 5 of 12 pairs). The best (PCA k=3, window 400,
+  entry 1.25) had Sharpe 19.1 and a deflated DSR of 84%. That is below 95% over 24 trials on 9 days: suggestive, not
+  evidence. Pre-cost PBO is 25%. Pairs were weaker (best pre-cost DSR 9%). Turnover of 19–167x gives all of it to
+  fees.
+- Both strategies stayed neutral: realized beta to BTC and to the first principal component was within ±0.03.
+
+Why a beta-neutral portfolio can lose while the market falls, from this run. BTC fell on 4 of the 9 days (−5.20%).
+The BTC-hedged baseline (alts long, BTC short by the formation beta) had a realized bar-level beta of −0.05 on those
+days, yet lost 5.4%. Per $1 of alt basket, the hedged return on those days was −11.8%:
+- +0.4% came from the beta drifting (formation vs realized bar beta);
+- −12.2% was residual: the basket fell 18.1% against BTC's 5.20%.
+
+The basket's beta to BTC depends on the horizon (`horizon_betas`; non-overlapping UTC buckets, gap buckets dropped,
+95% t intervals):
+
+| horizon | n | beta | 95% CI |
+|---|---|---|---|
+| bar (~5 min) | 2,326 | 1.20 | 1.16–1.24 |
+| bar, Dimson ±2 bars | 2,318 | 1.31 | 1.22–1.41 |
+| 1 h | 213 | 1.44 | 1.31–1.57 |
+| 4 h | 53 | 1.56 | 1.25–1.86 |
+| 1 day | 8 | 2.32 | 1.49–3.15 |
+
+- About half of the step from the bar beta to the hourly one is asynchrony on the common clock: stale prices and
+  moves a few bars apart, which the Dimson beta adds back. The hourly beta is higher still.
+- 8 daily points support only that the daily beta exceeds the bar beta (the intervals do not overlap). They do not
+  pin it down (anything from 1.5 to 3.1 fits), and half of those days were sell-offs, so a crash beta may be mixed in.
+- Either way, a hedge sized on bar returns covers less than a day's co-movement, and on falling days the long alt
+  side loses more than the BTC short gains.
+- Hedging against the eigenportfolios instead (the PCA strategy, with the alt factor in them) lost 0.8% on those days
+  for the best trial.
+- The per-day drift table uses the mean of the alts' log returns, not the held basket (a small Jensen difference),
+  and leaves out moves across recording outages.
 
 ## Record and replay
 

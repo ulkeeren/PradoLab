@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TGBot Lab – correlation panel</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  :root { --mid: #f0efec; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --mid: #383835; } }
+  :root[data-theme="dark"] { --mid: #383835; }
+  #heat { position: relative; padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
+  #heat canvas { display: block; }
+  #hl { position: absolute; pointer-events: none; border: 2px solid var(--text); border-radius: 2px; }
+  #hl[hidden] { display: none; }
+  #tip {
+    position: fixed; z-index: 5; pointer-events: none; padding: 6px 9px; max-width: 280px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 2px 8px #0003;
+    font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  #tip b { display: block; font-size: 15px; color: var(--text); }
+  #tip[hidden] { display: none; }
+  .bar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 10px 0 8px; font-size: 12px; color: var(--muted); }
+  .bar[hidden], #heat[hidden] { display: none; }
+  .bar label { display: inline-flex; align-items: center; gap: 5px; margin: 0; }
+  .bar label input { width: auto; margin: 0; }
+  .scale { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-variant-numeric: tabular-nums; }
+  .scale i { display: inline-block; width: 160px; height: 10px; border-radius: 2px; }
+  .note { max-width: 860px; margin: 6px 0 4px; font-size: 12px; color: var(--muted); }
+  #table { margin-top: 12px; }
+  #table .tablewrap { max-height: 420px; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>TGBot <span>correlation panel</span></h1>
+  <p class="hint"><a href="./">← bars &amp; backtest</a></p>
+  <form id="form" autocomplete="off">
+    <fieldset>
+      <legend>Panel</legend>
+      <label>Exchange <select id="exchange"></select></label>
+      <label>Start (UTC) <input id="start" type="datetime-local"></label>
+      <label>End (UTC) <input id="end" type="datetime-local"></label>
+      <p class="hint" id="range"></p>
+      <label>Symbols: top N by dollar volume <input id="top" type="number" min="2" max="200" step="1" value="30"></label>
+      <div class="grid2">
+        <label>Clock size by
+          <select id="size_mode">
+            <option value="bars_per_day">bars / day</option>
+            <option value="threshold">USDT per bar</option>
+          </select>
+        </label>
+        <label><span id="size_label">bars / day</span> <input id="size" type="number" step="any" min="0" value="1000"></label>
+      </div>
+      <label>Coarser clock: every k bars <input id="coarse" type="number" min="2" step="1" value="10"></label>
+      <button type="submit" class="primary" id="build">Build panel</button>
+    </fieldset>
+  </form>
+  <p class="hint">One dollar-bar clock for every symbol: a bar closes when the dollar volume of all N symbols together
+    crosses the threshold. At each close every symbol takes its last trade at or before the close (previous tick).
+    The top N and a bars/day threshold are picked from the whole range (look-ahead); fine for a heatmap, not for a
+    backtest. The first build of a range reads every symbol once to rank them; later builds of segment-only ranges
+    are cached.</p>
+</aside>
+<main>
+  <div id="status">Loading…</div>
+  <section id="cards" class="cards"></section>
+  <p class="note"><b>Epps effect.</b> A symbol that trades rarely keeps an old price on a fast clock, so most of its
+    returns are zero and its moves land in a later bar than the market's. Its correlations shrink toward zero even
+    when it moves with the market. Check the staleness column: if the coarser clock raises a pair's correlation, the
+    fine-clock number was biased low.</p>
+  <div class="bar" id="bar" hidden>
+    <span>Clock:</span>
+    <label><input type="radio" name="clock" value="fine" checked> <span id="fine_label">every bar</span></label>
+    <label><input type="radio" name="clock" value="coarse"> <span id="coarse_label">every k bars</span></label>
+    <span class="scale">−1 <i id="scale"></i> +1</span>
+  </div>
+  <div id="heat" hidden><canvas id="canvas" role="img" aria-label="Correlation heatmap"></canvas><div id="hl" hidden></div></div>
+  <section id="table"></section>
+  <div id="tip" hidden></div>
+</main>
+<script src="panel.js"></script>
+</body>
+</html>
