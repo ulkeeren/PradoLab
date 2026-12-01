@@ -140,3 +140,24 @@ def test_every_combination_counts_as_a_trial():
     np.testing.assert_allclose([tr["dsr"] for tr in rep["trials"]], deflate_all(rep["returns"], 5))
     assert {b["strategy"] for b in rep["baselines"]} == {"equal_weight"}  # no BTCUSDT here: no BTC hedge
     assert 0 <= rep["pbo"] <= 1
+
+
+def test_btc_hedged_baseline_reports_beta_drift_per_fold():
+    """Alts load 1.0 on BTC in formation and 1.5 in the trading windows: the hedge (formation beta) is short by 0.5,
+    and that part of the hedged return is (realised - formation) x BTC."""
+    rng = np.random.default_rng(6)
+    n = 500
+    btc = rng.normal(0, 0.01, n)
+    load = np.where(np.arange(n) % PER_DAY < 50, 1.0, 1.5)  # first half of every day 1.0, second half 1.5
+    load[:200] = 1.0
+    r = np.column_stack([btc] + [load * btc + rng.normal(0, 0.002, n) for _ in range(3)])
+    logp = np.log(100) + np.cumsum(r, axis=0)
+    rep = run_trials(clock(n), ["BTCUSDT", "A", "B", "C"], np.exp(logp), formation_days=2, trading_days=1,
+                     pairs_grid={"entry": [2.0], "exit": [0.0], "stop": [4.0], "n_pairs": [1]})
+    assert {b["strategy"] for b in rep["baselines"]} == {"equal_weight", "btc_hedged"}
+    first = rep["beta_folds"][0]
+    assert len(rep["beta_folds"]) == 3 and first["beta_formation"] == pytest.approx(1.0, abs=0.05)
+    assert first["beta_trading"] == pytest.approx(1.25, abs=0.1)
+    for f in rep["beta_folds"]:
+        assert f["hedged"] == pytest.approx(f["drift_part"] + f["residual"])
+        assert f["drift_part"] == pytest.approx((f["beta_trading"] - f["beta_formation"]) * f["btc"])

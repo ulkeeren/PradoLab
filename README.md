@@ -177,6 +177,25 @@ python -m tgbot.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2
   beta to BTC and to the first principal component), PBO, and a falling-market breakdown. Saved to
   `ROOT/statarb/run-START-END-WHICH/` (`report.json`, `trials.csv`, `returns.npz`).
 
+First run (top 40 by dollar volume on 7 Oct 2026, trading 9–17 Oct, 9 folds, 278 bars/day, 1x cross, 5 bps fee +
+1 bps slippage, funding included):
+
+- No edge after costs or deflation. The best trial (PCA k=1, window 400, entry 2) made +0.14% with Sharpe 1.0 and a
+  one-trial PSR of 57%. Deflated over the 24 trials, its DSR is 0.0%. PBO is 44% over all trials (pairs 55%: the
+  in-sample winner is a coin flip). PCA's 0.1% only says the low-turnover variants keep losing least.
+- Before costs, 21 of 24 trials made money (up to +3.8%). Fees at 19–164x turnover took all of it.
+- Both strategies stayed neutral: realized beta to BTC and to the first principal component was within ±0.03.
+
+Why a beta-neutral portfolio can lose while the market falls, from this run. BTC fell on 4 of the 9 days (−5.05%).
+The BTC-hedged baseline (alts long, BTC short by the formation beta) had a realized 5-minute beta of −0.05 on those
+days, yet lost 5.3%. Per $1 of alt basket, the hedged return on those days was −12.7%:
+- +0.4% came from the beta drifting (the beta the hedge used vs the 5-minute beta realized in the window);
+- −13.1% was residual: the basket fell 18.8% against BTC's 5.05%.
+
+The beta to BTC depends on the horizon, because alts follow BTC with a lag and sell off on their own: 1.19 on
+5-minute bars, 1.24 hourly, 1.53 over 4 hours and 2.44 daily. A hedge sized on short bars covers only about half of a
+day's fall. The PCA strategy hedges against the eigenportfolios, alt factor included, and lost 0.15% on those days.
+
 ## Record and replay
 
 ```bash

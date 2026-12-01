@@ -25,13 +25,15 @@ symbols and sigma_eq = sd(innovations) / sqrt(1 - b^2). Open long at s <= -entry
 |s| <= exit. Each open position is $1 of the symbol minus its factor betas times the eigenportfolios, so the book is
 factor-neutral when opened; the book is scaled by 1 / (universe size), gross capped at 1.
 
-Shortcut: weights change only when a position opens or closes, and the engine resizes a leg only when its target
-changes, so between those events quantities are held and hedge ratios drift with prices (no periodic rebalancing).
-Upgrade when holding periods get long compared with how fast the betas move.
+Weights change only when a position opens or closes. The engine then resizes every priced leg to its weight on the
+same equity, so hedge ratios are exact at each change. In between, quantities are held and the ratios drift with
+prices, unless `--rebalance` resizes on drift.
 
 Overfitting: every parameter combination of every strategy is one trial. The Deflated Sharpe counts all of them and
 uses the variance of their Sharpe ratios; PBO runs CSCV on the trials' aligned per-bar returns (overfit.py).
-Baselines (equal weight long; equal-weight alts long against BTC short by the formation beta) are not trials.
+Baselines (equal weight long; equal-weight alts long against BTC short by the formation beta) are not trials. For
+the BTC-hedged baseline the report compares, fold by fold, the formation beta it was hedged with to the beta realised
+in the trading window: (realised - formation) x BTC return is the loss from a drifting beta, the rest is residual.
 
 python -m tgbot.backtest.statarb [all|pairs|pca] --root E:\\tgdata --start 2026-10-07 --end 2026-10-18 --top 40
 """
@@ -211,9 +213,9 @@ def pca_weights(s, h, folds, entry: float, exit: float) -> np.ndarray:
     return w
 
 
-def baseline_weights(logp, folds, symbols) -> dict:
+def baseline_weights(logp, folds, symbols, drift: list | None = None) -> dict:
     """Equal weight long over each fold's universe, and (with BTCUSDT) equal-weight alts long against BTC short by
-    the alt basket's formation beta to BTC, gross 1."""
+    the alt basket's formation beta to BTC, gross 1. `drift` collects that hedge per fold, reported after the fact."""
     out = {"equal_weight": np.zeros(logp.shape)}
     btc = symbols.index("BTCUSDT") if "BTCUSDT" in symbols else None
     if btc is not None:
@@ -229,6 +231,15 @@ def baseline_weights(logp, folds, symbols) -> dict:
             beta = max(_beta(r[:, alts].mean(axis=1), r[:, btc]), 0.0)
             out["btc_hedged"][b:c, alts] = 1 / (1 + beta) / alts.sum()
             out["btc_hedged"][b:c, btc] = -beta / (1 + beta)
+            if drift is not None:  # ex post, from the trading window: reporting only
+                rt = np.diff(logp[b - 1:c], axis=0)
+                basket, m = rt[:, alts].mean(axis=1), rt[:, btc]
+                realised = _beta(basket, m)
+                drift.append({"start_row": b, "beta_formation": beta, "beta_trading": realised,
+                              "btc": float(m.sum()), "basket": float(basket.sum()),
+                              "hedged": float(basket.sum() - beta * m.sum()),
+                              "drift_part": float((realised - beta) * m.sum()),
+                              "residual": float(basket.sum() - realised * m.sum())})
     return out
 
 
@@ -269,8 +280,11 @@ def run_trials(t, symbols, price, *, formation_days: float = 2, trading_days: fl
             for p in group:
                 run("pca", p, pca_weights(s, h, folds, p["entry"], p["exit"]))
     n_trials = len(runs)
-    for name, w in baseline_weights(logp, folds, symbols).items():
+    out["beta_folds"] = []
+    for name, w in baseline_weights(logp, folds, symbols, out["beta_folds"]).items():
         run(name, {}, w)
+    for f in out["beta_folds"]:
+        f["day"] = datetime.fromtimestamp(int(t[f["start_row"]]) / 1000, timezone.utc).strftime("%Y-%m-%d")
 
     r_sym = np.diff(logp[start:], axis=0)
     full = np.isfinite(r_sym).all(axis=0)
@@ -369,6 +383,7 @@ def main():
     p.add_argument("--margin", default="cross", choices=MARGINS)
     p.add_argument("--capital", type=float, default=10_000.0)
     p.add_argument("--no-funding", action="store_true")
+    p.add_argument("--rebalance", type=float, help="also resize the legs when one drifts this far from its weight")
     p.add_argument("--out", help="result folder (default ROOT/statarb/run-START-END-WHICH)")
     args = p.parse_args()
     sys.stdout.reconfigure(errors="replace")
@@ -385,7 +400,7 @@ def main():
                      pairs_grid=PAIRS_GRID if args.which in ("all", "pairs") else None,
                      pca_grid=PCA_GRID if args.which in ("all", "pca") else None, markets=markets,
                      fee_bps=args.fee_bps, slippage_bps=args.slippage_bps, capital=args.capital,
-                     leverage=args.leverage, margin=args.margin)
+                     leverage=args.leverage, margin=args.margin, rebalance=args.rebalance)
     print(f"{len(rep['folds'])} folds, trading from {datetime.fromtimestamp(t[rep['start_row']] / 1000, timezone.utc):%Y-%m-%d %H:%M}"
           f"; {rep['n_trials']} trials in {time.perf_counter() - t0:.0f} s; funding "
           f"{'included' if all(m.funding_known for m in markets.values()) else 'not available, left out'}")
@@ -395,27 +410,46 @@ def main():
     print(f"\nsaved {out}")
 
 
-COLS = ["total_return", "return_before_costs", "sharpe", "dsr", "max_drawdown", "turnover", "fees", "funding",
-        "gross_exposure", "beta_btc", "beta_pc1"]
+COLS = ["total_return", "return_before_costs", "sharpe", "psr", "dsr", "max_drawdown", "turnover", "fees",
+        "funding", "gross_exposure", "beta_btc", "beta_pc1"]
 
 
 def print_report(rep: dict, fmt):
     label = lambda m: m["strategy"] + " " + " ".join(f"{k}={v:g}" for k, v in m["params"].items())  # noqa: E731
     rows = sorted(rep["trials"], key=lambda m: m["sharpe"] if math.isfinite(m["sharpe"]) else -math.inf, reverse=True)
-    print(f"\n{'trial':<38}" + "".join(f"{c:>15}" for c in COLS))
+    cell = lambda c, m: fmt("dsr" if c == "psr" else c, m.get(c, math.nan))  # noqa: E731 (psr: one trial, as a %)
+    width = {c: max(10, len(c) + 2) for c in COLS}
+    print(f"\n{'trial':<42}" + "".join(f"{c:>{width[c]}}" for c in COLS))
     for m in rows + [None] + rep["baselines"]:
-        print("  ---" if m is None else f"{label(m):<38}" + "".join(f"{fmt(c, m.get(c, math.nan)):>15}" for c in COLS))
+        print("  ---" if m is None else f"{label(m):<42}" + "".join(f"{cell(c, m):>{width[c]}}" for c in COLS))
+    stale = [m["stale_bars"] for m in rep["trials"] + rep["baselines"] if m.get("stale_bars")]
+    if stale:
+        print(f"warning: up to {max(stale)} bar(s) marked a held leg at an old price (stale_bars)")
     best = {s: next((m for m in rows if m["strategy"] == s), None) for s in ("pairs", "pca")}
     print(f"\noverfitting: {rep['n_trials']} trials; best DSR {fmt('dsr', max((m['dsr'] for m in rows), default=math.nan))}; "
           f"PBO {fmt('pbo', rep['pbo'])} all, " + ", ".join(f"{s} {fmt('pbo', v)}" for s, v in rep["pbo_by_strategy"].items()))
     if "btc_return" in rep:
         print(f"\nBTC log return {rep['btc_return'] * 100:+.2f}% over the trading span; {rep['down_days']} day(s) it "
               f"fell, {rep['btc_down_return'] * 100:+.2f}% on those days. On those days (log returns):")
-        print(f"{'':<38}{'return':>15}{'beta to BTC':>15}{'beta part':>15}{'residual':>15}")
+        print(f"{'':<42}{'return':>15}{'beta to BTC':>15}{'beta part':>15}{'residual':>15}")
         for m in [b for b in best.values() if b] + rep["baselines"]:
             if "down_return" in m:
-                print(f"{label(m):<38}{m['down_return'] * 100:>+14.2f}%{m['down_beta_btc']:>15.3f}"
+                print(f"{label(m):<42}{m['down_return'] * 100:>+14.2f}%{m['down_beta_btc']:>15.3f}"
                       f"{m['down_market_part'] * 100:>+14.2f}%{m['down_residual'] * 100:>+14.2f}%")
+    if rep.get("beta_folds"):
+        print("\nBTC-hedged baseline per trading day (log returns): hedged = basket - formation beta x BTC = "
+              "drift part + residual")
+        print(f"{'day':<12}{'BTC':>9}{'basket':>9}{'beta form':>11}{'beta trade':>11}{'hedged':>9}{'drift':>9}"
+              f"{'residual':>10}")
+        for f in rep["beta_folds"]:
+            print(f"{f['day']:<12}{f['btc'] * 100:>+8.2f}%{f['basket'] * 100:>+8.2f}%{f['beta_formation']:>11.2f}"
+                  f"{f['beta_trading']:>11.2f}{f['hedged'] * 100:>+8.2f}%{f['drift_part'] * 100:>+8.2f}%"
+                  f"{f['residual'] * 100:>+9.2f}%")
+        down = [f for f in rep["beta_folds"] if f["btc"] < 0]
+        if down:
+            print(f"{'BTC down':<12}{sum(f['btc'] for f in down) * 100:>+8.2f}%"
+                  f"{sum(f['basket'] for f in down) * 100:>+8.2f}%{'':>22}{sum(f['hedged'] for f in down) * 100:>+8.2f}%"
+                  f"{sum(f['drift_part'] for f in down) * 100:>+8.2f}%{sum(f['residual'] for f in down) * 100:>+9.2f}%")
     if rep.get("pairs"):
         top = [f"{a}/{b} {beta:.2f}" for a, b, beta, _ in rep["pairs"][0][:5]]
         print(f"\npairs of the first fold (beta): {', '.join(top) or 'none'}; per fold: "
@@ -430,6 +464,7 @@ def save(rep: dict, out: str, t, symbols, args: dict):
         json.dump({"args": args, "symbols": symbols, "folds": rep["folds"], "n_trials": rep["n_trials"],
                    "pbo": clean(rep["pbo"]), "pbo_by_strategy": {k: clean(v) for k, v in rep["pbo_by_strategy"].items()},
                    "pairs": rep.get("pairs"), "trials": rows[:rep["n_trials"]], "baselines": rows[rep["n_trials"]:],
+                   "beta_folds": rep.get("beta_folds"),
                    **{k: rep[k] for k in ("btc_return", "btc_down_return", "down_days") if k in rep}}, f, indent=1)
     keys = list(dict.fromkeys(k for r in rows for k in r if k != "params"))
     with open(os.path.join(out, "trials.csv"), "w", newline="", encoding="utf-8") as f:
