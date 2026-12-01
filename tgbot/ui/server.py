@@ -20,6 +20,7 @@ from ..backtest.engine import EXECUTIONS, MARGINS, backtest
 from ..backtest.market import load_markets, market_for
 from ..backtest.scan import scan
 from ..backtest.strategies import SIDES, STRATEGIES
+from .correlation import correlation_view
 
 log = logging.getLogger("tgbot.ui")
 
@@ -28,6 +29,8 @@ FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/panel.html": ("panel.html", "text/html; charset=utf-8"),
+    "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -218,6 +221,10 @@ class Api:
                              "trades": res.trade_rows(), "metrics": res.metrics}
         return jsonable(out)
 
+    def correlation(self, req: dict) -> dict:
+        """Correlation heatmap of the top-N symbols on a common dollar clock (tgbot/ui/correlation.py)."""
+        return correlation_view(self, req)
+
 
 class Handler(BaseHTTPRequestHandler):
     api: Api = None  # set by make_server
@@ -246,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        routes = {"/api/run": self.api.run, "/api/scan": self.api.scan}
+        routes = {"/api/run": self.api.run, "/api/scan": self.api.scan, "/api/correlation": self.api.correlation}
         if self.path not in routes:
             return self._json(404, {"error": "not found"})
         try:

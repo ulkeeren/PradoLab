@@ -88,6 +88,35 @@ python -m tgbot.record vision --root E:\tgdata --symbols BTCUSDT,ETHUSDT --start
 python -m tgbot.backtest --root E:\tgdata --exchange binance_futures_hist --symbol BTCUSDT --strategy donchian
 ```
 
+## Cross-sectional panel (common dollar-bar clock)
+
+Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their
+own times, so `tgbot/backtest/panel.py` puts all symbols on one clock: a bar closes when the summed dollar volume of
+the chosen symbols crosses the next multiple of the threshold (the live dollar bars' carry rule, at millisecond
+resolution). At each close every symbol gets its previous-tick price, its last trade at or before the close.
+
+```bash
+python -m tgbot.backtest.panel --root E:\tgdata --start 2026-11-30 --top 50 --bars-per-day 1000 --save
+python -m tgbot.backtest.panel --root E:\tgdata --start 2026-11-30T00:00 --end 2026-12-01 --symbols BTCUSDT,ETHUSDT,SOLUSDT --threshold 5e7
+```
+
+```python
+from tgbot.backtest.panel import Panel, build_panel, corr
+p = build_panel(root, "binance_futures", None, start_ms, end_ms, top=50, bars_per_day=1000)  # or Panel.load(path)
+p.t_close    # [T] int64 ms          p.symbols    # [N], biggest dollar volume first
+p.price      # [T, N] float64, NaN before a symbol's first trade
+p.staleness  # [T, N] ms since that trade        p.returns    # [T, N] log returns, row 0 NaN
+p.every(10)  # the clock that closes every 10th bar; corr(p.returns) = pairwise-complete correlation
+```
+
+- Trades stream hour by hour, so memory is one hour of the chosen symbols plus the T x N arrays.
+- `--save` writes `.npz` (default `ROOT/panel/panel-START-END-nN.npz`); `Panel.load` reads it back.
+- Look-ahead: `--top` ranks symbols over the whole range and `--bars-per-day` sizes the threshold from the whole
+  range's dollar volume. For backtests pass explicit `--symbols` and `--threshold` picked on earlier data.
+- Stale prices bias correlations toward zero (the Epps effect): a thin symbol's price barely moves on a fast clock,
+  so most of its returns are zero and its moves land a bar late. The CLI and the UI page (`/panel.html`, linked from
+  the main page) show each symbol's median staleness and the correlation again on a coarser clock.
+
 ## Record and replay
 
 ```bash
