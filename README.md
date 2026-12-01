@@ -80,6 +80,29 @@ python -m tgbot.backtest --root E:\tgdata --symbol all --strategy ema_cross --le
 Without that data funding is left out, liquidations are checked on trade prices with a 2.5% maintenance rate, and
 the output says so. "Before costs" in the results adds fees, slippage, funding and liquidation losses back.
 
+### Multi-leg backtests (pairs, baskets)
+
+`tgbot/backtest/multileg.py` backtests several symbols in one account: `backtest_legs(t, symbols, price, weights)`
+takes an aligned panel (`price[T x N]`, NaN while a symbol is not tradable) and target weights per bar (share of
+equity used as margin per leg, sign = side, a row's |weights| add up to at most 1). Fills, fees, slippage, funding and
+brackets follow the single-leg engine; with one leg it gives the same results (tested on every strategy). Results:
+equity, per-leg PnL, gross/net exposure, turnover, fees, funding and the Deflated Sharpe Ratio.
+
+- `--margin cross`: one wallet. The account is liquidated when equity falls to the sum of the legs' maintenance
+  margins; then all legs close and the account is gone. Profit on one leg backs the other, so a hedge whose legs offset
+  survives moves that would liquidate either leg on its own.
+- `--margin isolated`: each leg has its own margin (notional / leverage). A liquidated leg loses only that margin, and
+  the other legs stay open, now unhedged.
+- Liquidation is checked on the panel's prices, not on the wicks between them, so use a fine grid.
+
+```bash
+python -m tgbot.backtest.multileg --root E:\tgdata --long ETHUSDT --short BTCUSDT --start 2026-10-07 --end 2026-10-18 --leverage 10 --margin isolated
+```
+
+That demo holds long ETH / short BTC (equal notional) on a 1-minute grid built from time bars (demo only; the real
+panel is TG-2). Over 7–18 Oct 2026, at 10x: cross ended at -21% with no liquidation; isolated lost the ETH leg to
+liquidation, carried the BTC short alone (net exposure -2.3x) and ended at -37%.
+
 Three hours of recordings are too little for most strategies. Binance publishes every day's aggTrades; this imports
 them into `exchange=binance_futures_hist` (same layout, checked against the published SHA-256, about 15 MB/day for BTC):
 
