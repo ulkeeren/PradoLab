@@ -21,15 +21,18 @@ import ctypes
 import glob
 import hashlib
 import html
+import http.client
 import io
 import json
 import logging
 import os
 import re
 import shutil
+import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -54,6 +57,7 @@ S3 = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
 FUNDING_START = 1_567_296_000_000  # 2019-09-01, before the first USDT-M perpetual
 PARQUET_PER_ZIP = 0.8  # measured 0.59 (BTCUSDT) to 0.81 (a mid alt); used only to check the budget ahead
 UA = {"User-Agent": "tgbot"}
+RCVBUF = 128 << 10  # TCP receive window per download connection, see _small_window
 
 
 def meta_path(root, name: str) -> str:
@@ -213,11 +217,61 @@ class Gate:
 
 # --- downloads -----------------------------------------------------------------------------------------------------
 
+def _small_window(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, *args, **kwargs):
+    """socket.create_connection with a small receive buffer set before connecting. A default (autotuned) window lets
+    the server send megabytes at line rate whatever the throttle does, which queued the recorder's websocket behind
+    them (p99 lag 3.9-6.9 s with six downloads); with RCVBUF at most that much per connection is ever in flight."""
+    err = None
+    for af, kind, proto, _, addr in socket.getaddrinfo(*address, 0, socket.SOCK_STREAM):
+        s = socket.socket(af, kind, proto)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RCVBUF)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                s.settimeout(timeout)
+            s.connect(addr)
+            return s
+        except OSError as e:
+            err = e
+            s.close()
+    raise err or OSError(f"cannot resolve {address}")
+
+
+class _Conn(http.client.HTTPSConnection):
+    _create_connection = staticmethod(_small_window)
+
+
+class KeepAlive:
+    """urlopen-like opener with one persistent small-window HTTPS connection per thread and host: a new TLS connection
+    costs several round trips, and bursts of new connections to data.binance.vision get reset."""
+
+    def __init__(self):
+        self.local = threading.local()
+
+    def __call__(self, req, timeout=60):
+        u = urllib.parse.urlsplit(req.full_url)
+        conns = self.local.__dict__.setdefault("conns", {})
+        conn = conns.pop(u.netloc, None) or _Conn(u.netloc, timeout=timeout)
+        try:
+            conn.request("GET", f"{u.path}?{u.query}" if u.query else u.path, headers=dict(req.header_items()))
+            r = conn.getresponse()
+        except (OSError, http.client.HTTPException):
+            conn.close()
+            raise
+        conns[u.netloc] = conn  # reusable once this response has been read to the end
+        if r.status >= 400:
+            r.read()
+            raise urllib.error.HTTPError(req.full_url, r.status, r.reason, r.headers, None)
+        return r
+
+
+OPENER = KeepAlive()
+
+
 def _req(url: str, start: int = 0) -> urllib.request.Request:
     return urllib.request.Request(url, headers={**UA, **({"Range": f"bytes={start}-"} if start else {})})
 
 
-def fetch(url: str, dest, gate, opener=urllib.request.urlopen, chunk: int = 1 << 16) -> bool:
+def fetch(url: str, dest, gate, opener=OPENER, chunk: int = 1 << 16) -> bool:
     """Download `url` to `dest`, verified against `url`.CHECKSUM; False when Binance has no such file (404).
     A cut transfer continues from its .part file with a Range request."""
     if os.path.exists(dest):
@@ -263,7 +317,7 @@ def fetch(url: str, dest, gate, opener=urllib.request.urlopen, chunk: int = 1 <<
             elif e.code < 500 and e.code not in (403, 408, 429):
                 raise
             log.warning("%s: HTTP %d, retrying", url, e.code)
-        except OSError as e:  # URLError, resets, timeouts (also after a long pause)
+        except (OSError, http.client.HTTPException) as e:  # resets, timeouts (also after a long pause), cut bodies
             log.warning("%s: %s, retrying", url, e)
         time.sleep(min(60, 2**attempt))
     raise RuntimeError(f"giving up on {url}")
@@ -595,7 +649,7 @@ def _claim(root):
 
 
 def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float = 200, top: int = 20,
-        widen: int = 100, workers: int = 4, max_p99_ms: float = 2000, quiet_s: float = 180, stop_file=None):
+        widen: int = 100, workers: int = 3, max_p99_ms: float = 2000, quiet_s: float = 180, stop_file=None):
     root = str(root)
     os.makedirs(meta_path(root, ""), exist_ok=True)
     stop_file = stop_file or meta_path(root, "backfill.stop")
@@ -605,7 +659,7 @@ def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float 
     pid_file = _claim(root)
     if os.name == "nt":  # below normal: the recorder always gets the CPU first
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
-    gate = Gate(root, Throttle(rate_mbit * 125_000), PauseRule(max_p99_ms, quiet_s), stop_file, min_free_gb * 1e9)
+    gate = Gate(root, Throttle(rate_mbit * 125_000, rate_mbit * 125_000 / 4), PauseRule(max_p99_ms, quiet_s), stop_file, min_free_gb * 1e9)
     log.info("backfill started, pid %d: %.0f Mbit/s, budget %.0f GB, keep %.0f GB free, pause at p99 > %.0f ms; "
              "stop with: echo > %s", os.getpid(), rate_mbit, budget_gb, min_free_gb, max_p99_ms, stop_file)
     state = load_state(root)

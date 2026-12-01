@@ -95,12 +95,19 @@ def _recorded_bounds(root, exchange) -> tuple[int, int]:
     pat = re.compile(r"date=(\d{4}-\d\d-\d\d)[\\/]hour=(\d\d)")
     first, last = None, 0
     for kind in ("trades", "wal"):
-        for dirpath, _, files in os.walk(os.path.join(root, kind, f"exchange={exchange}")):
-            for fn in files:
-                m = pat.search(os.path.join(dirpath, fn))
-                if m:
-                    dt = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H").replace(tzinfo=timezone.utc)
-                    ms = int(dt.timestamp() * 1000)
-                    first = ms if first is None else min(first, ms)
-                    last = max(last, ms + HOUR_MS)
+        base = os.path.join(root, kind, f"exchange={exchange}")
+        days = sorted(d for d in os.listdir(base) if d.startswith("date=")) if os.path.isdir(base) else []
+        for ordered in (days, days[::-1]):  # only the oldest and newest day with files: years of history stay fast
+            for day in ordered:
+                hours = []
+                for dirpath, _, files in os.walk(os.path.join(base, day)):
+                    for fn in files:
+                        m = pat.search(os.path.join(dirpath, fn))
+                        if m:
+                            dt = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H")
+                            hours.append(int(dt.replace(tzinfo=timezone.utc).timestamp() * 1000))
+                if hours:
+                    first = min(hours) if first is None else min(first, min(hours))
+                    last = max(last, max(hours) + HOUR_MS)
+                    break
     return first or 0, last
