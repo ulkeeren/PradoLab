@@ -61,6 +61,7 @@ function draw() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   const pal = palette();
+  const line = css('--line');
   const gap = cell >= 14 ? 1 : 0;
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < n; j++) {
@@ -71,7 +72,7 @@ function draw() {
         ctx.fillStyle = c;
         ctx.fillRect(x, y, cell - gap, cell - gap);
       } else {  // no correlation (too few rows, or a price that never moved): outlined, empty
-        ctx.strokeStyle = css('--line');
+        ctx.strokeStyle = line;
         ctx.strokeRect(x + 0.5, y + 0.5, cell - gap - 1, cell - gap - 1);
       }
     }
@@ -86,16 +87,18 @@ function draw() {
   ctx.textAlign = 'left';
   syms.forEach((s, j) => ctx.fillText(s, -(labelW - 6), labelW + j * cell + cell / 2));
   ctx.restore();
-  geom = { labelW, cell, n, m, coarse, hover: geom && geom.hover };
-  if (geom.hover) outline(geom.hover);
+  geom = { labelW, cell, n, m };
+  highlight(null);
 }
 
-function outline([i, j]) {
-  const ctx = $('canvas').getContext('2d');
-  ctx.strokeStyle = css('--text');
-  ctx.lineWidth = 2;
-  ctx.strokeRect(geom.labelW + j * geom.cell + 1, geom.labelW + i * geom.cell + 1, geom.cell - 2, geom.cell - 2);
-  ctx.lineWidth = 1;
+// The hovered cell gets an outline box over the canvas, so hovering never redraws the grid.
+function highlight(i, j) {
+  const hl = $('hl');
+  if (i === null) { hl.hidden = true; return; }
+  const c = $('canvas');
+  Object.assign(hl.style, { left: `${c.offsetLeft + geom.labelW + j * geom.cell}px`,
+    top: `${c.offsetTop + geom.labelW + i * geom.cell}px`, width: `${geom.cell}px`, height: `${geom.cell}px` });
+  hl.hidden = false;
 }
 
 function hover(ev) {
@@ -106,13 +109,10 @@ function hover(ev) {
   const tip = $('tip');
   if (i < 0 || j < 0 || i >= geom.n || j >= geom.n) {
     tip.hidden = true;
-    if (geom.hover) { geom.hover = null; draw(); }
+    highlight(null);
     return;
   }
-  if (!geom.hover || geom.hover[0] !== i || geom.hover[1] !== j) {
-    geom.hover = [i, j];
-    draw();
-  }
+  highlight(i, j);
   const s = DATA.symbols;
   const st = DATA.staleness_s;
   const k = DATA.info.coarse;
@@ -234,6 +234,7 @@ async function build(ev) {
     const f = out.info;
     status(`${f.symbols} symbols × ${f.bars.toLocaleString('en-US')} bars, ${toInput(f.first).replace('T', ' ')} → ${toInput(f.last).replace('T', ' ')} UTC; `
       + `${f.cached ? 'cached' : `built in ${f.seconds.toFixed(1)} s`}${f.missing_hours ? `, ${f.missing_hours} missing hour(s)` : ''}`
+      + `${f.gap_bars ? `, ${f.gap_bars} bar(s) across a recording outage left out` : ''}`
       + ` (${((performance.now() - t0) / 1000).toFixed(1)} s round trip)`);
     $('fine_label').textContent = `every bar (${f.bars.toLocaleString('en-US')})`;
     $('coarse_label').textContent = `every ${f.coarse} bars (${f.bars_coarse.toLocaleString('en-US')})`;
@@ -276,6 +277,6 @@ $('exchange').addEventListener('change', showRange);
 $('size_mode').addEventListener('change', sizeLabel);
 document.querySelectorAll('input[name=clock]').forEach((r) => r.addEventListener('change', draw));
 $('canvas').addEventListener('mousemove', hover);
-$('canvas').addEventListener('mouseleave', () => { $('tip').hidden = true; if (geom) { geom.hover = null; draw(); } });
+$('canvas').addEventListener('mouseleave', () => { $('tip').hidden = true; highlight(null); });
 window.addEventListener('resize', draw);
 init().catch((e) => status(`Could not load metadata: ${e.message}`, true));

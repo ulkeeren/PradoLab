@@ -129,10 +129,13 @@ class LoadStats:
         return self.wal_hours == 0
 
 
-def hour_trades(root, exchange, hour_ms, symbols=None, start_ms=None, end_ms=None, stats: LoadStats | None = None):
+def hour_trades(root, exchange, hour_ms, symbols=None, start_ms=None, end_ms=None, stats: LoadStats | None = None,
+                columns=TRADE_COLS):
     """One recorded hour as {SYMBOL: numpy columns in replay order (ts, agg_id)}; None when the hour was not
-    recorded. `symbols` = None reads every symbol of the hour."""
+    recorded. `symbols` = None reads every symbol of the hour. `columns` limits the trade columns read (less memory);
+    agg_id and ts are always included, they set the order."""
     stats = stats if stats is not None else LoadStats()
+    read = [c for c in TRADE_COLS if c in columns or c in ("agg_id", "ts")]
     seg = segment_path(root, exchange, hour_ms)
     if os.path.exists(seg):
         stats.segments += 1
@@ -141,11 +144,13 @@ def hour_trades(root, exchange, hour_ms, symbols=None, start_ms=None, end_ms=Non
             filters.append(("ts", ">=", start_ms))
         if end_ms is not None:
             filters.append(("ts", "<", end_ms))
-        t = pq.read_table(seg, columns=["symbol", *TRADE_COLS], filters=filters or None)
+        t = pq.read_table(seg, columns=["symbol", *read], filters=filters or None, read_dictionary=["symbol"])
         sym = t["symbol"].combine_chunks()
         enc = sym if pa.types.is_dictionary(sym.type) else sym.dictionary_encode()
         names, codes = enc.dictionary.to_pylist(), enc.indices.to_numpy(zero_copy_only=False)
-        cols = {c: t[c].to_numpy() for c in TRADE_COLS}
+        cols = {c: t[c].to_numpy() for c in read}
+        del t, sym, enc
+        pa.default_memory_pool().release_unused()  # mimalloc keeps freed pages, which numpy cannot reuse
     elif wal_files(root, exchange, hour_ms):
         stats.wal_hours += 1
         rows = order_rows([r for r in read_wal_hour(root, exchange, hour_ms) if (not symbols or r[0] in symbols)
@@ -153,23 +158,25 @@ def hour_trades(root, exchange, hour_ms, symbols=None, start_ms=None, end_ms=Non
         names = sorted({r[0] for r in rows})
         index = {s: i for i, s in enumerate(names)}
         codes = np.array([index[r[0]] for r in rows], dtype=np.int32)
-        cols = {c: np.array([r[i + 1] for r in rows], dtype=_DTYPES[c]) for i, c in enumerate(TRADE_COLS)}
+        cols = {c: np.array([r[i + 1] for r in rows], dtype=_DTYPES[c]) for i, c in enumerate(TRADE_COLS) if c in read}
     else:
         stats.missing_hours.append(hour_ms)
         return None
     order = np.lexsort((cols["agg_id"], cols["ts"], codes))  # by symbol, then replay order
     codes = codes[order]
-    cols = {c: v[order] for c, v in cols.items()}
+    for c in cols:  # one column at a time: only one extra copy alive
+        cols[c] = cols[c][order]
     cuts = np.flatnonzero(np.diff(codes)) + 1
     return {names[codes[a]]: {c: v[a:b] for c, v in cols.items()}
             for a, b in zip(np.r_[0, cuts], np.r_[cuts, len(codes)]) if b > a}
 
 
-def iter_trades(root, exchange, symbols=None, start_ms=None, end_ms=None, stats: LoadStats | None = None):
+def iter_trades(root, exchange, symbols=None, start_ms=None, end_ms=None, stats: LoadStats | None = None,
+                columns=TRADE_COLS):
     """Yield {SYMBOL: numpy columns} for each hour inside [start_ms, end_ms) in which a selected symbol traded.
 
     Each hour's file is read once for all symbols. `symbols` = None means every recorded symbol. None bounds mean
-    the oldest/newest recorded hour; explicit bounds are clipped to the recorded ones.
+    the oldest/newest recorded hour; explicit bounds are clipped to the recorded ones. `columns`: see `hour_trades`.
     """
     stats = stats if stats is not None else LoadStats()
     symbols = {s.upper() for s in symbols} if symbols else None
@@ -178,7 +185,7 @@ def iter_trades(root, exchange, symbols=None, start_ms=None, end_ms=None, stats:
     end_ms = last if end_ms is None else min(end_ms, last)
     hour = hour_start(start_ms)
     while hour < end_ms:
-        groups = hour_trades(root, exchange, hour, symbols, start_ms, end_ms, stats)
+        groups = hour_trades(root, exchange, hour, symbols, start_ms, end_ms, stats, columns)
         if groups:
             span = min(hour + HOUR_MS, end_ms) - max(hour, start_ms)
             stats.hours += 1
