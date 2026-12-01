@@ -18,7 +18,7 @@ from urllib.parse import parse_qs
 
 import numpy as np
 
-from ..backtest.data import KINDS, LoadStats, exchanges, load_bars, load_bars_all, recorded_range, recorded_symbols
+from ..backtest.data import DAY_MS, KINDS, LoadStats, exchanges, load_bars, load_bars_all, recorded_range, recorded_symbols
 from ..backtest.engine import EXECUTIONS, MARGINS, backtest
 from ..backtest.market import load_markets, market_for
 from ..backtest.scan import scan
@@ -36,6 +36,7 @@ FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/ml.js": ("ml.js", "text/javascript; charset=utf-8"),
+    "/meta.js": ("meta.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/panel.html": ("panel.html", "text/html; charset=utf-8"),
     "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
@@ -332,6 +333,72 @@ class Api:
         ml_models.require()
         return ml_tracking.register(self.root, str(req.get("run_id")), req.get("name"), req.get("alias") or "champion")
 
+    # --- ML tab, meta-labeling mode (tgbot/ml/meta.py) -----------------------------------------------------------
+
+    def ml_metalabel(self, req: dict) -> dict:
+        """Start a meta-labeling job for one primary: a rule strategy on the request's symbol bars (family "rule",
+        `strategy`, `params`), or the TG-8 pairs / PCA rules on the top-N panel via ETF series (family "pairs" / "pca",
+        `params`, `top`, `every`). Returns {"job": id}; the result is the MLflow run id of meta.load."""
+        from ..ml import meta
+        cfg = {**ml_config.resolve(req), "step": _num(req, "step", 0.0), "label_rule": req.get("label_rule") or "take"}
+        if not 0 <= cfg["step"] < 1 or cfg["label_rule"] not in meta.LABEL_RULES:
+            raise ValueError(f"step must be in [0, 1) and label_rule one of {meta.LABEL_RULES}")
+        family = req.get("family") or "rule"
+        params = req.get("params") or {}
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+        params = {str(k): _num(params, k) for k in params}
+        exchange, start, end, *_ = self._spec(req)
+        if family == "rule":
+            name = req.get("strategy") or ""
+            if name not in STRATEGIES:
+                raise ValueError(f"unknown strategy {name!r}")
+            STRATEGIES[name].resolve(params)  # 400 now on bad parameters
+            if not (req.get("symbol") or "").strip():
+                raise ValueError("symbol is required")
+        elif family in meta.PANEL:
+            name = family
+            top, every = int(_num(req, "top", 40)), int(_num(req, "every", 5))
+            if start is None or end is None or not 0 < end - start <= 31 * DAY_MS:
+                raise ValueError("the panel needs a start and an end, at most 31 days apart")
+            if not (5 <= top <= 60 and 1 <= every <= 50):
+                raise ValueError("top must be in [5, 60] and every in [1, 50]")
+            if set(params) - set(meta.PANEL[family]):
+                raise ValueError(f"{family} takes {sorted(meta.PANEL[family])}")
+        else:
+            raise ValueError(f"unknown family {family!r}: rule, pairs or pca")
+        ml_models.require()
+
+        def work(progress, stop):
+            if family == "rule":
+                progress("building bars", 0.01)
+                bars, binfo, bcfg = self._ml_bars(req, cfg)
+                market = market_for(self.root, binfo["exchange"], bars)
+                prims = [meta.make_primary(name, params, bcfg, bars=bars, market=market)]
+                data = {"source": "bars", "exchange": exchange, "symbol": bars.symbol, "kind": bars.kind,
+                        "threshold": bars.threshold, "start": int(bars.t_open[0]), "end": int(bars.t_close[-1])}
+            else:
+                progress("building the panel (cached per day under ROOT/ml/panel)", 0.01)
+                pd = meta.load_panel(self.root, exchange, start, end, top, _num(req, "panel_bars_per_day", 1000.0), every)
+                bcfg = {**cfg, "holdout_from": meta.holdout_from(pd)}
+                progress("primary: pairs and hedges from each fold's formation days", 0.03)
+                prims = [meta.make_primary(name, params, bcfg, panel=pd)]
+                data = {"source": "panel", **pd.info}
+            return meta.run(prims, bcfg, self.root, data, progress)["id"]
+
+        return {"job": self.jobs.submit(work, kind="meta", model=cfg["model"], experiment=name)}
+
+    def ml_metalabel_runs(self) -> dict:
+        from ..ml import meta
+        return {"runs": [] if ml_models.missing() else jsonable(meta.list_runs(self.root))}
+
+    def ml_metalabel_run(self, run_id) -> dict:
+        from ..ml import meta
+        if not isinstance(run_id, str) or not ml_tracking.RUN_ID.match(run_id):
+            raise ValueError(f"bad run id {run_id!r}")
+        ml_models.require()
+        return jsonable(meta.load(self.root, run_id))
+
     def correlation(self, req: dict) -> dict:
         """Correlation heatmap of the top-N symbols on a common dollar clock (tgbot/ui/correlation.py)."""
         return correlation_view(self, req)
@@ -376,7 +443,9 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[-1] for k, v in parse_qs(query).items()}
         routes = {"/api/meta": lambda: jsonable(self.api.meta()), "/api/ml/meta": self.api.ml_meta,
                   "/api/ml/runs": self.api.ml_runs, "/api/ml/job": lambda: self.api.ml_job(q.get("id")),
-                  "/api/ml/run": lambda: self.api.ml_run(q.get("id"))}
+                  "/api/ml/run": lambda: self.api.ml_run(q.get("id")),
+                  "/api/ml/metalabel/runs": self.api.ml_metalabel_runs,
+                  "/api/ml/metalabel/run": lambda: self.api.ml_metalabel_run(q.get("id"))}
         if path in routes:
             return self._answer(routes[path])
         if path in FILES:
@@ -389,7 +458,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         routes = {"/api/run": self.api.run, "/api/scan": self.api.scan, "/api/ml/dataset": self.api.ml_dataset,
                   "/api/ml/train": self.api.ml_train, "/api/ml/tune": self.api.ml_tune, "/api/ml/stop": self.api.ml_stop,
-                  "/api/ml/register": self.api.ml_register, "/api/correlation": self.api.correlation}
+                  "/api/ml/register": self.api.ml_register, "/api/correlation": self.api.correlation,
+                  "/api/ml/metalabel": self.api.ml_metalabel}
         if self.path not in routes:
             return self._json(404, {"error": "not found"})
         self._answer(lambda: routes[self.path](

@@ -274,7 +274,8 @@ def list_runs(root, experiment: str | None = None) -> list[dict]:
         if r["run_type"] == "trial":  # trials carry only their searched params: they share the study's data
             r["fp"] = fp.get(r["parent"], r["fp"])
     deflate(rows)
-    return [r for r in rows if r["run_type"] != "trial" and (experiment is None or r["experiment"] == experiment)]
+    return [r for r in rows if r["run_type"] in ("train", "study")  # trials and meta-labeling runs (meta.py) are listed elsewhere
+            and (experiment is None or r["experiment"] == experiment)]
 
 
 def _dsr(m: dict, n: int, srs: list) -> float | None:

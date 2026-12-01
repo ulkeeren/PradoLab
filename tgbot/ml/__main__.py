@@ -1,4 +1,4 @@
-"""python -m tgbot.ml dataset|train|tune|runs|show|register|mlflow-ui|dashboard
+"""python -m tgbot.ml dataset|train|tune|runs|show|register|mlflow-ui|dashboard|meta|etf
 
   dataset   --root E:\\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 [--start .. --end ..] [-s max_bars=20]
   train     (same data options) --model xgboost,lightgbm [--experiment NAME] [-s learning_rate=0.05 -s max_depth=3 ..]
@@ -8,16 +8,27 @@
   register  --root E:\\tgdata RUN_ID [--name NAME] [--alias champion]
   mlflow-ui --root E:\\tgdata [--port 5000]      MLflow's own UI on http://127.0.0.1:5000
   dashboard --root E:\\tgdata [--port 8080]      optuna-dashboard on http://127.0.0.1:8080
+  meta      (same data options) --primary sma_cross:fast=10,slow=30 [--primary zscore:n=50,entry=2 ..] [--step 0.1]
+  meta      --panel --root E:\\tgdata --start 2026-10-07 --end 2026-10-18 [--top 40 --every 5]
+            --primary pairs:entry=2,n_pairs=5 --primary pca:k=1,window=400     (TG-8 rules on ETF-trick series)
+  etf       --root E:\\tgdata --start 2026-10-07 --end 2026-10-18 [--top 40 --every 5 --pairs 5 --pca k=1,window=400]
 
 `-s name=value` sets any setting of tgbot/ml/config.py (`-s help` lists them). Everything but `dataset` needs the
 packages in requirements-ml.txt: run it from the project venv (see README). Runs are tracked in MLflow
 (<root>/ml/mlflow.db), studies in Optuna (<root>/ml/optuna.db); `tune` with an existing study name resumes it, and
 Ctrl+C stops it after saving the finished trials. The web UI (python -m tgbot.ui) shows the same runs.
+`meta` trains a meta-labeling model on a primary's bets (tgbot/ml/meta.py) and compares the primary alone, filtered
+and sized by it; `etf` turns the TG-8 pairs and PCA residual portfolios into ETF-trick series (tgbot/backtest/etf.py)
+and saves them as CSV under <root>/ml/etf/.
 """
 import argparse
+import csv
+import os
 import subprocess
 import sys
 import time
+
+import numpy as np
 
 from ..backtest.data import KINDS, LoadStats, load_bars
 from ..backtest.market import market_for
@@ -173,6 +184,24 @@ def main():
     m.add_argument("--port", type=int, default=tracking.MLFLOW_PORT)
     b = sub.add_parser("dashboard", parents=[root], help="optuna-dashboard on 127.0.0.1")
     b.add_argument("--port", type=int, default=tracking.DASHBOARD_PORT)
+    panel = argparse.ArgumentParser(add_help=False)
+    panel.add_argument("--top", type=int, default=40, help="panel universe: top N by dollar volume on the first day")
+    panel.add_argument("--every", type=int, default=5, help="trade on every k-th panel bar (TG-8: 5)")
+    panel.add_argument("--max-fill-delay", type=float, default=60.0, help="seconds (statarb --max-fill-delay)")
+    panel.add_argument("--no-funding", action="store_true")
+    e = sub.add_parser("meta", parents=[data, panel], help="meta-labeling on a primary's bets, tracked in MLflow")
+    e.add_argument("--primary", action="append", required=True, metavar="NAME[:k=v,..]",
+                   help="a rule strategy (sma_cross, zscore, ..), or pairs / pca with --panel; repeat for several")
+    e.add_argument("--panel", action="store_true", help="the TG-8 cross-sectional panel instead of one symbol's bars")
+    e.add_argument("--model", default="xgboost", choices=config.MODELS)
+    e.add_argument("--step", type=float, default=0.0, help="round bet sizes to multiples of this (0 = no rounding)")
+    e.add_argument("--label", default="take", choices=("take", "profit"),
+                   help="meta label 1 = profit take hit first after costs (take) / in profit at the exit (profit, AFML 3.7)")
+    e.add_argument("--experiment", help="MLflow experiment (default meta-SYMBOL-bars or meta-panel-statarb)")
+    f = sub.add_parser("etf", parents=[data, panel], help="TG-8 pairs and PCA residuals as ETF-trick series (CSV)")
+    f.add_argument("--pairs", type=int, default=5, help="pairs per fold")
+    f.add_argument("--pca", default="k=1,window=400,entry=1.25,exit=0.5", help="PCA settings (re-hedged at entries)")
+    f.add_argument("--out", help="folder (default ROOT/ml/etf/START-END)")
     args = p.parse_args()
     sys.stdout.reconfigure(errors="replace")
 
@@ -202,6 +231,8 @@ def main():
         except ValueError as e:
             raise SystemExit(str(e)) from None
 
+    if args.cmd in ("meta", "etf") and (args.panel if args.cmd == "meta" else True):
+        return panel_command(args)
     cfg = settings(args.set, args)
     if args.cmd != "dataset":
         require()
@@ -227,9 +258,105 @@ def main():
         except ValueError as e:
             raise SystemExit(str(e)) from None
         return print_run(out, details=True)
+    if args.cmd == "meta":
+        from . import meta
+        cfg = {**config.resolve({**cfg, "model": args.model}), "step": args.step, "label_rule": args.label}
+        try:
+            prims = [meta.make_primary(*meta.parse_primary(sp), cfg, bars=bars, market=market) for sp in args.primary]
+            data = {"source": "bars", "exchange": args.exchange, "symbol": bars.symbol, "kind": bars.kind,
+                    "threshold": bars.threshold, "start": int(bars.t_open[0]), "end": int(bars.t_close[-1])}
+            return print_meta(meta.run(prims, cfg, args.root, data, show, args.experiment))
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
     from . import train
     for model in [m.strip() for m in args.model.split(",") if m.strip()]:
         print_run(train.run(bars, config.resolve({**cfg, "model": model}), args.root, info, market, show), details=True)
+
+
+def panel_command(args):
+    """`meta --panel` and `etf`: the TG-8 panel (statarb.py setup), its pairs and PCA residuals as ETF series."""
+    from . import meta
+    start, end = parse_ts(args.start), parse_ts(args.end)
+    if start is None or end is None:
+        raise SystemExit("the panel needs --start and --end (its universe and clock come from the first day)")
+    t0 = time.perf_counter()
+    pd = meta.load_panel(args.root, args.exchange, start, end, args.top, args.bars_per_day or 1000.0, args.every,
+                         args.max_fill_delay, funding=not args.no_funding)
+    print(f"panel: {pd.info['rows']:,} rows x {pd.info['symbols']} symbols, {len(pd.folds)} folds, {pd.info['gaps']} gap "
+          f"row(s), funding {'in' if pd.info['funding'] else 'left out (no data)'}; {time.perf_counter() - t0:.0f} s")
+    cut = meta.holdout_from(pd)
+    cfg = settings(args.set, args)
+    cfg = {**cfg, "holdout_from": cut}
+    try:
+        if args.cmd == "meta":
+            require()
+            cfg = {**config.resolve({**cfg, "model": args.model}), "holdout_from": cut, "step": args.step,
+                   "label_rule": args.label}
+            prims = [meta.make_primary(*meta.parse_primary(sp), cfg, panel=pd) for sp in args.primary]
+            show = lambda msg, frac, info=None: print(f"  {frac * 100:3.0f}% {msg}", flush=True)  # noqa: E731
+            return print_meta(meta.run(prims, cfg, args.root, {"source": "panel", **pd.info}, show, args.experiment))
+        pairs = meta.make_primary("pairs", {"n_pairs": args.pairs}, cfg, panel=pd)
+        pca = meta.make_primary(*meta.parse_primary("pca:" + args.pca), cfg, panel=pd)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    out = args.out or os.path.join(args.root, "ml", "etf", f"{_day(start)}-{_day(end)}")
+    os.makedirs(out, exist_ok=True)
+    for pr, what in ((pairs, f"pairs: each fold's first {args.pairs}, $1/(1+b) long against $b/(1+b) short, held through "
+                              "the fold"), (pca, f"PCA residuals ({pr_label(pca)}): $1 of the symbol minus its factor "
+                                                 "hedge, re-hedged when a bet opens")):
+        print(f"\n{what}")
+        print(f"{'series':<34}{'from':>18}{'rows':>7}{'final':>9}{'return':>9}{'max dd':>9}{'bets':>6}")
+        for m, name in enumerate(pr.instruments):
+            v = pr.value[:, m]
+            live = np.flatnonzero(np.isfinite(v))
+            if not len(live):
+                continue
+            seg = v[live]
+            dd = float(np.min(seg / np.maximum.accumulate(seg) - 1))
+            print(f"{name:<34}{time.strftime('%Y-%m-%d %H:%M', time.gmtime(pr.t[live[0]] / 1000)):>18}{len(live):>7}"
+                  f"{seg[-1]:>9.4f}{(seg[-1] / seg[0] - 1) * 100:>+8.2f}%{dd * 100:>+8.2f}%{int((pr.inst == m).sum()):>6}")
+        path = os.path.join(out, f"{pr.kind}.csv")
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["t_close_ms", *pr.instruments])
+            for i in range(len(pr.t)):
+                w.writerow([int(pr.t[i]), *("" if not np.isfinite(x) else f"{x:.8g}" for x in pr.value[i])])
+        print(f"saved {path}")
+
+
+def pr_label(pr) -> str:
+    return " ".join(f"{k}={v:g}" for k, v in pr.params.items())
+
+
+def _day(ms) -> str:
+    return time.strftime("%Y%m%d", time.gmtime(ms / 1000))
+
+
+def print_meta(r: dict):
+    """A meta run in plain rows: per primary its bets and the three ways to trade them, then the overfitting summary."""
+    c = r["config"]
+    print(f"\nmeta run {r['id']} ({r['name']}): label rule {c.get('label_rule', 'take')}, pt {c['pt']:g} sl {c['sl']:g} max {c['max_bars']} rows, "
+          f"{c['folds']} folds, fee {c['fee_bps']:g} + slippage {c['slippage_bps']:g} bps, model {c['model']}")
+    for p in r["primaries"]:
+        print(f"\n{p['name']}: {p['bets']:,} bets, {p['labelled']:,} with labels and features (dev {p['dev']:,}, holdout "
+              f"{p['holdout_bets']:,}); {pct(p['winners'])} won (label 1); barrier hit: profit take "
+              f"{pct(p['touch']['upper'])}, stop {pct(p['touch']['lower'])}, time {pct(p['touch']['vertical'])}")
+        print(f"  meta model ({p['trees']} trees): CV AUC {num(p['cv']['model']['auc'], 3)} (logistic "
+              f"{num(p['cv']['logistic']['auc'], 3)}), holdout AUC {num(p['holdout']['model']['auc'], 3)}")
+        print(f"  {'':<9}{'':<9}{'bets':>6}{'precision':>11}{'recall':>8}{'F1':>7}{'return':>10}{'before costs':>14}"
+              f"{'Sharpe':>8}{'DSR':>6}")
+        rows = {(t["primary"], t["variant"]): t for t in r["trials"]}
+        for seg in ("dev", "holdout"):
+            for v in ("primary", "filter", "sized"):
+                m, t = p["segments"][seg][v], rows[(p["name"], v)]
+                print(f"  {seg if v == 'primary' else '':<9}{v:<9}{m['bets']:>6}{pct(m['precision']):>11}"
+                      f"{pct(m['recall']):>8}{num(m['f1'], 2):>7}{m['total_return'] * 100:>+9.2f}%"
+                      f"{m['return_before_costs'] * 100:>+13.2f}%{num(m['sharpe'], 1):>8}{pct(t[f'{seg}_dsr'], 0):>6}")
+    for sk in r["skipped"]:
+        print(f"\nskipped {sk['name']}: {sk['reason']}")
+    print(f"\n{r['n_trials']} trials in this run; the DSR counts all {r['dsr_trials']} tried on these data and labels. "
+          f"PBO across this run's trials: dev {pct(r['pbo_dev'])}, holdout {pct(r['pbo_holdout'])} (before costs "
+          f"{pct(r['pbo_dev_gross'])} / {pct(r['pbo_holdout_gross'])}). {r['seconds']} s.")
 
 
 if __name__ == "__main__":

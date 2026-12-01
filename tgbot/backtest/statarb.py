@@ -183,21 +183,33 @@ def pairs_weights(logp, folds, cands, entry: float, exit: float, stop: float, n_
     w, r = np.zeros(logp.shape), _returns(logp, returns)
     for (a, b, c), pairs in zip(folds, cands):
         for i, j, alpha, beta, sigma, _ in pairs[:n_pairs]:
-            z = ((logp[b:c, i] - beta * logp[b:c, j] - alpha) / sigma).tolist()
-            fresh = (np.isfinite(r[b:c, i]) & np.isfinite(r[b:c, j])).tolist()
-            pos, s, dead = np.zeros(c - b), 0, False
-            for k, zk in enumerate(z):
-                if zk == zk and fresh[k] and not dead:
-                    if s and abs(zk) >= stop:
-                        s, dead = 0, True
-                    elif (s == 1 and zk >= -exit) or (s == -1 and zk <= exit):
-                        s = 0
-                    elif not s and entry <= abs(zk) < stop:
-                        s = -1 if zk > 0 else 1
-                pos[k] = s
+            z, fresh = pair_z(logp, r, b, c, i, j, alpha, beta, sigma)
+            pos = pair_positions(z, fresh, entry, exit, stop)
             w[b:c, i] += pos / n_pairs / (1 + beta)
             w[b:c, j] -= pos / n_pairs * beta / (1 + beta)
     return w
+
+
+def pair_z(logp, r, b: int, c: int, i: int, j: int, alpha: float, beta: float, sigma: float):
+    """(z [c - b], fresh [c - b]) of a pair on rows [b, c): its spread in formation standard deviations, and whether
+    both legs have a return there (False right after a recording gap)."""
+    return (logp[b:c, i] - beta * logp[b:c, j] - alpha) / sigma, np.isfinite(r[b:c, i]) & np.isfinite(r[b:c, j])
+
+
+def pair_positions(z, fresh, entry: float, exit: float, stop: float) -> np.ndarray:
+    """Spread position per row (+1 long i against j, -1 short, 0 flat) of the z-score rules, flat at the start; after
+    a stop the pair stays flat."""
+    pos, s, dead = np.zeros(len(z)), 0, False
+    for k, (zk, ok) in enumerate(zip(np.asarray(z).tolist(), np.asarray(fresh).tolist())):
+        if zk == zk and ok and not dead:
+            if s and abs(zk) >= stop:
+                s, dead = 0, True
+            elif (s == 1 and zk >= -exit) or (s == -1 and zk <= exit):
+                s = 0
+            elif not s and entry <= abs(zk) < stop:
+                s = -1 if zk > 0 else 1
+        pos[k] = s
+    return pos
 
 
 def pca_fit(r, k: int) -> dict:
@@ -253,10 +265,24 @@ def pca_weights(s, h, sizes, folds, entry: float, exit: float) -> np.ndarray:
     """[T x N] target weights of the s-score rules; recomputed (with that bar's hedges) only when a position opens
     or closes. $1 per position out of the fold's universe size, so a symbol scored later never rescales earlier rows.
     A long closes once s >= -exit, a short once s <= exit (Avellaneda-Lee)."""
-    w = np.zeros(s.shape)
+    w, states = np.zeros(s.shape), pca_states(s, folds, entry, exit)
     for (_, b, c), size in zip(folds, sizes):
         size = max(size, 1)
         state, row = np.zeros(s.shape[1]), np.zeros(s.shape[1])
+        for t in range(b, c):
+            if (states[t] != state).any():
+                state = states[t]
+                e = state - h[t] @ state
+                row = e / max(size, np.abs(e).sum())
+            w[t] = row
+    return w
+
+
+def pca_states(s, folds, entry: float, exit: float) -> np.ndarray:
+    """[T x N] position per symbol (+1 long, -1 short, 0 flat) of the s-score rules, flat at each fold's start."""
+    out = np.zeros(s.shape)
+    for _, b, c in folds:
+        state = np.zeros(s.shape[1])
         for t in range(b, c):
             st, fin = s[t], np.isfinite(s[t])
             new = state.copy()
@@ -264,12 +290,8 @@ def pca_weights(s, h, sizes, folds, entry: float, exit: float) -> np.ndarray:
             new[fin & (state == 0) & (st >= entry)] = -1
             new[fin & (state == 1) & (st >= -exit)] = 0
             new[fin & (state == -1) & (st <= exit)] = 0
-            if (new != state).any():
-                state = new
-                e = state - h[t] @ state
-                row = e / max(size, np.abs(e).sum())
-            w[t] = row
-    return w
+            out[t] = state = new
+    return out
 
 
 def baseline_weights(logp, folds, symbols, drift: list | None = None, returns=None) -> dict:

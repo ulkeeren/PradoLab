@@ -6,7 +6,7 @@
 const ML_STORE = 'tgbot-ml-v1';
 const GROUPS = [['label', 'Labels · triple barrier'], ['cv', 'Validation'], ['model', 'Model'], ['strategy', 'Strategy check']];
 let ML = null; // /api/ml/meta
-let mlState = { tab: 'bt', model: 'xgboost', experiment: '', values: {}, study: '', trials: 20, timeout: 0 };
+let mlState = { tab: 'bt', mode: 'clf', model: 'xgboost', experiment: '', values: {}, study: '', trials: 20, timeout: 0 };
 let mlRuns = [];
 let mlShown = null; // run on screen
 let mlPolling = false;
@@ -34,6 +34,7 @@ function setTab(tab) {
 
 // ---------------------------------------------------------------------------------------------------- form
 function renderMlForm() {
+  if (mlState.mode === 'meta') { renderMetaForm(); return; } // meta.js
   const model = mlState.model;
   const field = (p) => {
     const v = mlState.values[p.name] ?? p.default ?? '';  // a null default is derived on the server (empty = auto)
@@ -42,7 +43,7 @@ function renderMlForm() {
       <p class="pdoc">${esc(p.doc)}</p>`;
   };
   const space = ML.space[model].map((p) => `<li title="${esc(p.doc)}"><b>${esc(p.name)}</b> ${p.low} – ${p.high}${p.log ? ' (log scale)' : ''}</li>`).join('');
-  $('ml_form').innerHTML = GROUPS.map(([g, title]) => {
+  $('ml_form').innerHTML = modeSwitch() + GROUPS.map(([g, title]) => {
     const ps = ML.params.filter((p) => p.group === g && p.models.includes(model));
     const head = g === 'model'
       ? `<label>Library <select id="ml_model">${ML.models.map((m) => `<option${m === model ? ' selected' : ''}>${m}</option>`).join('')}</select></label>`
@@ -80,10 +81,12 @@ function renderMlForm() {
   $('ml_train').addEventListener('click', mlTrain);
   $('ml_tune').addEventListener('click', mlTune);
   $('ml_stop').addEventListener('click', mlStop);
+  bindModes();
   setMlBusy(mlPolling);
 }
 
 function setMlBusy(busy, kind = null) {
+  if (mlState.mode === 'meta') { $('meta_run').disabled = busy || ML.missing.length > 0; return; }
   $('ml_train').disabled = busy || ML.missing.length > 0;
   $('ml_tune').disabled = busy || ML.missing.length > 0;
   $('ml_stop').hidden = !(busy && kind === 'tune');  // a training run has no point to stop at
@@ -101,7 +104,10 @@ function mlRequest() {
 // ---------------------------------------------------------------------------------------------------- actions
 async function mlInit() {
   $('ml').innerHTML = `<div id="ml_links" class="hint"></div><div id="ml_status"></div><div id="ml_setup"></div>
-    <div id="ml_job"></div><section id="ml_data"></section><section id="ml_result"></section><section id="ml_runs"></section>`;
+    <div id="ml_job"></div><section id="ml_data" class="clf-only"></section><section id="ml_result" class="clf-only"></section>
+    <section id="ml_runs" class="clf-only"></section><section id="meta_result" class="meta-only"></section>
+    <section id="meta_runs" class="meta-only"></section>`;
+  document.body.classList.toggle('meta', mlState.mode === 'meta');
   try {
     ML = await api('/api/ml/meta');
   } catch (e) {
@@ -123,6 +129,7 @@ async function mlInit() {
   const done = mlRuns.filter((r) => r.status === 'FINISHED');
   if (ML.jobs.length) pollJob(ML.jobs[0].id);
   else if (done.length) showRun(done[done.length - 1].id);
+  if (mlState.mode === 'meta') metaInit();
 }
 
 async function mlDataset() {
@@ -169,11 +176,18 @@ async function pollJob(id) {
   try {
     for (;;) {
       const j = await api(`/api/ml/job?id=${encodeURIComponent(id)}`);
-      const what = j.kind === 'tune' ? `Study ${j.study || `${j.experiment}-${j.model}`}` : `Training ${j.model} (${j.experiment})`;
+      const what = j.kind === 'tune' ? `Study ${j.study || `${j.experiment}-${j.model}`}`
+        : j.kind === 'meta' ? `Meta-labeling ${j.experiment} (${j.model})` : `Training ${j.model} (${j.experiment})`;
       setMlBusy(true, j.kind);
       $('ml_stop').disabled = j.stopping;
       $('ml_job').innerHTML = `<div class="progress"><i style="width:${(j.progress * 100).toFixed(0)}%"></i></div>`;
       mlStatus(`${what}: ${j.message}${j.stopping ? ' · stopping after this trial' : ''} · ${Math.round(j.seconds)} s`);
+      if (j.state === 'done' && j.kind === 'meta') {
+        await metaLoadRuns();
+        await metaShow(j.result);
+        mlStatus(`${what}: run ${j.result} logged to MLflow · ${Math.round(j.seconds)} s`);
+        break;
+      }
       if (j.state === 'done') {
         await loadRuns();
         await showRun(j.result);

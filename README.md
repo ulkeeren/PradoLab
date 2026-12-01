@@ -205,7 +205,7 @@ MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and th
   cores, so the recorder keeps its share); a study stops after the running trial when asked. On startup the UI marks
   runs and trials a killed process left RUNNING as FAILED. The server answers only requests addressed to
   127.0.0.1/localhost on its port, from its own page, and POSTs only as JSON (no cross-site or DNS-rebinding calls). Not in this version: sample weights by label
-  uniqueness, a CUSUM event filter and meta-labelling (AFML ch. 3-4) would sharpen the labels.
+  uniqueness and a CUSUM event filter (AFML ch. 3-4) would sharpen the labels. Meta-labeling has its own section below.
 
 ## Cross-sectional panel (common dollar-bar clock)
 
@@ -322,6 +322,58 @@ The basket's beta to BTC depends on the horizon (`horizon_betas`; non-overlappin
   for the best trial.
 - The per-day drift table uses the mean of the alts' log returns, not the held basket (a small Jensen difference),
   and leaves out moves across recording outages.
+
+## Meta-labeling and the ETF trick
+
+### ETF trick (`tgbot/backtest/etf.py`, AFML §2.4.1)
+
+`etf(t, price, weights)` turns a multi-leg position into one total-return series: what $1 put into the basket is
+worth after every row. Models can then treat a pair or a basket like a single symbol's price.
+
+- `weights[i]` = dollar weight of each leg per $1 of basket value, decided after row i and filled at the next row's
+  price (or at `fill_price[i]`, as in `multileg.backtest_legs`).
+- Holdings are re-set only on rebalance rows: by default where the target row changes, or the rows of `rebalance`.
+  In between, units are held and weights drift.
+- Costs: fee + slippage bps of every traded notional, taken from the value on the fill row. Funding (`markets` from
+  `market.load_markets`) hits the units held before each settlement; longs pay positive rates.
+- A leg without a price is marked at its last one, never trades and keeps its units; its target fills at its next price.
+- Without costs it matches `multileg.backtest_legs` at 1x to rounding. With costs the two differ in the second
+  order: multileg sizes new positions on the equity left after a row's closing fees, the ETF trick on the value before
+  costs (tests/test_etf.py bounds the gap).
+- `pair_baskets`: each TG-8 pair as a spread series ($1/(1+b) long against $b/(1+b) short, the fold's formation hedge,
+  held through the fold). `residual_baskets`: each symbol's factor-neutral PCA residual portfolio, re-hedged when a bet
+  opens. `python -m tgbot.ml etf` saves both as CSV under `<root>\ml\etf\`.
+
+### Meta-labeling (`tgbot/ml/meta.py`, AFML §3.6-3.7 and ch. 10)
+
+A primary model picks the side; a second model learns which of its bets to take and how big.
+
+```powershell
+.venv\Scripts\python -m tgbot.ml meta --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --primary sma_cross --primary zscore
+.venv\Scripts\python -m tgbot.ml meta --panel --root E:\tgdata --start 2026-10-07 --end 2026-10-18 -s max_bars=50 --primary pairs:entry=1.5 --primary pca:k=1,window=400,entry=1.25
+.venv\Scripts\python -m tgbot.ml etf --root E:\tgdata --start 2026-10-07 --end 2026-10-18
+```
+
+The ML tab has a Meta-labeling mode with the same choices, a confusion matrix of primary vs meta, the three equity
+curves after costs and a histogram of bet sizes.
+
+- Primaries: any rule strategy on one symbol's bars (`sma_cross`, `zscore`, ...), or on the TG-8 panel
+  (`--panel`, cached per day under `<root>\ml\panel\`): `pairs` and `pca` (`statarb.py` rules, defaults as there),
+  each pair or residual portfolio one ETF-trick series. A bet starts where the primary opens or flips a position.
+- Labels: triple barrier in the bet's direction (a short's profit take is below the entry), barriers in volatility
+  units as in `labels.py`, a pair's bets end with its trading day. `--label take` (default): 1 = the profit take was
+  hit first and the return there beats the round-trip costs; a bet that runs out of time is a 0. `--label profit`
+  (AFML Snippet 3.7): 1 = the bet made money after costs when it ended, whichever barrier ended it.
+- Features at the decision close: the 16 bar features (or the price-only ones on an ETF series), the primary's own
+  state (z or s-score, distance from its moving averages), the side and the rows since its previous bet. Same purged
+  k-fold, embargo and time holdout as the classifier; the holdout bets reach only the final model's predictions.
+- Three ways to trade the same bets, each a trial: every bet at size 1 (primary), only those with p > 0.5 (filter),
+  every bet at max(0, 2 Phi(z) - 1) with z = (p - 0.5) / sqrt(p (1 - p)) (sized, `--step` rounds it). A bet is held
+  until its barrier touch; overlapping bets on one instrument are averaged. Backtests with fees, slippage and funding
+  (`engine.backtest` for a symbol, `etf` for baskets).
+- Reported per segment (out-of-fold development, holdout): precision, recall and F1 of "take the bet", bets taken,
+  return after and before costs, Sharpe, and the Deflated Sharpe counting every trial on the same data and label
+  settings across runs (MLflow child runs `meta_trial`, grouped by a data fingerprint); PBO across the run's trials.
 
 ## Record and replay
 
