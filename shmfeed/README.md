@@ -111,8 +111,12 @@ CPU rather than the language:
 - Each sequence number is an aligned 8-byte numpy store, which compiles to a single `mov`. This is observed
   behaviour, not a documented guarantee.
 - On ARM (Apple M-series, AWS Graviton), the same Python code could show a reader a new `write_seq` before the payload.
-- C++ would use `std::atomic` with release stores and acquire loads plus fences. Go uses `sync/atomic`, as
-  `goproducer/` does, and is then correct on any CPU.
+- So the ring is x86-64 only, and that includes `goproducer/`, which builds only for amd64. An atomic store on
+  `seq` alone is not enough there: on arm64 it is a release store, and the plain payload stores after it may become
+  visible first.
+- To make it portable, C++ would use `std::atomic` (relaxed payload, a release fence after the busy mark,
+  release stores and acquire loads). Go would write and read *every* field through `sync/atomic`, using
+  `math.Float64bits` for the floats.
 
 Waking up is a cost you choose:
 - busy-polling uses a whole core and gets preempted on a loaded machine (the p99 above);

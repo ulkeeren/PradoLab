@@ -24,10 +24,12 @@ Memory-ordering assumptions (honest version):
   numpy on x86-64, not a guarantee anyone documents.
 - The three steps (seq, payload, seq) are separate numpy calls, so the C compiler cannot reorder
   them either; the interpreter runs them in order.
-In C++ this would be std::atomic<int64_t> with seq.store(odd, relaxed) + atomic_thread_fence(release)
-before the payload, seq.store(even, release) and write_seq.store(release) after; readers use
-acquire loads and a fence before the second seq load. In Go, sync/atomic Load/Store (sequentially
-consistent) on seq and write_seq give the same guarantees on every architecture.
+So the ring is x86-64 only, Go writer included (goproducer/main.go builds only for amd64).
+To make it portable in C++: std::atomic<int64_t> seq.store(odd, relaxed) + atomic_thread_fence(release)
+before the payload, the payload as relaxed atomics, then seq.store(even, release) and write_seq.store(release);
+readers use acquire loads and a fence before the second seq load. In Go, atomic stores on seq alone are
+not enough: on arm64 they are release stores, which later plain payload stores may overtake, so the
+payload must go through sync/atomic too (math.Float64bits for the floats), with atomic loads in readers.
 """
 from multiprocessing.shared_memory import SharedMemory
 
