@@ -11,6 +11,8 @@
   :root[data-theme="dark"] { --mid: #383835; }
   #heat { position: relative; padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
   #heat canvas { display: block; }
+  #hl { position: absolute; pointer-events: none; border: 2px solid var(--text); border-radius: 2px; }
+  #hl[hidden] { display: none; }
   #tip {
     position: fixed; z-index: 5; pointer-events: none; padding: 6px 9px; max-width: 280px;
     background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 2px 8px #0003;
@@ -73,7 +75,7 @@
     <label><input type="radio" name="clock" value="coarse"> <span id="coarse_label">every k bars</span></label>
     <span class="scale">−1 <i id="scale"></i> +1</span>
   </div>
-  <div id="heat" hidden><canvas id="canvas" role="img" aria-label="Correlation heatmap"></canvas></div>
+  <div id="heat" hidden><canvas id="canvas" role="img" aria-label="Correlation heatmap"></canvas><div id="hl" hidden></div></div>
   <section id="table"></section>
   <div id="tip" hidden></div>
 </main>

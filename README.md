@@ -143,17 +143,28 @@ from tgbot.backtest.panel import Panel, build_panel, corr
 p = build_panel(root, "binance_futures", None, start_ms, end_ms, top=50, bars_per_day=1000)  # or Panel.load(path)
 p.t_close    # [T] int64 ms          p.symbols    # [N], biggest dollar volume first
 p.price      # [T, N] float64, NaN before a symbol's first trade
-p.staleness  # [T, N] ms since that trade        p.returns    # [T, N] log returns, row 0 NaN
-p.every(10)  # the clock that closes every 10th bar; corr(p.returns) = pairwise-complete correlation
+p.staleness  # [T, N] ms since that trade        p.returns    # [T, N] log returns, row 0 and gap rows NaN
+p.next_price # [T, N] first trade strictly after the close (p.next_ts: its ms); NaN if none in the range
+p.gap        # [T] the bar spans a recording outage (an unrecorded hour, or > 30x the median bar length)
+p.every(10)  # the clock that closes every 10th bar
+corr(p.returns)                 # pairwise-complete correlation, NaN below max(30, T/10) shared rows
+corr(p.returns, complete=True)  # only rows where every symbol exists: positive semi-definite, for PCA
 ```
 
-- Trades stream hour by hour, so memory is one hour of the chosen symbols plus the T x N arrays.
+- `price` is a mark for signals, not a fill price: for a thin symbol it is often a trade printed long before the
+  close (and `price[t+1]` is often the same trade). Fill a decision taken at close t at `next_price[t]` or later.
+  The clock runs on exchange event time; a live system sees trades after a network delay, so even that is
+  optimistic on a fine clock.
+- Trades stream hour by hour (reading only the columns the panel needs), so memory is one hour of the chosen
+  symbols plus the T x N arrays: about 0.65 GB for the busiest recorded hour (7M aggTrades, every symbol).
 - `--save` writes `.npz` (default `ROOT/panel/panel-START-END-nN.npz`); `Panel.load` reads it back.
 - Look-ahead: `--top` ranks symbols over the whole range and `--bars-per-day` sizes the threshold from the whole
   range's dollar volume. For backtests pass explicit `--symbols` and `--threshold` picked on earlier data.
 - Stale prices bias correlations toward zero (the Epps effect): a thin symbol's price barely moves on a fast clock,
   so most of its returns are zero and its moves land a bar late. The CLI and the UI page (`/panel.html`, linked from
   the main page) show each symbol's median staleness and the correlation again on a coarser clock.
+- The UI endpoint runs on the recorder's machine, so it takes at most 31 days and 10 million T x N cells and builds
+  one panel at a time.
 
 ### Stat-arb: pairs and PCA residuals (`tgbot/backtest/statarb.py`)
 
