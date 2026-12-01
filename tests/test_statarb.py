@@ -1,10 +1,13 @@
+import math
+
 import numpy as np
 import pytest
 
 from tgbot.backtest.multileg import backtest_legs
 from tgbot.backtest.overfit import deflate_all, deflated_sharpe
+from tgbot.backtest.panel import Panel
 from tgbot.backtest.statarb import (
-    adf_t, eg_critical, pair_candidates, pairs_weights, pca_fit, pca_scores, pca_weights, run_trials, walk_forward,
+    adf_t, eg_critical, fill_prices, join_days, pair_candidates, pairs_weights, pca_fit, pca_scores, pca_weights, run_trials, walk_forward,
 )
 
 DAY = 86_400_000
@@ -196,3 +199,32 @@ def test_pca_fits_complete_rows_only_and_leaves_out_late_listings():
     cols = [k for k in range(20) if k != 3]
     win = r[330 - 199:331][:, cols]
     np.testing.assert_allclose(s[330, cols], pca_fit(win[np.isfinite(win).all(axis=1)], 2)["s"], equal_nan=True)
+
+
+def day_panel(t, price, next_price=None, next_ts=None, gap=None):
+    price = np.asarray(price, dtype=float)
+    nan = np.full(price.shape, np.nan)
+    return Panel(np.asarray(t, dtype=np.int64), ["A", "B"], price, nan.copy(),
+                 nan.copy() if next_price is None else np.asarray(next_price, dtype=float),
+                 nan.copy() if next_ts is None else np.asarray(next_ts, dtype=float),
+                 np.zeros(len(t), dtype=bool) if gap is None else np.asarray(gap), 1.0)
+
+
+def test_join_days_carries_prices_over_midnight_and_flags_gaps_there():
+    """Each day's panel restarts previous-tick prices, and its first row has no row before it to flag a gap."""
+    nan = math.nan
+    d0 = day_panel([10, 20, 30], [[1, nan], [2, 5], [3, 6]], gap=[False, False, True])
+    d1 = day_panel([40, 50], [[nan, 7], [4, 8]])  # A has not traded yet when the new day's first bar closes
+    d2 = day_panel([9_000, 9_010], [[5, 9], [6, 9]])  # a recording outage across the day boundary
+    p = join_days([d0, d1, d2], gap_factor=30)
+    np.testing.assert_array_equal(p.price, [[1, nan], [2, 5], [3, 6], [3, 7], [4, 8], [5, 9], [6, 9]])
+    assert p.gap.tolist() == [False, False, True, False, False, True, False]
+    assert np.isnan(p.returns[5]).all() and np.isfinite(p.returns[4]).all()
+
+
+def test_fill_prices_need_a_trade_soon_after_the_close_and_before_the_next_one():
+    p = day_panel([0, 100, 200], [[1, 1]] * 3, next_price=[[1.1, 1.2], [2.1, 2.2], [3.1, 3.2]],
+                  next_ts=[[50, 150], [250, 130], [260, math.nan]])
+    np.testing.assert_array_equal(fill_prices(p, max_delay_ms=100), [[1.1, math.nan],   # B: after the max delay
+                                                                     [math.nan, 2.2],   # A: after the next close
+                                                                     [3.1, math.nan]])  # B: no trade after the close

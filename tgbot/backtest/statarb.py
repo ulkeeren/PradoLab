@@ -27,8 +27,9 @@ factor-neutral when opened; the book is scaled by 1 / (universe size), gross cap
 
 Recording gaps: `returns` (the panel's log returns) is NaN on the row after a gap, since that return spans the whole
 gap. Such rows never open or close a position. They are left out of the ADF regressions, volatilities and betas,
-and each PCA window keeps only rows where every symbol has a return. Fills: `fill_price` (e.g. the panel's first
-trade after each close) is passed to the engine, so a thin symbol is not filled at a trade the decision already saw.
+and each PCA window keeps only rows where every symbol has a return. Fills: `fill_price` is passed to the engine. The
+CLI uses the panel's first trade after each close, when it comes within `--max-fill-delay` and before the next close,
+so a thin symbol is not filled at a trade the decision already saw. A latency allowance is not modelled beyond that.
 
 Weights change only when a position opens or closes. The engine then resizes every priced leg to its weight on the
 same equity, so hedge ratios are exact at each change. In between, quantities are held and the ratios drift with
@@ -364,13 +365,13 @@ def _stamp(ms: int) -> str:
 
 
 def load_days(root, exchange, start_ms: int, end_ms: int, top: int, bars_per_day: float, cache: str):
-    """The panel of [start_ms, end_ms) built one UTC day at a time (cached as .npz under `cache`). The universe (top
-    `top` by dollar volume) and the clock threshold come from the first day only, which is formation data for the
-    first fold and never traded. A symbol's NaNs at the start of a day are filled with its previous price (the panel
-    restarts previous-tick prices every day; this misses the trades after the previous day's last close)."""
+    """The panel of [start_ms, end_ms) built one UTC day at a time (cached as .npz under `cache`) and joined by
+    `join_days`. The universe (top `top` by dollar volume) and the clock threshold come from the first day only,
+    which is formation data for the first fold and never traded."""
     from .panel import Panel, build_panel
     os.makedirs(cache, exist_ok=True)
-    first = os.path.join(cache, f"{_stamp(start_ms)}-top{top}-bpd{bars_per_day:g}.npz")
+    tag = f"top{top}-bpd{bars_per_day:g}-v2"  # v2: panels with next_price / next_ts / gap
+    first = os.path.join(cache, f"{_stamp(start_ms)}-{tag}.npz")
     if os.path.exists(first):
         panels = [Panel.load(first)]
     else:
@@ -379,18 +380,43 @@ def load_days(root, exchange, start_ms: int, end_ms: int, top: int, bars_per_day
     symbols, threshold = panels[0].symbols, panels[0].threshold
     print(f"universe from {_stamp(start_ms)}: {len(symbols)} symbols, ${threshold:,.0f} per bar", flush=True)
     for day in range(start_ms + DAY_MS, end_ms, DAY_MS):
-        path = os.path.join(cache, f"{_stamp(day)}-top{top}-bpd{bars_per_day:g}-from{_stamp(start_ms)}.npz")
+        path = os.path.join(cache, f"{_stamp(day)}-{tag}-from{_stamp(start_ms)}.npz")
         p = Panel.load(path) if os.path.exists(path) else None
         if p is None or p.symbols != symbols or p.threshold != threshold:
             t0 = time.perf_counter()
             p = build_panel(root, exchange, symbols, day, min(day + DAY_MS, end_ms), threshold=threshold)
             p.save(path)
-            print(f"  {_stamp(day)}: {len(p.t_close):,} bars, {time.perf_counter() - t0:.0f} s", flush=True)
+            print(f"  {_stamp(day)}: {len(p.t_close):,} bars, {int(p.gap.sum())} gap(s), "
+                  f"{time.perf_counter() - t0:.0f} s", flush=True)
         panels.append(p)
-    t = np.concatenate([p.t_close for p in panels])
-    price = np.vstack([p.price for p in panels])
+    return join_days(panels)
+
+
+def join_days(panels, gap_factor: float = 30.0):
+    """One panel from consecutive day panels. Each day restarts previous-tick prices, so a symbol's NaNs at the start
+    of a day take its previous price (missing the trades after the previous day's last close); and a day's first row
+    cannot flag the gap before it, so the panel's rule (a bar more than `gap_factor` x the median bar long) is
+    applied again across the whole range. A day's last rows can lack `next_price` when the next trade fell after
+    midnight: those fills wait a row."""
+    from .panel import Panel
+    cat = lambda name: np.concatenate([getattr(p, name) for p in panels])  # noqa: E731
+    t, price, gap = cat("t_close"), cat("price"), cat("gap").copy()
     rows = np.where(np.isfinite(price), np.arange(len(price))[:, None], 0)
-    return t, symbols, price[np.maximum.accumulate(rows, axis=0), np.arange(len(symbols))]
+    price = price[np.maximum.accumulate(rows, axis=0), np.arange(price.shape[1])]
+    if len(t) > 1:
+        dt = np.diff(t)
+        gap[1:] |= dt > gap_factor * np.median(dt)
+    return Panel(t, panels[0].symbols, price, cat("staleness"), cat("next_price"), cat("next_ts"), gap,
+                 panels[0].threshold)
+
+
+def fill_prices(panel, max_delay_ms: float) -> np.ndarray:
+    """[T x N] fill price of a decision at each close: the first trade after it (`next_price`), when that trade came
+    within `max_delay_ms` and no later than the next close; NaN otherwise (the engine then waits a row)."""
+    t = panel.t_close.astype(float)
+    limit = np.minimum(t + max_delay_ms, np.r_[t[1:], np.inf])
+    with np.errstate(invalid="ignore"):
+        return np.where(panel.next_ts <= limit[:, None], panel.next_price, np.nan)
 
 
 def main():
@@ -406,6 +432,8 @@ def main():
     p.add_argument("--top", type=int, default=40)
     p.add_argument("--bars-per-day", type=float, default=1000.0, help="panel clock, sized on the first day")
     p.add_argument("--every", type=int, default=5, help="trade on every k-th panel bar")
+    p.add_argument("--max-fill-delay", type=float, default=60.0,
+                   help="seconds: a fill is the first trade after the decision's close if it comes this soon")
     p.add_argument("--formation-days", type=float, default=2.0)
     p.add_argument("--trading-days", type=float, default=1.0)
     p.add_argument("--fee-bps", type=float, default=5.0)
@@ -421,13 +449,18 @@ def main():
 
     start, end = parse_ts(args.start), parse_ts(args.end)
     start -= start % DAY_MS
-    t, symbols, price = load_days(args.root, args.exchange, start, end, args.top, args.bars_per_day,
-                                  os.path.join(args.root, "statarb", "panel"))
-    t, price = t[args.every - 1::args.every], price[args.every - 1::args.every]
-    print(f"{len(t):,} bars x {len(symbols)} symbols ({len(t) / ((t[-1] - t[0]) / DAY_MS):,.0f} per day)")
+    panel = load_days(args.root, args.exchange, start, end, args.top, args.bars_per_day,
+                      os.path.join(args.root, "statarb", "panel")).every(args.every)
+    t, symbols, price = panel.t_close, panel.symbols, panel.price
+    fill = fill_prices(panel, args.max_fill_delay * 1000)
+    late = np.isnan(fill[np.isfinite(price)]).mean() * 100
+    print(f"{len(t):,} bars x {len(symbols)} symbols ({len(t) / ((t[-1] - t[0]) / DAY_MS):,.0f} per day), "
+          f"{int(panel.gap.sum())} gap row(s); no fill within {args.max_fill_delay:g} s and before the next close on "
+          f"{late:.2f}% of priced cells")
     markets = load_markets(args.root, args.exchange, symbols, int(t[0]), int(t[-1]), funding=not args.no_funding)
     t0 = time.perf_counter()
-    rep = run_trials(t, symbols, price, formation_days=args.formation_days, trading_days=args.trading_days,
+    rep = run_trials(t, symbols, price, returns=panel.returns, fill_price=fill,
+                     formation_days=args.formation_days, trading_days=args.trading_days,
                      pairs_grid=PAIRS_GRID if args.which in ("all", "pairs") else None,
                      pca_grid=PCA_GRID if args.which in ("all", "pca") else None, markets=markets,
                      fee_bps=args.fee_bps, slippage_bps=args.slippage_bps, capital=args.capital,

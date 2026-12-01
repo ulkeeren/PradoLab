@@ -174,6 +174,11 @@ python -m tgbot.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2
 
 - Panel: built one UTC day at a time (cached in `ROOT/statarb/panel/`). The universe (top N by dollar volume) and
   the clock size come from the first day only, which is never traded. Strategies trade on every 5th panel bar.
+- Fills: at the first trade after each decision's close (`next_price`), when it comes within `--max-fill-delay` (60 s)
+  and before the next close; otherwise the fill waits a row. Never at the previous-tick `price`, which for a thin
+  symbol can be the trade the decision already saw.
+- Recording gaps: the return across an outage is NaN. Such rows never open or close a position, and they are left out
+  of ADF regressions, volatilities, betas and PCA windows. PCA fits only rows where every symbol has a return.
 - Walk-forward: 2 formation days, then 1 trading day, rolling daily. A fold's universe, pairs and hedge ratios come
   from its formation rows only. Each fold starts flat. Tests check that changing trading-window data leaves the
   formation choices and earlier targets unchanged.
@@ -182,32 +187,38 @@ python -m tgbot.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2
 - PCA residuals (Avellaneda-Lee): rolling PCA of standardized returns, residuals against the top k eigenportfolios,
   AR(1) s-scores, positions hedged to be factor-neutral when they open.
 - Costs and margin: the multi-leg engine's fees, slippage and funding, cross margin, 1x by default. Targets change only
-  when positions open or close, so hedge ratios drift between those events (no periodic rebalancing).
+  when positions open or close. The engine then resizes every leg, so hedge ratios hold at each change and drift in
+  between (`--rebalance` resizes on drift).
 - Overfitting: every parameter combination (12 pairs + 12 PCA) is a trial. DSR counts all of them, and PBO runs on
   their aligned per-bar returns. Baselines (equal weight long; alts long against BTC short by formation beta) are not
   trials.
-- Output: a trial table (after- and before-cost return, Sharpe, DSR, turnover, fees, funding, gross exposure, realized
-  beta to BTC and to the first principal component), PBO, and a falling-market breakdown. Saved to
-  `ROOT/statarb/run-START-END-WHICH/` (`report.json`, `trials.csv`, `returns.npz`).
+- Output: a trial table (after- and before-cost return, Sharpe, one-trial PSR, DSR, turnover, fees, funding, gross
+  exposure, realized beta to BTC and to the first principal component), PBO, a falling-market breakdown, and the
+  BTC-hedged baseline's formation vs realized beta per day. Saved to `ROOT/statarb/run-START-END-WHICH/`
+  (`report.json`, `trials.csv`, `returns.npz`).
 
-First run (top 40 by dollar volume on 7 Oct 2026, trading 9–17 Oct, 9 folds, 278 bars/day, 1x cross, 5 bps fee +
-1 bps slippage, funding included):
+Run on 7–18 Oct 2026: top 40 by dollar volume on 7 Oct, trading 9–17 Oct (9 folds), 278 bars/day, 1x cross, 5 bps fee
++ 1 bps slippage, funding included. One gap row; 0.15% of fills waited a row.
 
-- No edge after costs or deflation. The best trial (PCA k=1, window 400, entry 2) made +0.14% with Sharpe 1.0 and a
-  one-trial PSR of 57%. Deflated over the 24 trials, its DSR is 0.0%. PBO is 44% over all trials (pairs 55%: the
-  in-sample winner is a coin flip). PCA's 0.1% only says the low-turnover variants keep losing least.
-- Before costs, 21 of 24 trials made money (up to +3.8%). Fees at 19–164x turnover took all of it.
+- No edge after costs or deflation. The best trial (pairs, entry 2.5, exit 0, 5 pairs) lost 0.03%, with Sharpe −0.2
+  and a one-trial PSR of 49%. Deflated over the 24 trials, every DSR is 0.0%.
+- PBO is 57% over all trials and 40% for pairs: the in-sample winner is a coin flip out of sample. PCA's 2% only says
+  the low-turnover variants keep losing least.
+- All 24 trials made money before costs (+0.2% to +3.6%). Fees at 20–167x turnover took all of it.
+- Filling at the next grid point's previous-tick price, as the first version did, had shown the best PCA trial at
+  +0.14%. With next-trade fills it is −0.42%.
 - Both strategies stayed neutral: realized beta to BTC and to the first principal component was within ±0.03.
 
-Why a beta-neutral portfolio can lose while the market falls, from this run. BTC fell on 4 of the 9 days (−5.05%).
+Why a beta-neutral portfolio can lose while the market falls, from this run. BTC fell on 4 of the 9 days (−5.20%).
 The BTC-hedged baseline (alts long, BTC short by the formation beta) had a realized 5-minute beta of −0.05 on those
-days, yet lost 5.3%. Per $1 of alt basket, the hedged return on those days was −12.7%:
-- +0.4% came from the beta drifting (the beta the hedge used vs the 5-minute beta realized in the window);
-- −13.1% was residual: the basket fell 18.8% against BTC's 5.05%.
+days, yet lost 5.3%. Per $1 of alt basket, the hedged return on those days was −11.8%:
+- +0.4% came from the beta drifting (the formation beta the hedge used vs the 5-minute beta realized in the window);
+- −12.2% was residual: the basket fell 18.1% against BTC's 5.20%.
 
-The beta to BTC depends on the horizon, because alts follow BTC with a lag and sell off on their own: 1.19 on
-5-minute bars, 1.24 hourly, 1.53 over 4 hours and 2.44 daily. A hedge sized on short bars covers only about half of a
-day's fall. The PCA strategy hedges against the eigenportfolios, alt factor included, and lost 0.15% on those days.
+The beta to BTC depends on the horizon, because alts follow BTC with a lag and sell off on their own: 1.20 on
+5-minute bars, 1.31 hourly, 1.52 over 4 hours and 2.34 daily (9 days). A hedge sized on short bars covers only about
+half of a day's fall. The best PCA trial (k=3, window 400) hedges against the eigenportfolios, alt factor included;
+it made +0.06% on those days and the best pairs trial lost 1.0%.
 
 ## Record and replay
 
