@@ -136,7 +136,10 @@ python -m tgbot.supervisor --root E:\tgdata --feed-exe gofeed\tgfeed.exe -- --tr
 Each websocket connection carries `--streams-per-conn` symbols (default 100: 8 connections for ~770 symbols). Symbols
 are spread by their 24 h trade count, heaviest first onto the lightest connection, so every connection carries about
 the same msg/s. A universe refresh puts each new symbol on the lightest live connection with a live `SUBSCRIBE` (no
-reconnect, nothing else moves) and `UNSUBSCRIBE`s removed ones; a restart or `reload` rebalances everything. The 10 s
+reconnect, nothing else moves) and `UNSUBSCRIBE`s removed ones (also those added or dropped while a connection was
+being dialed). Any reply other than `{"result":null}` makes that connection reconnect with its full list; note that
+Binance accepts unknown streams (a nonexistent symbol, a typo) with `result:null` and simply sends nothing for them.
+A restart or `reload` rebalances everything. The 10 s
 log line ends with `msg/s/p99ms` per connection, so a connection that falls behind stands out.
 
 Why: data was lost to *sharing* the line, not to its speed. The NIC links at 100 Mbps and a burst needs 12-18 Mbit/s,

@@ -68,6 +68,20 @@ func (s *Shard) drainLag() []float64 {
 	return l
 }
 
+// connCounts is what the status file reports: connections that should be up, and those that are. A shard whose
+// symbols were all dropped is idle, not down, even while its emptied connection is still open.
+func connCounts(shards []*Shard) (total, up int) {
+	for _, sh := range shards {
+		if len(sh.list()) > 0 {
+			total++
+			if sh.connected.Load() {
+				up++
+			}
+		}
+	}
+	return total, up
+}
+
 func streams(syms []string) []string {
 	out := make([]string, len(syms))
 	for i, sym := range syms {
@@ -208,13 +222,19 @@ func (s *Shard) session(ctx context.Context, syms []string, out chan<- Trade, st
 	defer c.Close()
 	s.mu.Lock()
 	s.conn = c
-	var missed []string // added while we were dialing
+	var missed, stale []string // added or dropped while we were dialing
 	for _, sym := range s.symbols {
 		if !slices.Contains(syms, sym) {
 			missed = append(missed, sym)
 		}
 	}
+	for _, sym := range syms {
+		if !slices.Contains(s.symbols, sym) {
+			stale = append(stale, sym)
+		}
+	}
 	s.send("SUBSCRIBE", missed)
+	s.send("UNSUBSCRIBE", stale)
 	s.mu.Unlock()
 	defer func() { s.mu.Lock(); s.conn = nil; s.mu.Unlock() }()
 	defer context.AfterFunc(ctx, func() { c.Close() })() // unblocks the read on shutdown
@@ -281,9 +301,14 @@ func (s *Shard) handle(raw []byte, out chan<- Trade, st *Stats) {
 		return
 	}
 	d := m.Data
-	if d == nil { // a (UN)SUBSCRIBE answer: {"result":null,"id":1} or an error
-		if bytes.Contains(raw, []byte(`"error"`)) {
-			log.Printf("shard %d: %s", s.id, raw)
+	if d == nil { // a (UN)SUBSCRIBE answer: {"result":null,"id":1}, anything else means the change did not take
+		if !bytes.Contains(raw, []byte(`"result":null`)) {
+			log.Printf("shard %d: request rejected: %s; reconnecting with the full list", s.id, raw)
+			s.mu.Lock()
+			if s.conn != nil {
+				s.conn.Close()
+			}
+			s.mu.Unlock()
 		}
 		return
 	}

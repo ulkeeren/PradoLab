@@ -100,15 +100,7 @@ func main() {
 	shardState := func() (total, up int) {
 		shardsMu.Lock()
 		defer shardsMu.Unlock()
-		for _, sh := range shards {
-			if sh.connected.Load() {
-				up++
-			}
-			if len(sh.list()) > 0 { // an idle shard (every symbol dropped) is not a connection that is down
-				total++
-			}
-		}
-		return total, up
+		return connCounts(shards)
 	}
 
 	tracked := map[string]bool{}
