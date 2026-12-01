@@ -161,3 +161,38 @@ def test_btc_hedged_baseline_reports_beta_drift_per_fold():
     for f in rep["beta_folds"]:
         assert f["hedged"] == pytest.approx(f["drift_part"] + f["residual"])
         assert f["drift_part"] == pytest.approx((f["beta_trading"] - f["beta_formation"]) * f["btc"])
+
+
+def gap_returns(logp, rows):
+    """Log returns with the panel's convention: NaN on the first row and on the rows right after a recording gap."""
+    r = np.diff(logp, axis=0, prepend=np.nan)
+    r[rows] = np.nan
+    return r
+
+
+def test_gap_rows_never_open_or_close_a_position():
+    """The spread jumps far past the entry band across a recording gap (row 250). That return is NaN, so nothing
+    fires on that row; the next row, a real one at the same level, may."""
+    logp = coint_panel(seed=7)
+    logp[250:, 1] += 0.2  # far beyond any band for the pair (0, 1)
+    t = clock(len(logp))
+    folds = walk_forward(t, 2, 1)
+    r = gap_returns(logp, [250])
+    cands = pair_candidates(logp, folds, returns=r)
+    w = pairs_weights(logp, folds, cands, entry=2.0, exit=0.0, stop=40.0, n_pairs=1, returns=r)
+    assert w[250].tolist() == w[249].tolist() and w[251].tolist() != w[250].tolist()
+    s, h = pca_scores(logp, folds, 2, 150, returns=r)
+    assert np.isnan(s[250]).all() and np.isfinite(s[251]).any()
+
+
+def test_pca_fits_complete_rows_only_and_leaves_out_late_listings():
+    logp, _, _ = factor_panel(n=600)
+    logp[:250, 3] = np.nan  # listed during the formation window of the first fold
+    t = clock(len(logp))
+    folds = walk_forward(t, 3, 1)
+    r = gap_returns(logp, [320, 321])
+    s, _ = pca_scores(logp, folds, 2, 200, returns=r)
+    assert np.isnan(s[300:400, 3]).all()  # not in the first fold's universe
+    cols = [k for k in range(20) if k != 3]
+    win = r[330 - 199:331][:, cols]
+    np.testing.assert_allclose(s[330, cols], pca_fit(win[np.isfinite(win).all(axis=1)], 2)["s"], equal_nan=True)

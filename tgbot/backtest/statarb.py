@@ -25,6 +25,11 @@ symbols and sigma_eq = sd(innovations) / sqrt(1 - b^2). Open long at s <= -entry
 |s| <= exit. Each open position is $1 of the symbol minus its factor betas times the eigenportfolios, so the book is
 factor-neutral when opened; the book is scaled by 1 / (universe size), gross capped at 1.
 
+Recording gaps: `returns` (the panel's log returns) is NaN on the row after a gap, since that return spans the whole
+gap. Such rows never open or close a position. They are left out of the ADF regressions, volatilities and betas,
+and each PCA window keeps only rows where every symbol has a return. Fills: `fill_price` (e.g. the panel's first
+trade after each close) is passed to the engine, so a thin symbol is not filled at a trade the decision already saw.
+
 Weights change only when a position opens or closes. The engine then resizes every priced leg to its weight on the
 same equity, so hedge ratios are exact at each change. In between, quantities are held and the ratios drift with
 prices, unless `--rebalance` resizes on drift.
@@ -64,12 +69,19 @@ def eg_critical(n: int) -> float:
     return _EG5[0] + _EG5[1] / n + _EG5[2] / n ** 2
 
 
-def adf_t(x, lags: int = 1) -> float:
-    """t statistic of gamma in dx_t = gamma x_{t-1} + sum phi_i dx_{t-i} + e (no constant: x is a residual)."""
+def adf_t(x, lags: int = 1, skip=None) -> float:
+    """t statistic of gamma in dx_t = gamma x_{t-1} + sum phi_i dx_{t-i} + e (no constant: x is a residual).
+    `skip[t]` (one per difference) leaves out every equation that uses dx_t, e.g. a difference across a gap."""
     x = np.asarray(x, dtype=float)
     dx = np.diff(x)
+    if skip is not None:
+        dx[np.asarray(skip, dtype=bool)] = np.nan
     y = dx[lags:]
     X = np.column_stack([x[lags:-1]] + [dx[lags - i:len(dx) - i] for i in range(1, lags + 1)])
+    ok = np.isfinite(y) & np.isfinite(X).all(axis=1)
+    y, X = y[ok], X[ok]
+    if len(y) <= X.shape[1] + 1:
+        return math.nan
     coef, *_ = np.linalg.lstsq(X, y, rcond=None)
     e = y - X @ coef
     var = e @ e / (len(y) - X.shape[1]) * np.linalg.inv(X.T @ X)[0, 0]
@@ -90,30 +102,37 @@ def walk_forward(t, formation_days: float = 2, trading_days: float = 1) -> list[
         out.append((int(a), int(b), int(c)))
 
 
-def tradable(logp, a: int, b: int) -> np.ndarray:
+def _returns(logp, returns=None) -> np.ndarray:
+    """The given returns (NaN rows after recording gaps), or plain log-price differences."""
+    return np.diff(logp, axis=0, prepend=np.nan) if returns is None else np.asarray(returns, dtype=float)
+
+
+def tradable(logp, a: int, b: int, returns=None) -> np.ndarray:
     """Columns priced on every row of [a, b) whose return volatility there is >= 1/10 of the median one."""
-    seg = logp[a:b]
-    ok = np.isfinite(seg).all(axis=0)
-    if b - a < 3 or not ok.any():
+    ok = np.isfinite(logp[a:b]).all(axis=0)
+    r = _returns(logp, returns)[a + 1:b]
+    if b - a < 3 or not ok.any() or not np.isfinite(r[:, ok]).any():
         return np.zeros(logp.shape[1], dtype=bool)
     sd = np.zeros(logp.shape[1])
-    sd[ok] = np.diff(seg[:, ok], axis=0).std(axis=0)
+    with np.errstate(invalid="ignore"):
+        sd[ok] = np.nanstd(r[:, ok], axis=0)
     return ok & (sd > 0.1 * np.median(sd[ok]))
 
 
-def pair_candidates(logp, folds) -> list[list[tuple]]:
+def pair_candidates(logp, folds, returns=None) -> list[list[tuple]]:
     """Per fold, the cointegrated pairs of its formation window, most significant first, a symbol in one pair at
     most: (i, j, alpha, beta, sigma, adf_t) for the spread log p_i - beta log p_j - alpha."""
-    out = []
+    out, r = [], _returns(logp, returns)
     for a, b, _ in folds:
-        cols, n = np.flatnonzero(tradable(logp, a, b)), b - a
+        cols, n = np.flatnonzero(tradable(logp, a, b, r)), b - a
+        gap = ~np.isfinite(r[a + 1:b])
         found = []
         for i, j in itertools.permutations(cols.tolist(), 2):  # both directions: the better one wins below
             y, x = logp[a:b, i], logp[a:b, j]
             beta = float(np.cov(x, y)[0, 1] / x.var(ddof=1))
             alpha = float(y.mean() - beta * x.mean())
             e = y - alpha - beta * x
-            stat = adf_t(e)
+            stat = adf_t(e, skip=gap[:, i] | gap[:, j])
             if beta > 0 and stat < eg_critical(n):
                 found.append((i, j, alpha, beta, float(e.std(ddof=1)), stat))
         used, picks = set(), []
@@ -125,15 +144,18 @@ def pair_candidates(logp, folds) -> list[list[tuple]]:
     return out
 
 
-def pairs_weights(logp, folds, cands, entry: float, exit: float, stop: float, n_pairs: int) -> np.ndarray:
-    """[T x N] target weights of the z-score rules on each fold's first `n_pairs` candidates."""
-    w = np.zeros(logp.shape)
+def pairs_weights(logp, folds, cands, entry: float, exit: float, stop: float, n_pairs: int,
+                  returns=None) -> np.ndarray:
+    """[T x N] target weights of the z-score rules on each fold's first `n_pairs` candidates; nothing fires on a row
+    where either leg's return is NaN (right after a recording gap)."""
+    w, r = np.zeros(logp.shape), _returns(logp, returns)
     for (a, b, c), pairs in zip(folds, cands):
         for i, j, alpha, beta, sigma, _ in pairs[:n_pairs]:
             z = ((logp[b:c, i] - beta * logp[b:c, j] - alpha) / sigma).tolist()
+            fresh = (np.isfinite(r[b:c, i]) & np.isfinite(r[b:c, j])).tolist()
             pos, s, dead = np.zeros(c - b), 0, False
             for k, zk in enumerate(z):
-                if zk == zk and not dead:
+                if zk == zk and fresh[k] and not dead:
                     if s and abs(zk) >= stop:
                         s, dead = 0, True
                     elif (s == 1 and zk >= -exit) or (s == -1 and zk <= exit):
@@ -172,21 +194,23 @@ def pca_fit(r, k: int) -> dict:
     return {"s": s, "b": b, "resid": resid, "beta": coef[1:], "q": q, "hedge": q @ coef[1:]}
 
 
-def pca_scores(logp, folds, k: int, window: int):
-    """s-scores [T x N] (NaN outside trading windows) and hedge matrices [T x N x N] at every trading bar, each from
-    the `window` returns up to and including that bar, on the fold's universe."""
+def pca_scores(logp, folds, k: int, window: int, returns=None):
+    """s-scores [T x N] (NaN outside trading windows and on rows without every return) and hedge matrices
+    [T x N x N] at every trading bar, from the complete rows among the `window` returns up to and including that bar
+    (at least half of them), on the fold's universe."""
     T, N = logp.shape
     s, h = np.full((T, N), np.nan), np.zeros((T, N, N))
-    r = np.diff(logp, axis=0, prepend=np.nan)
+    r = _returns(logp, returns)
     for a, b, c in folds:
-        cols = np.flatnonzero(tradable(logp, a, b))
+        cols = np.flatnonzero(tradable(logp, a, b, r))
         if len(cols) <= k + 2:
             continue
         sub = np.ix_(cols, cols)
         for t in range(max(b, window), c):
             win = r[t - window + 1:t + 1, cols]
-            if np.isfinite(win).all():
-                fit = pca_fit(win, k)
+            full = np.isfinite(win).all(axis=1)
+            if full[-1] and full.sum() >= max(window // 2, k + 3):
+                fit = pca_fit(win[full], k)
                 s[t, cols] = fit["s"]
                 h[t][sub] = fit["hedge"]
     return s, h
@@ -213,33 +237,34 @@ def pca_weights(s, h, folds, entry: float, exit: float) -> np.ndarray:
     return w
 
 
-def baseline_weights(logp, folds, symbols, drift: list | None = None) -> dict:
+def baseline_weights(logp, folds, symbols, drift: list | None = None, returns=None) -> dict:
     """Equal weight long over each fold's universe, and (with BTCUSDT) equal-weight alts long against BTC short by
     the alt basket's formation beta to BTC, gross 1. `drift` collects that hedge per fold, reported after the fact."""
     out = {"equal_weight": np.zeros(logp.shape)}
     btc = symbols.index("BTCUSDT") if "BTCUSDT" in symbols else None
     if btc is not None:
         out["btc_hedged"] = np.zeros(logp.shape)
+    r_all = _returns(logp, returns)
     for a, b, c in folds:
-        ok = tradable(logp, a, b)
+        ok = tradable(logp, a, b, r_all)
         if ok.any():
             out["equal_weight"][b:c, ok] = 1 / ok.sum()
         if btc is not None and ok[btc] and ok.sum() > 1:
             alts = ok.copy()
             alts[btc] = False
-            r = np.diff(logp[a:b], axis=0)
+            r = r_all[a + 1:b]
             beta = max(_beta(r[:, alts].mean(axis=1), r[:, btc]), 0.0)
             out["btc_hedged"][b:c, alts] = 1 / (1 + beta) / alts.sum()
             out["btc_hedged"][b:c, btc] = -beta / (1 + beta)
             if drift is not None:  # ex post, from the trading window: reporting only
-                rt = np.diff(logp[b - 1:c], axis=0)
+                rt = r_all[b:c]
                 basket, m = rt[:, alts].mean(axis=1), rt[:, btc]
-                realised = _beta(basket, m)
-                drift.append({"start_row": b, "beta_formation": beta, "beta_trading": realised,
-                              "btc": float(m.sum()), "basket": float(basket.sum()),
-                              "hedged": float(basket.sum() - beta * m.sum()),
-                              "drift_part": float((realised - beta) * m.sum()),
-                              "residual": float(basket.sum() - realised * m.sum())})
+                both = np.isfinite(basket) & np.isfinite(m)  # gap rows left out of every sum
+                basket, m = float(basket[both].sum()), float(m[both].sum())
+                realised = _beta(rt[:, alts].mean(axis=1), rt[:, btc])
+                drift.append({"start_row": b, "beta_formation": beta, "beta_trading": realised, "btc": m,
+                              "basket": basket, "hedged": basket - beta * m, "drift_part": (realised - beta) * m,
+                              "residual": basket - realised * m})
     return out
 
 
@@ -253,12 +278,15 @@ def _grid(grid: dict) -> list[dict]:
 
 
 def run_trials(t, symbols, price, *, formation_days: float = 2, trading_days: float = 1, pairs_grid=None,
-               pca_grid=None, markets=None, **cost) -> dict:
+               pca_grid=None, markets=None, returns=None, fill_price=None, **cost) -> dict:
     """Every combination of `pairs_grid` and `pca_grid` walk-forward through `backtest_legs` (`cost`: its fee,
-    slippage, capital, leverage and margin options), the baselines, and the overfitting report."""
+    slippage, capital, leverage, margin and rebalance options), the baselines, and the overfitting report.
+    `returns`: log returns with NaN rows after recording gaps (default: price differences); `fill_price`: see
+    backtest_legs."""
     symbols, price = list(symbols), np.asarray(price, dtype=float)
     with np.errstate(divide="ignore", invalid="ignore"):
         logp = np.log(price)
+    r_all = _returns(logp, returns)
     folds = walk_forward(t, formation_days, trading_days)
     if not folds:
         raise ValueError("the panel is shorter than one formation window")
@@ -266,29 +294,32 @@ def run_trials(t, symbols, price, *, formation_days: float = 2, trading_days: fl
     runs, out = [], {"folds": folds, "start_row": start}
 
     def run(strategy, params, w):
-        res = backtest_legs(t, symbols, price, w, markets=markets, **cost)
+        res = backtest_legs(t, symbols, price, w, markets=markets, fill_price=fill_price, **cost)
         runs.append(({"strategy": strategy, "params": params, **res.metrics}, log_returns(res.equity[start:])))
 
     if pairs_grid:
-        cands = pair_candidates(logp, folds)
+        cands = pair_candidates(logp, folds, r_all)
         out["pairs"] = [[(symbols[i], symbols[j], beta, stat) for i, j, _, beta, _, stat in c] for c in cands]
         for p in _grid(pairs_grid):
-            run("pairs", p, pairs_weights(logp, folds, cands, **p))
+            run("pairs", p, pairs_weights(logp, folds, cands, **p, returns=r_all))
     if pca_grid:
         for (k, window), group in itertools.groupby(_grid(pca_grid), key=lambda p: (p["k"], p["window"])):
-            s, h = pca_scores(logp, folds, k, window)
+            s, h = pca_scores(logp, folds, k, window, r_all)
             for p in group:
                 run("pca", p, pca_weights(s, h, folds, p["entry"], p["exit"]))
     n_trials = len(runs)
     out["beta_folds"] = []
-    for name, w in baseline_weights(logp, folds, symbols, out["beta_folds"]).items():
+    for name, w in baseline_weights(logp, folds, symbols, out["beta_folds"], r_all).items():
         run(name, {}, w)
     for f in out["beta_folds"]:
         f["day"] = datetime.fromtimestamp(int(t[f["start_row"]]) / 1000, timezone.utc).strftime("%Y-%m-%d")
 
-    r_sym = np.diff(logp[start:], axis=0)
-    full = np.isfinite(r_sym).all(axis=0)
-    pc1 = _first_pc(r_sym[:, full]) if full.sum() > 1 else np.full(len(r_sym), np.nan)
+    r_sym = r_all[start + 1:]  # aligned with the equity log returns
+    cols = np.isfinite(r_sym).mean(axis=0) >= 0.99  # listed for (nearly) the whole span
+    rows = np.isfinite(r_sym[:, cols]).all(axis=1)
+    pc1 = np.full(len(r_sym), np.nan)
+    if cols.sum() > 1 and rows.sum() > 2:
+        pc1[rows] = _first_pc(r_sym[rows][:, cols])
     btc = r_sym[:, symbols.index("BTCUSDT")] if "BTCUSDT" in symbols else None
     day = (np.asarray(t[start + 1:]) // DAY_MS)
     down = np.zeros(len(r_sym), dtype=bool)
