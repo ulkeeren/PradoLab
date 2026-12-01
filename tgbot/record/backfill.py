@@ -237,7 +237,9 @@ def _small_window(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_addres
 
 
 class _Conn(http.client.HTTPSConnection):
-    _create_connection = staticmethod(_small_window)
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _small_window  # __init__ sets the default on the instance, so set it after
 
 
 class KeepAlive:

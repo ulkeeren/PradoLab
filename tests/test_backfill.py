@@ -288,3 +288,8 @@ def test_union_of_history_and_live_has_no_duplicates_and_prefers_live(tmp_path):
     stats = LoadStats()
     total = sum(len(c["agg_id"]) for groups in iter_trades(tmp_path, ex, stats=stats) for c in groups.values())
     assert total == 20 and stats.hours == 2 and len(stats.missing_hours) == 23  # the day between: neither source
+
+
+def test_download_connections_use_the_small_receive_window():
+    # http.client sets _create_connection on the instance in __init__; a class attribute alone was silently ignored
+    assert backfill._Conn("example.invalid")._create_connection is backfill._small_window
