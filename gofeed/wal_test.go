@@ -100,7 +100,7 @@ func BenchmarkHandle(b *testing.B) {
 		s.handle(msg, out, st)
 		<-out
 		if i%4096 == 0 {
-			st.drainLag()
+			s.drainLag()
 		}
 	}
 }

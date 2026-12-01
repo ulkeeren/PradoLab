@@ -131,6 +131,67 @@ gofeed\tgfeed.exe --record E:\tgdata --writer-tag G --tradfi                    
 python -m tgbot.supervisor --root E:\tgdata --feed-exe gofeed\tgfeed.exe -- --tradfi      # supervised; reload works
 ```
 
+#### Connections and line sharing (TG-14)
+
+Each websocket connection carries `--streams-per-conn` symbols (default 100: 8 connections for ~770 symbols). Symbols
+are spread by their 24 h trade count, heaviest first onto the lightest connection, so every connection carries about
+the same msg/s. A universe refresh puts each new symbol on the lightest live connection with a live `SUBSCRIBE` (no
+reconnect, nothing else moves) and `UNSUBSCRIBE`s removed ones; a restart or `reload` rebalances everything. The 10 s
+log line ends with `msg/s/p99ms` per connection, so a connection that falls behind stands out.
+
+Why: data was lost to *sharing* the line, not to its speed. The NIC links at 100 Mbps and a burst needs 12-18 Mbit/s,
+but any bulk download fills the link for seconds. Binance (AWS Tokyo, ~290 ms RTT) then loses out to the download's
+short-RTT flows: its TCP flow stalls, its send buffer at Binance grows, and Binance closes a connection whose buffer
+overflows. How fast that buffer grows is the connection's own load, and the old layout (contiguous slices of the
+volume ranking) put the 200 most liquid symbols on one connection.
+
+Per-connection load replayed from recorded trades (`python -m stress.shard_load`):
+
+| aggTrades, busiest connection | old 4x200 contiguous | new 4x200 | new 8x100 | new 16x50 |
+|---|---|---|---|---|
+| 23.11 burst (13-16 UTC): share of all msgs | 80% | 27% | 15% | 9% |
+| 23.11 burst: 1 s p99 / max msg/s | 6508 / 19263 | 2406 / 7882 | 1597 / 6670 | 1204 / 5228 |
+| 30.11 full day: share of all msgs | 80% | 36% | 30% | 30% |
+| 30.11: 1 s p99 / max msg/s | 2776 / 12073 | 1835 / 11492 | 1701 / 11465 | 1674 / 11465 |
+
+Weighting by USD volume instead balances badly (one connection 7%, another 35% on 23.11): BTC and ETH dominate
+volume but not message count. One hot symbol caps what sharding can do: EVAAUSDT alone was 30% of all trades on 30.11.
+
+Line-sharing experiment (`stress/burst/load.ps1 -conns N`: 50 symbols' depth20@100ms, ~400 msg/s / 3.5 Mbit/s
+decompressed in total, plus a 4 x 25 MB download that holds the NIC at 100 Mbit/s for ~9 s), 01.12, quiet market:
+
+| connections | outcome | worst lag over baseline |
+|---|---|---|
+| 1 (two runs) | Binance closed it (1006) right after the download, both times | 8.2 s, 8.1 s |
+| 4 (two runs) | all survived | 3.3 s, 4.0 s |
+| 8 | all survived | 3.7 s |
+
+Ping to 1.1.1.1 rose only from 53 to 63 ms, so the bottleneck queue is short: this is not bufferbloat, it is the long-RTT
+flow losing packets and recovering slowly. Every connection stalls for a few seconds; a light one catches up, a heavy
+one overflows Binance's buffer. Three full-universe aggTrade listeners ran alongside (old 4x200, new 4x200, new 8x100,
+no `--record`): in a quiet market none disconnected, and their lag during the downloads (2-10 s) did not separate the
+layouts, because at ~1000 msg/s no connection is heavy. Production went through the same downloads at p99 lag 1.6-4.6 s,
+0 gaps, 0 reconnects.
+
+Choice of 100 per connection: against the old layout it cuts the busiest connection's burst load 4x (p99), against 4
+balanced connections by a third; going to 16 gains little more because single hot symbols dominate. Connections cost
+nothing measurable: Binance compresses each message on its own (`client_no_context_takeover`), and the limits (1024
+streams per connection, 300 connections per 5 min per IP) are far away.
+
+Sharding alone does not make a burst safe against any download: at 23.11's burst p99 the busiest of 8 connections
+carries 1597 msg/s x 201 bytes = 2.6 Mbit/s decompressed, between what survived (0.9) and what was dropped (3.5) in the
+experiment. So the line itself should be fixed too:
+- **Cable or port.** The Realtek GbE adapter links at 100 Mbps (`Get-NetAdapter Ethernet`), and the download held it at
+  100 Mbit/s: the link is the bottleneck. Try a Cat5e/Cat6 cable (100 Mbps on a gigabit NIC usually means a broken or
+  missing pair) and a gigabit port on the modem, then check `LinkSpeed` again.
+- **Modem QoS / SQM.** Smart queue management (fq_codel or CAKE, with the shaper set a little below the line rate) gives
+  every flow its own queue, so a download cannot starve the Binance flows whatever their RTT. If the ISP modem offers
+  only priority QoS, prioritise this PC; if it offers neither, a small router with SQM behind it does.
+- **Windows Update Delivery Optimization.** Settings > Windows Update > Advanced options > Delivery Optimization >
+  Advanced options: set absolute limits for background and foreground downloads (e.g. 10 Mbit/s), and turn off
+  "Allow downloads from other PCs". Other bulk downloaders (OneDrive, Steam, browsers) have their own limits;
+  `stress/burst/spikes.ps1` shows which process fills the line.
+
 ### Autostart and automatic compaction (Windows Task Scheduler)
 
 `powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1` registers `TGBot Recorder` (supervisor at logon)
