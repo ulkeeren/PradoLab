@@ -579,9 +579,9 @@ def backfill_mark(root, symbols: list[str], inv: dict, gate, state: dict, fetch=
             if tables:
                 futures._merge(futures.mark_path(root, VENUE, s), pa.concat_tables(tables), ["ts"], futures.MARK_SCHEMA)
             missing = [m for m, p in files if not p]
-            if missing:
-                log.warning("mark price %s: no Vision file for %s", s, ", ".join(missing))
-            done[s] = sorted(set(done.get(s, [])) | {m for m, _ in files})
+            if missing:  # e.g. last month's file is published days after the aggTrades one: try again later
+                log.warning("mark price %s: no Vision file (yet) for %s", s, ", ".join(missing))
+            done[s] = sorted(set(done.get(s, [])) | {m for m, p in files if p})
             for _, p in files:
                 if p:
                     os.remove(p)
@@ -691,6 +691,9 @@ def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float 
             if not finished:
                 break
         trades_current_month(root, sorted(state.get("trades", {})), gate)
+        # mark months Vision had not published when they came up (a day or two after the month ends), then REST again
+        backfill_mark(root, sorted(inv, key=lambda s: (-sum(inv[s].values()), s)), inv, gate, state)
+        mark_tail(root, gate)
         log.info("backfill done: %.1f GB downloaded, this card uses %.1f GB", gate.downloaded / 1e9,
                  card_bytes(root) / 1e9)
     except Stopped as e:

@@ -294,3 +294,32 @@ def test_union_of_history_and_live_has_no_duplicates_and_prefers_live(tmp_path):
 def test_download_connections_use_the_small_receive_window():
     # http.client sets _create_connection on the instance in __init__; a class attribute alone was silently ignored
     assert backfill._Conn("example.invalid")._create_connection is backfill._small_window
+
+
+def test_mark_backfill_retries_months_vision_has_not_published(tmp_path):
+    def mark_zip(t0):
+        rows = "\n".join(f"{t0 + i * 60_000},1.0,2.0,0.5,1.5,0,{t0 + i * 60_000 + 59_999},0,1,0,0,0" for i in range(3))
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("X-1m.csv", "open_time,open,high,low,close,volume,close_time,quote_volume,count,"
+                                   "taker_buy_volume,taker_buy_quote_volume,ignore\n" + rows + "\n")
+        return buf.getvalue()
+
+    published = {"2023-10": T0 - 40 * 24 * HOUR_MS}
+
+    def fake_fetch(url, dest, gate):
+        month = url.rsplit("-1m-", 1)[1].removesuffix(".zip")
+        if month not in published:
+            return False
+        with open(dest, "wb") as f:
+            f.write(mark_zip(published[month]))
+        return True
+
+    inv, state = {"AAA": {"2023-10": 1, "2023-11": 1}}, {}
+    backfill.backfill_mark(tmp_path, ["AAA"], inv, NoGate(), state, fetch=fake_fetch)
+    assert state["mark"] == {"AAA": ["2023-10"]}  # November is not there yet: not marked done
+    published["2023-11"] = T0
+    backfill.backfill_mark(tmp_path, ["AAA"], inv, NoGate(), state, fetch=fake_fetch)
+    assert state["mark"] == {"AAA": ["2023-10", "2023-11"]}
+    m = backfill.futures.load_mark(tmp_path, backfill.VENUE, "AAA")
+    assert len(m["ts"]) == 6 and m["high"].max() == 2.0
