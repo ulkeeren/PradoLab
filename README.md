@@ -88,6 +88,38 @@ python -m tgbot.record vision --root E:\tgdata --symbols BTCUSDT,ETHUSDT --start
 python -m tgbot.backtest --root E:\tgdata --exchange binance_futures_hist --symbol BTCUSDT --strategy donchian
 ```
 
+### Years of history (backfill)
+
+`tgbot/record/backfill.py` fills the research lab with years of data from data.binance.vision, delisted symbols
+included (it lists every symbol Vision has, not today's exchangeInfo):
+
+- funding: every settlement since Sep 2019 (REST, all symbols in one paged call) -> `futures/.../funding.parquet`;
+- 1-minute mark prices: Vision's monthly files for every symbol, REST for the current month -> `futures/.../mark_1m/`;
+- aggTrades: Vision's monthly files -> `trades/exchange=binance_futures_hist`. Symbols are ranked by the total size of
+  their files (about their number of trades over their life). Wave 1 = the top 20 over their whole history, wave 2 =
+  ranks 21-100, newest month first, until the disk budget (300 GB for all of it, and always 200 GB left free on the
+  drive). Daily files cover the current month.
+
+```bash
+pythonw -m tgbot.record backfill --root E:\tgdata --log-file E:\tgdata\logs\backfill.log   # detached, resumable
+echo stop > E:\tgdata\meta\backfill.stop     # clean stop at the next chunk; start the same command to resume
+python -m tgbot.record coverage --root E:\tgdata --symbols BTCUSDT,ETHUSDT   # first/last/missing days, disk use
+python -m tgbot.record qc --root E:\tgdata   # live recording vs Binance's history on the days both have
+```
+
+- It protects the live recorder: all downloads share one token bucket (`--rate-mbit 20`), the process runs at below
+  normal priority, and it pauses while the recorder's newest `logs/tgbot-*.log` line shows feed lag p99 above 2 s or
+  more gaps or reconnects than the last reading, resuming after 3 quiet minutes. Every pause is logged.
+- Progress is in `logs/backfill.log` (a line per month or group of symbols, and every 5 minutes). Finished work is
+  kept in `meta/backfill-state.json`, `meta/backfill-funding.json` and the import manifest; a cut download resumes
+  where it stopped. `meta/backfill.pid` holds the running process id.
+- Every file is checked against its published SHA-256. Each month's hour files are written once for all symbols of a
+  wave (about 30 s for 40 M trades).
+
+Live and history as one: use the exchange `binance_futures+binance_futures_hist` (the UI lists it when both exist).
+Per symbol and hour it takes every trade once by agg_id; where both sources have a trade the live row wins, and the
+history fills the trades the recorder missed. Funding and mark prices come from the `binance_futures` venue either way.
+
 ## Record and replay
 
 ```bash

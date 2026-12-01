@@ -42,7 +42,7 @@ MARK_SCHEMA = pa.schema([("ts", pa.int64()), ("open", pa.float64()), ("high", pa
 
 
 def venue(exchange: str) -> str:
-    return exchange.removesuffix("_hist")
+    return exchange.split("+")[0].removesuffix("_hist")  # "binance_futures+binance_futures_hist" reads both
 
 
 def futures_dir(root, exchange: str) -> str:
@@ -91,7 +91,11 @@ def _merge(path: str, new: pa.Table, keys: list[str], schema: pa.Schema) -> int:
         first[1:] = np.any([c[order][1:] != c[order][:-1] for c in cols], axis=0)
         t = t.take(pa.array(order[first]))
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    pq.write_table(t, path + ".tmp", compression="zstd")
+    # delta ints + byte-stream-split floats: 1m mark candles take ~40% less space than plain zstd
+    enc = {f.name: "DELTA_BINARY_PACKED" if pa.types.is_integer(f.type) else "BYTE_STREAM_SPLIT"
+           for f in schema if pa.types.is_integer(f.type) or pa.types.is_floating(f.type)}
+    pq.write_table(t, path + ".tmp", compression="zstd", column_encoding=enc,
+                   use_dictionary=[f.name for f in schema if f.name not in enc])
     os.replace(path + ".tmp", path)
     return len(t)
 

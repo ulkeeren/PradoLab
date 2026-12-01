@@ -1,6 +1,9 @@
 """python -m tgbot.record compact --root E:\\tgdata [--keep-wal-hours 48] [--log-file E:\\tgdata\\logs\\compact.log]
 python -m tgbot.record vision --root E:\\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-09-01 [--end 2026-10-01]
 python -m tgbot.record futures --root E:\\tgdata [--exchange binance_futures_hist] [--symbols all] [--no-mark]
+pythonw -m tgbot.record backfill --root E:\\tgdata --log-file E:\\tgdata\\logs\\backfill.log [--rate-mbit 20]
+python -m tgbot.record qc --root E:\\tgdata
+python -m tgbot.record coverage --root E:\\tgdata [--symbols BTCUSDT,ETHUSDT]
 
 compact: turns finished hours (plus a 5 minute grace period) into Parquet segments. With --keep-wal-hours N, the WAL
 of an hour is deleted N hours after it ended, and only when its segment reads back with exactly the same number of
@@ -8,9 +11,14 @@ rows.
 vision: imports Binance's daily aggTrade history into exchange=binance_futures_hist (see tgbot/record/vision.py).
 futures: fetches funding settlements, 1-minute mark prices and margin brackets for the recording's range and symbols,
 so backtests can charge funding and liquidate like Binance (see tgbot/record/futures.py).
+backfill: years of funding, 1m mark prices and aggTrades from data.binance.vision, throttled and paused whenever the
+live recorder struggles; stop with <root>/meta/backfill.stop, run it again to resume (see tgbot/record/backfill.py).
+qc / coverage: the live recording against the imported history, and what is covered (see tgbot/record/quality.py).
 """
 import argparse
+import json
 import logging
+import os
 import sys
 from datetime import date, datetime, timezone
 
@@ -45,6 +53,24 @@ def main():
     f.add_argument("--start", help="UTC ISO time (default: start of the recording)")
     f.add_argument("--end", help="UTC ISO time (default: end of the recording)")
     f.add_argument("--no-mark", action="store_true", help="only funding and brackets")
+    b = sub.add_parser("backfill", help="years of funding, mark prices and aggTrades from data.binance.vision")
+    b.add_argument("--root", required=True)
+    b.add_argument("--rate-mbit", type=float, default=20, help="download speed limit (default 20 Mbit/s)")
+    b.add_argument("--budget-gb", type=float, default=300, help="disk this backfill may use in total")
+    b.add_argument("--min-free-gb", type=float, default=200, help="stop before free space falls under this")
+    b.add_argument("--top", type=int, default=20, help="wave 1: this many top symbols over their whole history")
+    b.add_argument("--widen", type=int, default=100, help="wave 2: then symbols up to this rank, newest first")
+    b.add_argument("--max-p99-ms", type=float, default=2000, help="pause while the recorder's feed lag p99 is above")
+    b.add_argument("--quiet-s", type=float, default=180, help="resume after the recorder was fine this long")
+    b.add_argument("--log-file", help="append logs here (needed under pythonw)")
+    q = sub.add_parser("qc", help="compare the live recording with the imported history where both exist")
+    q.add_argument("--root", required=True)
+    q.add_argument("--start", help="UTC ISO time (default: start of the recording)")
+    q.add_argument("--end", help="UTC ISO time (default: end of the recording)")
+    q.add_argument("--out", help="JSON report (default <root>/meta/backfill-qc.json)")
+    cv = sub.add_parser("coverage", help="per symbol: first/last/missing days of trades, funding and mark prices")
+    cv.add_argument("--root", required=True)
+    cv.add_argument("--symbols", help="comma separated (default: all)")
     args = p.parse_args()
 
     log_file = getattr(args, "log_file", None)
@@ -53,6 +79,26 @@ def main():
         handlers.append(logging.StreamHandler())
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s", handlers=handlers)
 
+    if args.cmd == "backfill":
+        from .backfill import run
+
+        run(args.root, args.rate_mbit, args.budget_gb, args.min_free_gb, args.top, args.widen,
+            max_p99_ms=args.max_p99_ms, quiet_s=args.quiet_s)
+        return
+    if args.cmd == "qc":
+        from .quality import overlap_qc, qc_text
+
+        rep = overlap_qc(args.root, start_ms=parse_ts(args.start), end_ms=parse_ts(args.end))
+        out = args.out or os.path.join(args.root, "meta", "backfill-qc.json")
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump(rep, fh, indent=1)
+        print(f"{qc_text(rep)}\nfull report: {out}")
+        return
+    if args.cmd == "coverage":
+        from .quality import coverage, coverage_text
+
+        print(coverage_text(coverage(args.root, symbols=args.symbols.split(",") if args.symbols else None)))
+        return
     if args.cmd == "vision":
         end = args.end or datetime.now(timezone.utc).date()
         rows = import_days(args.root, args.symbols.split(","), args.start, end, args.exchange, args.force)

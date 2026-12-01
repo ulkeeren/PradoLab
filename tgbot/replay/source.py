@@ -89,6 +89,9 @@ def trade_stream(root, exchange, symbols=None, start_ms=None, end_ms=None, stats
 
 def _recorded_bounds(root, exchange) -> tuple[int, int]:
     """(start of the oldest, end of the newest) recorded hour, segment or WAL; (0, 0) if nothing is recorded."""
+    if "+" in exchange:  # several sources read as one (tgbot.backtest.data)
+        b = [x for x in (_recorded_bounds(root, e) for e in exchange.split("+")) if x[1]]
+        return (min(x[0] for x in b), max(x[1] for x in b)) if b else (0, 0)
     pat = re.compile(r"date=(\d{4}-\d\d-\d\d)[\\/]hour=(\d\d)")
     first, last = None, 0
     for kind in ("trades", "wal"):
