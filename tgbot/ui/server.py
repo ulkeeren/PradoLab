@@ -138,7 +138,7 @@ class Api:
                     "seconds": round(time.perf_counter() - t0, 3), "cached": False}
             log.info("%s %s %s bars: %d from %d trades in %.2f s", exchange, symbol, kind, len(bars), stats.trades,
                      info["seconds"])
-            return bars, info, stats.from_segments_only
+            return bars, info, stats.from_segments_only and "_hist" not in exchange  # a backfill rewrites history
 
         return self._cached((exchange, symbol, start, end, kind, mode, size), build)
 
@@ -159,7 +159,7 @@ class Api:
                     "per_symbol": {s: {"trades": st.trades, "gaps": st.gaps} for s, st in stats.symbols.items()}}
             log.info("%s all symbols, %s bars: %d symbols from %d trades in %.2f s", exchange, kind, len(bars),
                      stats.trades, info["seconds"])
-            return bars, info, stats.from_segments_only
+            return bars, info, stats.from_segments_only and "_hist" not in exchange  # a backfill rewrites history
 
         return self._cached((exchange, tuple(symbols or ()), start, end, kind, mode, size, "all"), build)
 

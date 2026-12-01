@@ -25,7 +25,7 @@ import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
-from .store import SCHEMA, WRITE_OPTS, segment_path
+from .store import SCHEMA, WRITE_OPTS, atomic_write, segment_path
 from .wal import HOUR_MS
 
 log = logging.getLogger("tgbot.record")
@@ -98,21 +98,30 @@ def parse_day(zip_bytes: bytes) -> pa.Table:
     return dedupe(to_millis(t))
 
 
+class CorruptSegment(Exception):
+    """An existing segment cannot be read (e.g. zero bytes after a power cut); its other symbols' rows are lost."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.path = path
+
+
 def write_hour(root, hour_ms: int, parts: dict[str, pa.Table], exchange: str = EXCHANGE) -> int:
     """Put these symbols' trades (CSV_COLS tables) into the hour's segment, replacing their previous rows there;
-    returns how many bytes the segment grew."""
+    returns how many bytes the segment grew. Raises CorruptSegment when the existing segment cannot be read."""
     t = pa.concat_tables([p.add_column(0, "symbol", pa.array([s] * len(p), pa.string())).select(SCHEMA.names).cast(SCHEMA)
                           for s, p in parts.items()])
     path = segment_path(root, exchange, hour_ms)
     before = os.path.getsize(path) if os.path.exists(path) else 0
     if before:
-        old = pq.read_table(path).cast(SCHEMA)
+        try:
+            old = pq.read_table(path).cast(SCHEMA)
+        except (OSError, pa.ArrowException) as e:
+            raise CorruptSegment(path) from e
         t = pa.concat_tables([old.filter(pc.invert(pc.is_in(old["symbol"], pa.array(list(parts), pa.string())))), t])
     t = t.sort_by([("symbol", "ascending"), ("agg_id", "ascending")])
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    pq.write_table(t, tmp, **WRITE_OPTS)
-    os.replace(tmp, path)
+    atomic_write(path, lambda fh: pq.write_table(t, fh, **WRITE_OPTS))
     return os.path.getsize(path) - before
 
 
@@ -139,9 +148,7 @@ def load_manifest(root, exchange: str = EXCHANGE) -> dict[str, list[str]]:
 def _save_manifest(root, exchange: str, manifest: dict):
     path = manifest_path(root, exchange)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=0, sort_keys=True)
-    os.replace(path + ".tmp", path)
+    atomic_write(path, lambda fh: fh.write(json.dumps(manifest, indent=0, sort_keys=True).encode("utf-8")))
 
 
 def import_days(root, symbols: list[str], start: date, end: date, exchange: str = EXCHANGE, force: bool = False,

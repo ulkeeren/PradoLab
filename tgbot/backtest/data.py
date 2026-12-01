@@ -125,7 +125,8 @@ class LoadStats:
 
     @property
     def from_segments_only(self) -> bool:
-        """Segments are immutable, so bars built only from them can be cached."""
+        """Recorded segments are immutable, so bars built only from them can be cached (imported history is not:
+        `tgbot.record.backfill` rewrites its hours while it runs)."""
         return self.wal_hours == 0
 
 

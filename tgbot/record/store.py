@@ -31,6 +31,28 @@ WRITE_OPTS = dict(
 )
 
 
+def replace_file(src, dst, tries: int = 10):
+    """os.replace that waits out a short Windows sharing violation (a reader or a virus scanner has `dst` open)."""
+    for i in range(tries):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(0.2 * (i + 1))
+
+
+def atomic_write(path, write):
+    """write(fh) into `path`.tmp, fsync it, then rename it over `path`: after a power cut the old or the new file is
+    there, never a renamed file full of zero bytes (TG-1)."""
+    tmp = f"{path}.tmp"
+    with open(tmp, "wb") as fh:
+        write(fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    replace_file(tmp, path)
+
+
 def segment_path(root, exchange: str, hour_ms: int) -> str:
     dt = datetime.fromtimestamp(hour_ms / 1000, tz=timezone.utc)
     return os.path.join(root, "trades", f"exchange={exchange}", f"date={dt:%Y-%m-%d}", f"hour={dt:%H}", "part-0.parquet")

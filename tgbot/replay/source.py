@@ -62,6 +62,9 @@ def trade_stream(root, exchange, symbols=None, start_ms=None, end_ms=None, stats
 
     start_ms/end_ms are a half-open ms interval; None means the oldest/newest recorded hour.
     """
+    if "+" in exchange:
+        raise ValueError(f"{exchange}: replay reads one exchange; live and history as one are read by "
+                         "tgbot.backtest.data")
     stats = stats if stats is not None else SourceStats()
     symbols = {s.upper() for s in symbols} if symbols else None
     first, last = _recorded_bounds(root, exchange)

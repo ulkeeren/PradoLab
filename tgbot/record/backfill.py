@@ -46,7 +46,9 @@ import pyarrow.csv as pacsv
 from ..ctl import alive
 from ..replay.source import _recorded_bounds
 from . import futures
-from .vision import CSV_COLS, CSV_TYPES, _save_manifest, day_url, dedupe, import_days, load_manifest, to_millis, write_hour
+from .store import atomic_write, replace_file
+from .vision import (CSV_COLS, CSV_TYPES, CorruptSegment, _save_manifest, day_url, dedupe, import_days, load_manifest,
+                     to_millis, write_hour)
 from .vision import EXCHANGE as HIST
 from .wal import HOUR_MS
 
@@ -76,9 +78,7 @@ def load_state(root, name: str = "backfill-state.json") -> dict:
 def save_state(root, state: dict, name: str = "backfill-state.json"):
     path = meta_path(root, name)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False)
-    os.replace(path + ".tmp", path)
+    atomic_write(path, lambda fh: fh.write(json.dumps(state, ensure_ascii=False).encode("utf-8")))
 
 
 # --- protecting the live recorder ----------------------------------------------------------------------------------
@@ -116,21 +116,22 @@ def parse_signal(line: str) -> dict | None:
 
 
 def recorder_signal(root, max_age_s: float = 120) -> dict | None:
-    """The newest stats line of the recorder's newest log (it writes one every 10 s), or None when there is no fresh
-    one (recorder not running). Read-only."""
+    """The newest stats line of the recorder's newest log (it writes one every 10 s). Without a fresh one: {"stale":
+    True} while a fresh control/status-*.json says the recorder runs (it may be stuck: pause rather than guess), else
+    None (no recorder running, nothing to protect). Read-only."""
     logs = glob.glob(os.path.join(root, "logs", "tgbot-*.log"))
-    if not logs:
-        return None
-    path = max(logs, key=os.path.getmtime)
-    if time.time() - os.path.getmtime(path) > max_age_s:
-        return None
-    with open(path, "rb") as f:
-        f.seek(max(0, os.path.getsize(path) - 16384))
-        lines = f.read().decode("utf-8", "replace").splitlines()
-    for line in reversed(lines):
-        s = parse_signal(line)
-        if s:
-            return {"file": os.path.basename(path), **s}
+    path = max(logs, key=os.path.getmtime) if logs else None
+    if path and time.time() - os.path.getmtime(path) <= max_age_s:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - 16384))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+        for line in reversed(lines):
+            s = parse_signal(line)
+            if s:
+                return {"file": os.path.basename(path), **s}
+    status = glob.glob(os.path.join(root, "control", "status-*.json"))
+    if status and time.time() - max(os.path.getmtime(p) for p in status) <= max_age_s:
+        return {"file": os.path.basename(path or ""), "stale": True}
     return None
 
 
@@ -147,7 +148,9 @@ class PauseRule:
     def update(self, sig: dict | None, now: float) -> str | None:
         """Take one reading (None: no fresh one); returns a message when this pauses or resumes."""
         reason = None
-        if sig:
+        if sig and sig.get("stale"):
+            reason = "the recorder runs but its log has no fresh stats line"
+        elif sig:
             prev, self.last = self.last, sig
             same = prev is not None and prev["file"] == sig["file"]
             if sig["p99_ms"] > self.max_p99_ms:
@@ -283,7 +286,8 @@ def _req(url: str, start: int = 0) -> urllib.request.Request:
 
 
 def fetch(url: str, dest, gate, opener=OPENER, chunk: int = 1 << 16) -> bool:
-    """Download `url` to `dest`, verified against `url`.CHECKSUM; False when Binance has no such file (404).
+    """Download `url` to `dest`, verified against `url`.CHECKSUM and its Content-Length. False when Binance has no such
+    file (404) or it could not be fetched intact (the caller does not count it as done: the next run asks again).
     A cut transfer continues from its .part file with a Range request."""
     if os.path.exists(dest):
         return True
@@ -301,10 +305,17 @@ def fetch(url: str, dest, gate, opener=OPENER, chunk: int = 1 << 16) -> bool:
                     expected = ""
             have = os.path.getsize(part) if os.path.exists(part) else 0
             with opener(_req(url, have), timeout=60) as r:
+                length = r.headers.get("Content-Length")
+                got = 0
                 with open(part, "ab" if have and r.status == 206 else "wb") as f:
                     while data := r.read(chunk):
                         gate.take(len(data))
                         f.write(data)
+                        got += len(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+            if length is not None and got < int(length):  # a clean close mid-body returns b"", no error: resume
+                raise http.client.IncompleteRead(b"", int(length) - got)
             h = hashlib.sha256()
             with open(part, "rb") as f:
                 while block := f.read(1 << 20):
@@ -314,11 +325,12 @@ def fetch(url: str, dest, gate, opener=OPENER, chunk: int = 1 << 16) -> bool:
             elif h.hexdigest() != expected:
                 os.remove(part)
                 bad += 1
-                if bad >= 2:
-                    raise ValueError(f"SHA-256 mismatch for {url}")
+                if bad >= 2:  # skipped, not imported: the next run asks again
+                    log.error("SHA-256 mismatch for %s twice, skipping it", url)
+                    return False
                 log.warning("SHA-256 mismatch for %s, downloading it again", url)
                 continue
-            os.replace(part, dest)
+            replace_file(part, dest)
             return True
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -331,7 +343,8 @@ def fetch(url: str, dest, gate, opener=OPENER, chunk: int = 1 << 16) -> bool:
         except (OSError, http.client.HTTPException) as e:  # resets, timeouts (also after a long pause), cut bodies
             log.warning("%s: %s, retrying", url, e)
         time.sleep(min(60, 2**attempt))
-    raise RuntimeError(f"giving up on {url}")
+    log.error("giving up on %s for this run", url)
+    return False
 
 
 def vision_url(path: str) -> str:
@@ -371,9 +384,7 @@ def inventory(root, gate, max_age_h: float = 12) -> dict[str, dict[str, int]]:
         m = re.search(r"/aggTrades/([^/]+)/\1-aggTrades-(\d{4}-\d\d)\.zip$", key)
         if m:
             inv.setdefault(m[1], {})[m[2]] = size
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(inv, f, ensure_ascii=False)
-    os.replace(path + ".tmp", path)
+    atomic_write(path, lambda fh: fh.write(json.dumps(inv, ensure_ascii=False).encode("utf-8")))
     log.info("Vision lists %d symbols with %d monthly aggTrade files (%.0f GB zipped)", len(inv),
              sum(len(v) for v in inv.values()), sum(sum(v.values()) for v in inv.values()) / 1e9)
     return inv
@@ -420,7 +431,8 @@ def merge_month(root, sources: dict, start_ms: int, end_ms: int, exchange: str =
     """Write several symbols' (hour, table) streams into the hourly segments, each hour's file once.
 
     Hours outside [start_ms, end_ms) are dropped: write_hour replaces a symbol's rows in an hour, so a stray row of
-    the next month must not overwrite that hour. Returns ({symbol: days with trades}, rows, bytes the files grew).
+    the next month must not overwrite that hour. An hour file that cannot be read is replaced by these symbols'
+    rows. Returns ({symbol: days with trades}, rows, bytes the files grew, hours whose other rows were lost).
     """
     heads = {}
 
@@ -433,7 +445,7 @@ def merge_month(root, sources: dict, start_ms: int, end_ms: int, exchange: str =
 
     for s in sources:
         advance(s)
-    days, rows, grew = {}, 0, 0
+    days, rows, grew, lost = {}, 0, 0, []
     while heads:
         if gate is not None:  # disk writes pause with the downloads: the recorder's WAL is on the same disk
             gate.check()
@@ -444,12 +456,18 @@ def merge_month(root, sources: dict, start_ms: int, end_ms: int, exchange: str =
         if not start_ms <= h < end_ms:
             log.warning("dropping %d trades outside the month at hour %d", sum(len(t) for t in parts.values()), h)
             continue
-        grew += write_hour(root, h, parts, exchange)
+        try:
+            grew += write_hour(root, h, parts, exchange)
+        except CorruptSegment as e:
+            log.error("%s cannot be read (%s): replacing it", e.path, e.__cause__)
+            os.remove(e.path)
+            lost.append(h)
+            grew += write_hour(root, h, parts, exchange)
         day = datetime.fromtimestamp(h / 1000, tz=timezone.utc).date().isoformat()
         for s, t in parts.items():
             days.setdefault(s, set()).add(day)
             rows += len(t)
-    return days, rows, grew
+    return days, rows, grew, lost
 
 
 def backfill_trades(root, inv: dict, symbols: list[str], gate, state: dict, budget: float, min_free: float,
@@ -485,14 +503,22 @@ def backfill_trades(root, inv: dict, symbols: list[str], gate, state: dict, budg
 
         with ThreadPoolExecutor(workers) as pool:
             paths = {s: p for s, p in pool.map(get, syms) if p}
-        days, rows, grew = merge_month(root, {s: hour_tables(p) for s, p in paths.items()}, *month_bounds(month),
-                                       gate=gate)
+        days, rows, grew, lost = merge_month(root, {s: hour_tables(p) for s, p in paths.items()},
+                                             *month_bounds(month), gate=gate)
         manifest = load_manifest(root)
         for s, d in days.items():
             manifest[s] = sorted(set(manifest.get(s, [])) | d)
         _save_manifest(root, HIST, manifest)
-        for s in syms:
+        for s in paths:  # a symbol without a file (404, bad checksum) is asked for again on the next run
             done[s] = sorted(set(done.get(s, [])) | {month})
+        if len(paths) < len(syms):
+            log.warning("%s %s: no file for %s, trying again next run", label, month,
+                        ", ".join(s for s in syms if s not in paths))
+        for h in lost:  # that hour's rows of the other symbols are gone: import their month again
+            redo = [s for s, ms in done.items() if month in ms and s not in paths]
+            for s in redo:
+                done[s].remove(month)
+            log.error("hour %d was unreadable: %s of %d other symbol(s) will be imported again", h, month, len(redo))
         save_state(root, state)
         for p in paths.values():
             os.remove(p)
@@ -530,9 +556,9 @@ def trades_current_month(root, symbols: list[str], gate):
 def backfill_funding(root, gate, chunk_ms: int = 60 * 86_400_000):
     """Every symbol's funding settlements from Sep 2019 (or the last run) to now, 60 days per stored chunk. Runs
     next to the mark price downloads, so it keeps its progress in a file of its own."""
-    def get(url):
+    def get(url, body=None):
         gate.check()
-        return futures.request_json(url)
+        return futures.request_json(url, body)
 
     state = load_state(root, "backfill-funding.json")
     t = max(FUNDING_START, state.get("funding_until", FUNDING_START) - 8 * HOUR_MS)
@@ -546,6 +572,8 @@ def backfill_funding(root, gate, chunk_ms: int = 60 * 86_400_000):
         log.info("funding: %s, %d settlements of %d symbols (%d stored)", datetime.fromtimestamp(
             end / 1000, tz=timezone.utc).date(), len(rows), len({r[0] for r in rows}), n)
         t = end
+    snapshot = futures.store_brackets(root, VENUE, futures.fetch_brackets(get))  # public endpoint, no API key
+    log.info("margin brackets: %s", snapshot or "unchanged since the last snapshot")
 
 
 def mark_table(path) -> pa.Table:
@@ -569,12 +597,14 @@ def backfill_mark(root, symbols: list[str], inv: dict, gate, state: dict, fetch=
     (their months download in parallel), one merge per symbol. A finished month whose monthly file is not out yet
     (it comes ~9 days after the month) is taken from the daily files; it counts as done once every day had one."""
     done = state.setdefault("mark", {})
+    never = state.setdefault("mark_missing", {})  # finished long ago and Vision has nothing: not asked again
     tmp = meta_path(root, "backfill-tmp")
     os.makedirs(tmp, exist_ok=True)
-    todo = [s for s in symbols if set(inv.get(s, {})) - set(done.get(s, []))]
+    todo = [s for s in symbols if set(inv.get(s, {})) - set(done.get(s, [])) - set(never.get(s, []))]
     log.info("mark price: %d of %d symbols to fetch", len(todo), len(symbols))
     for k in range(0, len(todo), group):
-        jobs = [(s, m) for s in todo[k:k + group] for m in sorted(set(inv[s]) - set(done.get(s, [])))]
+        jobs = [(s, m) for s in todo[k:k + group]
+                for m in sorted(set(inv[s]) - set(done.get(s, [])) - set(never.get(s, [])))]
 
         def get(job):
             s, m = job
@@ -593,6 +623,7 @@ def backfill_mark(root, symbols: list[str], inv: dict, gate, state: dict, fetch=
             for s, m, p in pool.map(get, jobs):
                 got.setdefault(s, {})[m] = [p] if p else []
         this_month = datetime.now(timezone.utc).strftime("%Y-%m")
+        cutoff = time.time() * 1000 - 40 * 86_400_000  # monthly files come ~9 days after the month, dailies daily
         days = [(s, m, datetime.fromtimestamp(d / 1000, tz=timezone.utc).date()) for s, ms in got.items()
                 for m, ps in ms.items() if not ps and m < this_month for d in range(*month_bounds(m), 86_400_000)]
         with ThreadPoolExecutor(daily_workers) as pool:  # ~35 KB files: round trips, not bandwidth, set the pace
@@ -605,9 +636,14 @@ def backfill_mark(root, symbols: list[str], inv: dict, gate, state: dict, fetch=
                 futures._merge(futures.mark_path(root, VENUE, s), pa.concat_tables([mark_table(p) for p in paths]),
                                ["ts"], futures.MARK_SCHEMA)
             complete = {m for m, ps in months.items() if ps and all(ps)}
-            if set(months) - complete:  # not published yet: try again later
+            gone = {m for m in set(months) - complete if month_bounds(m)[1] < cutoff}  # it would be out by now
+            if set(months) - complete - gone:  # not published yet: try again later
                 log.warning("mark price %s: no complete Vision file (yet) for %s", s,
-                            ", ".join(sorted(set(months) - complete)))
+                            ", ".join(sorted(set(months) - complete - gone)))
+            if gone:
+                log.warning("mark price %s: Vision has no complete 1m file for %s, not asking again", s,
+                            ", ".join(sorted(gone)))
+                never[s] = sorted(set(never.get(s, [])) | gone)
             done[s] = sorted(set(done.get(s, [])) | complete)
             for p in paths:
                 os.remove(p)
@@ -651,11 +687,31 @@ def dir_bytes(path) -> int:
 
 
 def card_bytes(root) -> int:
-    """Disk used by this backfill's outputs: imported trades, mark candles, funding."""
+    """Disk used by this backfill: imported trades, mark candles, funding and its downloads in progress."""
     fut = futures.futures_dir(root, VENUE)
     fund = os.path.join(fut, "funding.parquet")
     return (dir_bytes(os.path.join(root, "trades", f"exchange={HIST}")) + dir_bytes(os.path.join(fut, "mark_1m"))
-            + (os.path.getsize(fund) if os.path.exists(fund) else 0))
+            + (os.path.getsize(fund) if os.path.exists(fund) else 0) + dir_bytes(meta_path(root, "backfill-tmp")))
+
+
+TMP_RE = re.compile(r"^(?P<sym>.+)-(?P<kind>aggTrades|1m)-(?P<month>\d{4}-\d\d)(?:-\d\d)?\.zip(?:\.part)?$")
+
+
+def clean_tmp(root, state: dict):
+    """Remove downloads of months already done (a stop between saving the state and deleting them leaves them)."""
+    tmp = meta_path(root, "backfill-tmp")
+    gone = 0
+    for name in os.listdir(tmp) if os.path.isdir(tmp) else []:
+        m = TMP_RE.match(name)
+        if not m:
+            continue
+        done = state.get("trades", {}) if m["kind"] == "aggTrades" else {
+            s: state.get("mark", {}).get(s, []) + state.get("mark_missing", {}).get(s, []) for s in [m["sym"]]}
+        if m["month"] in done.get(m["sym"], []):
+            os.remove(os.path.join(tmp, name))
+            gone += 1
+    if gone:
+        log.info("removed %d leftover download(s) of finished months", gone)
 
 
 def make_plan(inv: dict, top: int, widen: int) -> list[list[str]]:
@@ -683,18 +739,19 @@ def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float 
     root = str(root)
     os.makedirs(meta_path(root, ""), exist_ok=True)
     stop_file = stop_file or meta_path(root, "backfill.stop")
+    pid_file = _claim(root)  # first: a second start must not delete the stop file meant for the running one
     if os.path.exists(stop_file):
         os.remove(stop_file)
         log.info("removed the old stop file %s", stop_file)
-    pid_file = _claim(root)
     if os.name == "nt":  # background mode: low CPU and I/O priority, the recorder (same USB disk) goes first
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00100000)
     gate = Gate(root, Throttle(rate_mbit * 125_000, rate_mbit * 125_000 / 4), PauseRule(max_p99_ms, quiet_s, max_queue),
                 stop_file, min_free_gb * 1e9)
     log.info("backfill started, pid %d: %.0f Mbit/s, budget %.0f GB, keep %.0f GB free, pause at p99 > %.0f ms; "
              "stop with: echo > %s", os.getpid(), rate_mbit, budget_gb, min_free_gb, max_p99_ms, stop_file)
-    state = load_state(root)
     try:
+        state = load_state(root)
+        clean_tmp(root, state)
         inv = inventory(root, gate)
         waves = make_plan(inv, top, widen)
         for i, w in enumerate(waves, 1):
@@ -711,13 +768,15 @@ def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float 
             backfill_mark(root, sorted(inv, key=lambda s: (-sum(inv[s].values()), s)), inv, gate, state)
             funding.result()
         left = budget_gb * 1e9 - card_bytes(root)
+        finished = True
         for i, w in enumerate(waves, 1):
             finished, added = backfill_trades(root, inv, w, gate, state, left, min_free_gb * 1e9, workers=workers,
                                               label=f"trades wave {i}")
             left -= added
             if not finished:
                 break
-        trades_current_month(root, sorted(state.get("trades", {})), gate)
+        if finished:  # after a budget stop no more trades
+            trades_current_month(root, sorted(state.get("trades", {})), gate)
         # mark months Vision had not published when they came up (a day or two after the month ends), then REST again
         backfill_mark(root, sorted(inv, key=lambda s: (-sum(inv[s].values()), s)), inv, gate, state)
         mark_tail(root, gate)

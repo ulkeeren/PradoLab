@@ -1,8 +1,11 @@
 import hashlib
 import io
 import json
+import os
+import time
 import urllib.error
 import zipfile
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pytest
@@ -11,9 +14,11 @@ from tgbot.backtest.data import LoadStats, exchanges, hour_trades, iter_trades, 
 from tgbot.record import backfill
 from tgbot.record.backfill import PauseRule, Stopped, Throttle, fetch, hour_tables, parse_signal
 from tgbot.record.quality import compare, overlap_qc
-from tgbot.record.store import compact_hour
+from tgbot.record.store import compact_hour, segment_path
 from tgbot.record.vision import load_manifest, write_hour
 from tgbot.record.wal import HOUR_MS, WalWriter
+from tgbot.replay.source import trade_stream
+from tgbot.ui.server import Api
 
 T0 = 1_700_000_000_000 // HOUR_MS * HOUR_MS  # 2023-11-14 22:00 UTC
 
@@ -95,9 +100,10 @@ def test_gate_waits_while_paused_and_stops_on_the_stop_file(tmp_path):
 # --- download and SHA check ----------------------------------------------------------------------------------------
 
 class FakeResponse(io.BytesIO):
-    def __init__(self, data, status=200):
+    def __init__(self, data, status=200, length=None):
         super().__init__(data)
         self.status = status
+        self.headers = {"Content-Length": str(len(data) if length is None else length)}
 
     def __enter__(self):
         return self
@@ -108,16 +114,16 @@ class FakeResponse(io.BytesIO):
 
 class FakeServer:
     """Serves `files` like data.binance.vision (with .CHECKSUM files and Range requests); the first transfer of a
-    file can be cut after `cut` bytes."""
+    file can be cut after `cut` bytes, by a reset or (`clean`) by a clean close that announced the full length."""
 
-    def __init__(self, files, cut=None):
-        self.files, self.cut, self.ranges = files, cut, []
+    def __init__(self, files, cut=None, clean=False, checksums=True):
+        self.files, self.cut, self.clean, self.checksums, self.ranges = files, cut, clean, checksums, []
 
     def __call__(self, req, timeout=None):
         url = req.full_url
         if url.endswith(".CHECKSUM"):
             body = self.files.get(url[: -len(".CHECKSUM")])
-            if body is None:
+            if body is None or not self.checksums:
                 raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
             return FakeResponse(f"{hashlib.sha256(body).hexdigest()}  x.zip\n".encode())
         if url not in self.files:
@@ -125,6 +131,9 @@ class FakeServer:
         body, rng = self.files[url], req.get_header("Range")
         start = int(rng.split("=")[1].rstrip("-")) if rng else 0
         self.ranges.append(start)
+        if self.cut and self.clean:  # Content-Length says everything, the body stops early, no error
+            cut, self.cut = self.cut, None
+            return FakeResponse(body[start:start + cut], 206 if start else 200, length=len(body) - start)
         if self.cut:
             cut, self.cut = self.cut, None
 
@@ -159,9 +168,26 @@ def test_fetch_verifies_sha_resumes_a_cut_transfer_and_reports_404(tmp_path, mon
         def __call__(self, req, timeout=None):
             r = super().__call__(req, timeout)
             return r if req.full_url.endswith(".CHECKSUM") else FakeResponse(b"x" + r.read()[1:])
-    with pytest.raises(ValueError, match="SHA-256"):
-        fetch("https://x/a.zip", tmp_path / "b.zip", NoGate(), opener=Corrupt({"https://x/a.zip": body}))
+    # a file that fails its checksum twice is skipped (not imported, tried again on the next run), not fatal
+    assert not fetch("https://x/a.zip", tmp_path / "b.zip", NoGate(), opener=Corrupt({"https://x/a.zip": body}))
     assert not (tmp_path / "b.zip").exists() and not (tmp_path / "b.zip.part").exists()
+
+
+@pytest.mark.parametrize("checksums", [True, False])
+def test_fetch_resumes_after_a_clean_close_and_never_keeps_a_short_file(tmp_path, monkeypatch, checksums):
+    monkeypatch.setattr(backfill.time, "sleep", lambda s: None)
+    body = bytes(range(256)) * 1000
+    srv = FakeServer({"https://x/a.zip": body}, cut=70_000, clean=True, checksums=checksums)
+    assert fetch("https://x/a.zip", tmp_path / "a.zip", NoGate(), opener=srv, chunk=4096)
+    assert (tmp_path / "a.zip").read_bytes() == body and srv.ranges == [0, 70_000]  # continued where it stopped
+
+    class AlwaysShort(FakeServer):  # ignores Range and always stops early: never accepted, never fatal
+        def __call__(self, req, timeout=None):
+            r = super().__call__(req, timeout)
+            return r if req.full_url.endswith(".CHECKSUM") else FakeResponse(body[:1000], 200, length=len(body))
+    assert not fetch("https://x/a.zip", tmp_path / "c.zip", NoGate(), opener=AlwaysShort({"https://x/a.zip": body},
+                                                                                          checksums=checksums))
+    assert not (tmp_path / "c.zip").exists()
 
 
 # --- monthly file parser ------------------------------------------------------------------------------------------
@@ -310,20 +336,112 @@ def test_mark_backfill_retries_months_vision_has_not_published(tmp_path):
 
     published = {"2023-10": T0 - 40 * 24 * HOUR_MS}
     published.update({f"2023-09-{d:02d}": T0 - (80 - d) * 24 * HOUR_MS for d in range(1, 31)})  # dailies only
+    prev = (datetime.now(timezone.utc).replace(day=1) - timedelta(days=1)).strftime("%Y-%m")  # ended < 31 days ago
+    asked = []
 
     def fake_fetch(url, dest, gate):
         month = url.rsplit("-1m-", 1)[1].removesuffix(".zip")
+        asked.append(month)
         if month not in published:
             return False
         with open(dest, "wb") as f:
             f.write(mark_zip(published[month]))
         return True
 
-    inv, state = {"AAA": {"2023-09": 1, "2023-10": 1, "2023-11": 1}}, {}
+    inv, state = {"AAA": {"2023-08": 1, "2023-09": 1, "2023-10": 1, prev: 1}}, {}
     backfill.backfill_mark(tmp_path, ["AAA"], inv, NoGate(), state, fetch=fake_fetch)
-    assert state["mark"] == {"AAA": ["2023-09", "2023-10"]}  # September from its daily files; November not there yet
-    published["2023-11"] = T0
+    assert state["mark"] == {"AAA": ["2023-09", "2023-10"]}  # September from its daily files; last month not out yet
+    assert state["mark_missing"] == {"AAA": ["2023-08"]}  # ended long ago and Vision has nothing: given up
+    published[prev] = T0
+    asked.clear()
     backfill.backfill_mark(tmp_path, ["AAA"], inv, NoGate(), state, fetch=fake_fetch)
-    assert state["mark"] == {"AAA": ["2023-09", "2023-10", "2023-11"]}
+    assert state["mark"] == {"AAA": ["2023-09", "2023-10", prev]} and asked == [prev]
     m = backfill.futures.load_mark(tmp_path, backfill.VENUE, "AAA")
     assert len(m["ts"]) == 3 * 30 + 6 and m["high"].max() == 2.0
+
+
+def month_zip_fetch(rows):
+    def fake_fetch(url, dest, gate):
+        if "BBB" in url and rows.get("BBB") is None:
+            return False
+        sym = url.rsplit("/", 1)[1].split("-aggTrades-")[0]
+        with open(dest, "wb") as f:
+            f.write(agg_zip(rows[sym]))
+        return True
+    return fake_fetch
+
+
+def test_a_month_is_done_only_for_the_symbols_actually_imported(tmp_path):
+    inv = {"AAA": {"2023-11": 1}, "BBB": {"2023-11": 1}}
+    state = {}
+    backfill.backfill_trades(tmp_path, inv, ["AAA", "BBB"], NoGate(), state, budget=10**12, min_free=0,
+                             fetch=month_zip_fetch({"AAA": month_rows(300, 2, 1, T0)}))
+    assert state["trades"] == {"AAA": ["2023-11"]}  # BBB had no file: tried again next run
+
+
+def test_an_unreadable_history_hour_is_replaced_and_its_months_imported_again(tmp_path):
+    path = segment_path(tmp_path, backfill.HIST, T0)
+    os.makedirs(os.path.dirname(path))
+    with open(path, "wb") as f:
+        f.write(b"\0" * 4096)  # what a power cut can leave behind a rename
+    inv = {"AAA": {"2023-11": 1}, "BBB": {"2023-11": 1}}
+    state = {"trades": {"AAA": ["2023-11"]}}
+    backfill.backfill_trades(tmp_path, inv, ["BBB"], NoGate(), state, budget=10**12, min_free=0,
+                             fetch=month_zip_fetch({"BBB": month_rows(300, 2, 1, T0)}))
+    assert state["trades"]["BBB"] == ["2023-11"] and "2023-11" not in state["trades"]["AAA"]  # AAA: fetch again
+    assert len(hour_trades(tmp_path, backfill.HIST, T0)["BBB"]["agg_id"]) > 0
+
+
+def test_a_second_start_leaves_the_running_backfill_and_its_stop_file_alone(tmp_path):
+    meta = tmp_path / "meta"
+    meta.mkdir()
+    (meta / "backfill.pid").write_text(str(os.getppid()))  # a live process that is not this one
+    (meta / "backfill.stop").write_text("stop")
+    with pytest.raises(SystemExit):
+        backfill.run(tmp_path)
+    assert (meta / "backfill.stop").exists() and (meta / "backfill.pid").read_text() == str(os.getppid())
+
+
+def test_leftover_downloads_of_finished_months_are_removed_and_counted(tmp_path):
+    tmp = tmp_path / "meta" / "backfill-tmp"
+    tmp.mkdir(parents=True)
+    names = ["AAA-aggTrades-2023-11.zip", "AAA-aggTrades-2023-10.zip.part", "AAA-1m-2023-11.zip",
+             "AAA-1m-2023-11-05.zip.part", "BBB-aggTrades-2023-11.zip"]
+    for name in names:
+        (tmp / name).write_bytes(b"x" * 10)
+    assert backfill.card_bytes(tmp_path) == 50
+    backfill.clean_tmp(tmp_path, {"trades": {"AAA": ["2023-11"]}, "mark": {"AAA": ["2023-11"]}})
+    assert sorted(f.name for f in tmp.iterdir()) == ["AAA-aggTrades-2023-10.zip.part", "BBB-aggTrades-2023-11.zip"]
+
+
+def test_a_stale_stats_line_pauses_while_the_recorder_is_alive(tmp_path):
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "control").mkdir()
+    log = tmp_path / "logs" / "tgbot-A-1.log"
+    log.write_text("2026/12/01 17:34:51 1569 msg/s | feed lag p50=133ms p99=150ms | queue=0 | recorded=1 failed=0 "
+                   "gaps=0 reconnects=0 bad=0\n")
+    old = time.time() - 600
+    os.utime(log, (old, old))
+    assert backfill.recorder_signal(tmp_path) is None  # no recorder status at all: nothing to protect
+    status = tmp_path / "control" / "status-1.json"
+    status.write_text("{}")  # ...but a fresh status file means it runs and only its stats line is missing
+    sig = backfill.recorder_signal(tmp_path)
+    assert sig["stale"]
+    r = PauseRule()
+    assert "stats line" in r.update(sig, 0) and r.paused
+    os.utime(status, (old, old))
+    assert backfill.recorder_signal(tmp_path) is None
+
+
+def test_replay_refuses_a_combined_exchange_instead_of_replaying_nothing(tmp_path):
+    with pytest.raises(ValueError, match="tgbot.backtest"):
+        next(trade_stream(tmp_path, "ex+ex_hist"))
+
+
+def test_ui_does_not_cache_bars_from_history_that_the_backfill_rewrites(tmp_path):
+    write_pair(tmp_path)
+    api = Api(tmp_path)
+    req = {"exchange": "ex_hist", "symbol": "AAA", "kind": "tick", "size_mode": "threshold", "size": 2}
+    assert not api.bars(req)[1]["cached"] and not api.bars(req)[1]["cached"]
+    req["exchange"] = "ex"
+    assert not api.bars(req)[1]["cached"] and api.bars(req)[1]["cached"]  # live segments stay cacheable

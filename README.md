@@ -123,8 +123,14 @@ python -m tgbot.record qc --root E:\tgdata   # live recording vs Binance's histo
 - Progress is in `logs/backfill.log` (a line per month or group of symbols, and every 5 minutes). Finished work is
   kept in `meta/backfill-state.json`, `meta/backfill-funding.json` and the import manifest; a cut download resumes
   where it stopped. `meta/backfill.pid` holds the running process id.
-- Every file is checked against its published SHA-256. Each month's hour files are written once for all symbols of a
-  wave (about 30 s for 40 M trades).
+- Every file is checked against its published SHA-256 and its Content-Length (a short body resumes, it is never
+  kept); one that cannot be fetched intact is skipped, not counted as done, and asked for again on the next run. Each
+  month's hour files are written once for all symbols of a wave (about 30 s for 40 M trades).
+- Every file it writes is fsynced before its rename, so a power cut leaves the old or the new file. An hour file
+  that still cannot be read is replaced, and the months it held for other symbols are imported again. Mark months
+  that Vision never published (40 days after they ended) are not asked for again (`mark_missing` in the state).
+- A stale stats line pauses it too while `control/status-*.json` says the recorder runs. It also takes a margin
+  bracket snapshot (public endpoint, no API key). `tgbot.replay` refuses a `+` exchange: replay reads one source.
 
 Live and history as one: use the exchange `binance_futures+binance_futures_hist` (the UI lists it when both exist).
 Per symbol and hour it takes every trade once by agg_id; where both sources have a trade the live row wins (the first
