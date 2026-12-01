@@ -7,7 +7,7 @@ from tgbot.backtest.multileg import backtest_legs
 from tgbot.backtest.overfit import deflate_all, deflated_sharpe
 from tgbot.backtest.panel import Panel
 from tgbot.backtest.statarb import (
-    adf_t, eg_critical, fill_prices, join_days, pair_candidates, pairs_weights, pca_fit, pca_scores, pca_weights, run_trials, walk_forward,
+    _t975, adf_t, eg_critical, fill_prices, horizon_betas, join_days, load_days, pair_candidates, pairs_weights, pca_fit, pca_scores, pca_weights, run_trials, walk_forward,
 )
 
 DAY = 86_400_000
@@ -79,6 +79,9 @@ def test_cointegrated_pair_is_found_and_traded_profitably_before_costs():
     res = backtest_legs(t, [f"S{k}" for k in range(5)], np.exp(logp), w, fee_bps=0, slippage_bps=0)
     assert res.metrics["total_return"] > 0.01
     assert np.sign(w[:, 0]).tolist() == (-np.sign(w[:, 1])).tolist()  # always one leg long, one short
+    i, j, _, beta, _, _ = cands[0][0]  # first fold: $1 of i against $beta of j
+    held = np.flatnonzero(w[200:300, i]) + 200
+    np.testing.assert_allclose(w[held, j] / w[held, i], -beta)
 
 
 def test_pca_recovers_the_planted_residual_mean_reversion():
@@ -97,8 +100,8 @@ def test_pca_strategy_is_factor_neutral_and_profitable_before_costs():
     logp, _, f = factor_panel(n=1000)
     t = clock(len(logp))
     folds = walk_forward(t, 3, 1)
-    s, h = pca_scores(logp, folds, k=2, window=300)
-    w = pca_weights(s, h, folds, entry=1.25, exit=0.5)
+    s, h, sizes = pca_scores(logp, folds, k=2, window=300)
+    w = pca_weights(s, h, sizes, folds, entry=1.25, exit=0.5)
     assert not w[:300].any() and np.abs(w).sum(axis=1).max() <= 1 + 1e-9
     res = backtest_legs(t, [f"S{k}" for k in range(20)], np.exp(logp), w, fee_bps=0, slippage_bps=0)
     assert res.metrics["total_return"] > 0.005
@@ -141,6 +144,11 @@ def test_every_combination_counts_as_a_trial():
     assert rep["n_trials"] == len(rep["trials"]) == 5 and rep["returns"].shape[1] == 5
     assert [tr["strategy"] for tr in rep["trials"]] == ["pairs"] * 3 + ["pca"] * 2
     np.testing.assert_allclose([tr["dsr"] for tr in rep["trials"]], deflate_all(rep["returns"], 5))
+    np.testing.assert_allclose([tr["dsr_gross"] for tr in rep["trials"]], deflate_all(rep["returns_gross"], 5))
+    start = rep["start_row"]  # every metric on the trading span, the sample DSR and PBO use
+    assert [tr["bars"] for tr in rep["trials"]] == [400 - start] * 5
+    np.testing.assert_allclose([tr["psr"] for tr in rep["trials"]],
+                               [deflated_sharpe(r) for r in rep["returns"].T])
     assert {b["strategy"] for b in rep["baselines"]} == {"equal_weight"}  # no BTCUSDT here: no BTC hedge
     assert 0 <= rep["pbo"] <= 1
 
@@ -184,7 +192,7 @@ def test_gap_rows_never_open_or_close_a_position():
     cands = pair_candidates(logp, folds, returns=r)
     w = pairs_weights(logp, folds, cands, entry=2.0, exit=0.0, stop=40.0, n_pairs=1, returns=r)
     assert w[250].tolist() == w[249].tolist() and w[251].tolist() != w[250].tolist()
-    s, h = pca_scores(logp, folds, 2, 150, returns=r)
+    s, h, _ = pca_scores(logp, folds, 2, 150, returns=r)
     assert np.isnan(s[250]).all() and np.isfinite(s[251]).any()
 
 
@@ -194,8 +202,8 @@ def test_pca_fits_complete_rows_only_and_leaves_out_late_listings():
     t = clock(len(logp))
     folds = walk_forward(t, 3, 1)
     r = gap_returns(logp, [320, 321])
-    s, _ = pca_scores(logp, folds, 2, 200, returns=r)
-    assert np.isnan(s[300:400, 3]).all()  # not in the first fold's universe
+    s, _, sizes = pca_scores(logp, folds, 2, 200, returns=r)
+    assert np.isnan(s[300:400, 3]).all() and sizes[0] == 19  # not in the first fold's universe
     cols = [k for k in range(20) if k != 3]
     win = r[330 - 199:331][:, cols]
     np.testing.assert_allclose(s[330, cols], pca_fit(win[np.isfinite(win).all(axis=1)], 2)["s"], equal_nan=True)
@@ -228,3 +236,110 @@ def test_fill_prices_need_a_trade_soon_after_the_close_and_before_the_next_one()
     np.testing.assert_array_equal(fill_prices(p, max_delay_ms=100), [[1.1, math.nan],   # B: after the max delay
                                                                      [math.nan, 2.2],   # A: after the next close
                                                                      [3.1, math.nan]])  # B: no trade after the close
+
+
+def test_pca_sizing_does_not_look_at_later_rows():
+    """Two symbols that first get an s-score late in the fold must not shrink a position opened earlier: the scale
+    is the fold's universe, known when the fold starts."""
+    n, folds = 30, [(0, 5, 30)]
+    s = np.full((n, 4), np.nan)
+    s[5:, 0] = -2.0  # symbol 0 goes long at row 5
+    late = s.copy()
+    late[18:, 2:] = 0.0  # symbols 2 and 3 scored from row 18, inside the band
+    h = np.zeros((n, 4, 4))
+    w = pca_weights(s, h, [4], folds, 1.25, 0.5)
+    np.testing.assert_array_equal(pca_weights(late, h, [4], folds, 1.25, 0.5), w)
+    assert w[5, 0] == 0.25  # $1 out of a 4-symbol universe
+
+
+def test_pca_exit_is_one_sided():
+    """A long closes once s is back above -exit, it does not wait for |s| <= exit while s runs the other way."""
+    s = np.array([[-1.4], [1.0], [2.5], [2.5]])
+    w = pca_weights(s, np.zeros((4, 1, 1)), [1], [(0, 0, 4)], 1.25, 0.5)
+    assert w[:, 0].tolist() == [1, 0, -1, -1]
+
+
+def test_adf_lags_by_aic_keep_the_size_with_level_noise():
+    """Noise on the price levels (bid-ask bounce) makes the differences MA(1); one fixed lag then rejects unrelated
+    walks about 18% of the time at the 5% value. Lags chosen by AIC up to Schwert's maximum stay near 5-9%."""
+    rng = np.random.default_rng(10)
+    rejected = 0
+    for _ in range(300):
+        y, x = np.cumsum(rng.normal(size=(2, 300)), axis=1) + rng.normal(0, 1.0, (2, 300))
+        e = y - np.polyval(np.polyfit(x, y, 1), x)
+        rejected += adf_t(e) < eg_critical(300)
+    assert rejected / 300 <= 0.12
+
+
+def test_adf_skip_leaves_out_the_equations_that_use_a_skipped_difference():
+    rng = np.random.default_rng(11)
+    x = ou(rng, 200, 0.7, 1.0)
+    skip = np.zeros(199, dtype=bool)
+    skip[100] = True
+    dx = np.diff(x)
+    y, X = dx[1:], np.column_stack([x[1:-1], dx[:-1]])
+    keep = ~(skip[1:] | skip[:-1])  # equation m uses dx[m + 1] and dx[m]
+    coef, *_ = np.linalg.lstsq(X[keep], y[keep], rcond=None)
+    e = y[keep] - X[keep] @ coef
+    se = np.sqrt(e @ e / (keep.sum() - 2) * np.linalg.inv(X[keep].T @ X[keep])[0, 0])
+    assert adf_t(x, lags=1, skip=skip) == pytest.approx(coef[0] / se)
+    assert adf_t(x, lags=1, skip=np.zeros(199, dtype=bool)) == pytest.approx(adf_t(x, lags=1))
+
+
+def test_positions_are_closed_at_the_end_and_pay_for_it():
+    logp = coint_panel(seed=5, n=400)
+    rep = run_trials(clock(400), [f"S{k}" for k in range(5)], np.exp(logp), fee_bps=10, slippage_bps=0,
+                     pairs_grid={"entry": [1.5], "exit": [0.0], "stop": [4.0], "n_pairs": [1]})
+    ew = next(b for b in rep["baselines"] if b["strategy"] == "equal_weight")
+    assert ew["turnover"] > 1.5 and ew["fees"] > 15  # in and out: about 2x capital traded, 2 x 0.1% of it paid
+
+
+def test_run_trials_passes_fill_price_to_the_engine():
+    logp = coint_panel(seed=5, n=400)
+    rep = run_trials(clock(400), [f"S{k}" for k in range(5)], np.exp(logp), fill_price=np.full(logp.shape, np.nan),
+                     pairs_grid={"entry": [1.5], "exit": [0.0], "stop": [4.0], "n_pairs": [1]})
+    assert all(m["turnover"] == 0 for m in rep["trials"] + rep["baselines"])  # no fill price: nothing fills
+
+
+def test_horizon_betas_separate_a_lagged_response_and_drop_gap_buckets():
+    """y follows x with half of the response one bar late: the bar beta is 1, the Dimson beta and the 50-bar beta
+    about 1.5. A gap row drops its bucket at every horizon."""
+    rng = np.random.default_rng(12)
+    n = 5000
+    x = rng.normal(0, 0.01, n)
+    y = x + 0.5 * np.r_[0.0, x[:-1]] + rng.normal(0, 0.005, n)
+    y[7] = np.nan
+    bar, h10, h50, dim = horizon_betas(clock(n), y, x, (None, 10 * DT, 50 * DT), dimson_lags=2)
+    assert (h10["horizon"], h50["horizon"], dim["horizon"]) == ("144 min", "12 h", "bar, Dimson +-2")
+    assert bar["n"] == n - 1 and h10["n"] == n // 10 - 1 and h50["n"] == n // 50 - 1
+    assert bar["lo"] < 1.0 < bar["hi"] and dim["lo"] < 1.5 < dim["hi"] and bar["hi"] < dim["lo"]
+    assert h50["beta"] == pytest.approx(1.49, abs=0.1) and h50["se"] > dim["se"]
+    assert _t975(7) == pytest.approx(2.3646, abs=1e-3) and _t975(1000) == pytest.approx(1.9623, abs=1e-3)
+
+
+def test_load_days_takes_universe_and_clock_from_day_0_and_rebuilds_stale_cache(tmp_path, monkeypatch):
+    import tgbot.backtest.panel as panel_mod
+    calls = []
+
+    def fake_build(root, exchange, symbols=None, start_ms=None, end_ms=None, top=50, threshold=None,
+                   bars_per_day=None, **_):
+        calls.append((symbols, start_ms, end_ms, top, threshold, bars_per_day))
+        syms = symbols or ["AAA", "BBB"]
+        t = np.array([start_ms + 1, start_ms + 2], dtype=np.int64)
+        return Panel(t, list(syms), np.ones((2, 2)), np.zeros((2, 2)), np.ones((2, 2)), np.zeros((2, 2)),
+                     np.zeros(2, dtype=bool), threshold or 123.0)
+
+    monkeypatch.setattr(panel_mod, "build_panel", fake_build)
+    d0 = 20 * DAY
+    p = load_days(tmp_path, "ex", d0, d0 + 3 * DAY, 2, 10.0, str(tmp_path / "cache"))
+    assert calls == [(None, d0, d0 + DAY, 2, None, 10.0), (["AAA", "BBB"], d0 + DAY, d0 + 2 * DAY, 50, 123.0, None),
+                     (["AAA", "BBB"], d0 + 2 * DAY, d0 + 3 * DAY, 50, 123.0, None)]
+    assert p.symbols == ["AAA", "BBB"] and len(p.t_close) == 6
+    calls.clear()
+    load_days(tmp_path, "ex", d0, d0 + 3 * DAY, 2, 10.0, str(tmp_path / "cache"))
+    assert calls == []  # all cached
+    day1 = next((tmp_path / "cache").glob("*from*"))
+    Panel(np.array([1, 2]), ["AAA", "CCC"], np.ones((2, 2)), np.zeros((2, 2)), np.ones((2, 2)), np.zeros((2, 2)),
+          np.zeros(2, dtype=bool), 123.0).save(day1)  # a cached day of another universe
+    load_days(tmp_path, "ex", d0, d0 + 3 * DAY, 2, 10.0, str(tmp_path / "cache"))
+    assert len(calls) == 1 and calls[0][0] == ["AAA", "BBB"]  # only that day is rebuilt
