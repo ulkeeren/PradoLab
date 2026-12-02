@@ -102,13 +102,15 @@ class KlineFeed:
 class Loop:
     def __init__(self, ex, feed, strategy: str, params: dict, symbols: list[str], limits: Limits, target_vol: float,
                  out_dir: str, clock=time.time, side: str = "long_short", interval: str = "1m", lookback: int = 60,
-                 band: float = 0.25, min_notional: float = 10.0, flatten: bool = True):
+                 band: float = 0.25, min_notional: float = 10.0, flatten: bool = True, resolve_s: int = 30,
+                 sleep=time.sleep):
         self.ex, self.feed, self.symbols, self.lim, self.target_vol = ex, feed, symbols, limits, target_vol
         self.strategy, self.side, self.interval, self.lookback = STRATEGIES[strategy], side, interval, lookback
         self.params = self.strategy.resolve(params)  # a bad parameter fails here, not on the first bar
         self.band, self.min_notional, self.flatten, self.clock, self.dir = band, min_notional, flatten, clock, out_dir
         os.makedirs(out_dir, exist_ok=True)
         self.started, self.done, self.signals, self.orders, self.ack_ms = clock(), {}, {}, 0, None
+        self.unknown, self.resolve_s, self.sleep = None, resolve_s, sleep
         old = read_status(out_dir) or {}
         today = int(clock() // 86_400)
         same_day = old.get("day") == today
@@ -204,6 +206,7 @@ class Loop:
         except bn.ExecutionUnknown as e:
             self._event({"kind": "order", "symbol": s, "side": side, "qty": qty, "clientOrderId": cid,
                          "unknown": True, "error": str(e)})
+            self.unknown = (s, cid)
             raise Halt(f"order outcome unknown: {s} {side} {qty:g} clientOrderId {cid} ({e})") from None
         except bn.BinanceError as e:
             raise Halt(f"order rejected: {s} {side} {qty:g}: {type(e).__name__}: {e}") from None
@@ -216,6 +219,8 @@ class Loop:
     def halt(self, err: Halt) -> str:
         """Cancel this loop's open orders, flatten its symbols (reduce-only), record why. Returns the reason."""
         reason, notes = str(err), []
+        if self.unknown:  # first learn whether it executed: a flatten before it lands would leave its fill open
+            notes.append(self._resolve(*self.unknown))
         try:
             for o in self.ex.open_orders():
                 if o["symbol"] in self.symbols:
@@ -230,11 +235,32 @@ class Loop:
                         self.ex.place(r["symbol"], "SELL" if q > 0 else "BUY", abs(q), reduce_only=True)
             except bn.BinanceError as e:
                 notes.append(f"flatten failed, positions may be open: {type(e).__name__}: {e}")
+        try:
+            left = [r for r in self.ex.positions() if float(r["positionAmt"])]
+            mine = [f"{r['symbol']} {float(r['positionAmt']):g}" for r in left if r["symbol"] in self.symbols]
+            if mine:
+                notes.append("still open: " + ", ".join(mine))
+            self.view["positions"] = [{"symbol": r["symbol"], "qty": float(r["positionAmt"]),
+                                       "entry": float(r.get("entryPrice") or 0), "mark": float(r.get("markPrice") or 0),
+                                       "notional": abs(float(r["positionAmt"]) * float(r.get("markPrice") or 0)),
+                                       "upnl": float(r.get("unRealizedProfit") or 0)} for r in left]
+        except bn.BinanceError as e:
+            notes.append(f"positions unreadable after the halt: {type(e).__name__}")
         full = "; ".join([reason, *notes])
         self._event({"kind": "halt", "reason": full})
         self._write(state="halted", reason=full)
         log.error("halted: %s", full)
         return full
+
+    def _resolve(self, sym: str, cid: str) -> str:
+        """Ask for the order by clientOrderId once a second until the exchange knows it (an order still in flight is
+        "does not exist" at first), at most `resolve_s` times."""
+        for _ in range(self.resolve_s):
+            try:
+                return f"unknown order {cid} resolved: {self.ex.order(sym, client_id=cid)['status']}"
+            except bn.BinanceError:  # UnknownOrder while in flight, or the venue still unreachable
+                self.sleep(1)
+        return f"unknown order {cid} unresolved after {self.resolve_s} s"
 
     def run(self, tick_s: float = 2.0) -> str:
         try:

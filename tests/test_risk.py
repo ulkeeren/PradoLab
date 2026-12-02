@@ -46,7 +46,7 @@ class FakeEx:
 
     def __init__(self, equity=10_000.0):
         self.pos, self.equity, self.sent, self.fail, self.fail_account = {}, equity, [], None, None
-        self.cancelled = 0
+        self.cancelled, self.lookups, self.landing = 0, 0, None
 
     def place(self, symbol, side, quantity, reduce_only=False, **kw):
         self.sent.append((symbol, side, float(quantity), reduce_only, kw.get("newClientOrderId")))
@@ -65,6 +65,16 @@ class FakeEx:
             raise self.fail_account
         return {"totalMarginBalance": self.equity, "totalWalletBalance": self.equity, "totalUnrealizedProfit": 0.0,
                 "realizedPnl": 0.0, "fees": 0.0}
+
+    def order(self, symbol, order_id=None, client_id=None):
+        self.lookups += 1
+        if self.lookups < 3:  # the unknown order is still in flight: the exchange does not know it yet
+            raise bn.UnknownOrder(400, -2013, "Order does not exist.")
+        if self.landing:  # then it lands: an unknown outcome that did fill
+            sym, q = self.landing
+            self.pos[sym] = self.pos.get(sym, 0.0) + q
+            self.landing = None
+        return {"status": "FILLED", "clientOrderId": client_id}
 
     def open_orders(self, symbol=None):
         return [{"symbol": "BTCUSDT", "orderId": 99}]
@@ -213,6 +223,27 @@ def test_order_outcome_unknown_halts_with_client_id(tmp_path):
     with pytest.raises(Halt, match="order outcome unknown") as e:
         loop.step()
     assert ex.sent[0][4] in str(e.value)
+
+
+def test_unknown_order_is_resolved_before_the_flatten(tmp_path):
+    ex = FakeEx()
+    ex.fail = bn.ExecutionUnknown(0, -1007, "timeout")
+    loop, ex, feed, clock = make(tmp_path, ex=ex, sleep=lambda s: None)
+    with pytest.raises(Halt) as e:
+        loop.step()
+    ex.landing = ("BTCUSDT", ex.sent[0][2])  # the timed-out BUY filled after all
+    ex.fail = None
+    reason = loop.halt(e.value)
+    assert ex.lookups == 3 and ex.pos["BTCUSDT"] == pytest.approx(0), reason
+    assert "resolved: FILLED" in reason
+
+
+def test_halt_reports_what_is_still_open(tmp_path):
+    ex = FakeEx()
+    loop, ex, feed, clock = make(tmp_path, ex=ex, flatten=False)
+    loop.step()
+    reason = loop.halt(Halt("test"))
+    assert "still open: BTCUSDT" in reason and status(tmp_path)["positions"][0]["symbol"] == "BTCUSDT"
 
 
 def test_rejected_order_halts(tmp_path):
