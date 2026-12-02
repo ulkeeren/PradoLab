@@ -382,6 +382,32 @@ common yardsticks (lower is better; majority = the base rate, trained with the r
   unweighted, but its log loss by uniqueness is still above the base rate's (0.6913 vs 0.6897) and the holdout is
   worse (10 bets taken, 30% precision vs 29 bets, 55%).
 
+### Microstructure features (`tgbot/ml/micro.py`, AFML ch. 19)
+
+Every recorded trade says whether the buyer or the seller crossed the spread. `-s micro_window=w` (0 = off, at most
+100) adds five rolling estimates over the last w bars to the classifier's features:
+
+- `roll`: Roll's spread, 2 sqrt(-cov(r_t, r_{t-1})): trades bouncing between bid and ask make consecutive price
+  changes negatively correlated.
+- `cs`: the Corwin-Schultz spread from the high-low ranges of one and of two bars (two bars hold twice the
+  volatility but the spread once).
+- `kyle`: Kyle's lambda, the return per $1M of net aggressor buying (slope of the bar return on buy - sell dollars).
+- `amihud`: Amihud illiquidity, the mean |return| per $1M traded.
+- `vpin`: sum |buy - sell| / sum volume: the share of the flow that was one-sided (on dollar bars each bar is about
+  one volume bucket).
+- Order flow imbalance itself has been in the features since TG-17: `imb_1` and `imb_20`, (buy - sell) / (buy +
+  sell) over 1 and 20 bars.
+
+Real data (BTCUSDT dollar bars 9-30 Nov, window 50, same 17,853 samples with and without):
+- Log loss out of fold 0.6884 with vs 0.6889 without (base rate 0.6906; AUC 0.546 vs 0.537), but on the holdout
+  0.7039 vs 0.7001 (base 0.6979): the CV gain does not carry over. The strategy trades more (785 vs 631 trades) and
+  loses more after costs (-52% vs -43% in development). PBO across the two 11%, DSR 0% (45 tries on these data).
+- Which features say something, on two common yardsticks: permutation importance (out-of-fold log loss increase
+  when shuffled) ranks `kyle` 0.0015, `roll` 0.0012, `amihud` 0.0007, `cs` 0.0001 and `vpin` -0.0001 (vol_100 0.0017
+  and ma_100 0.0018 for scale). Alone, as a score against the label, `amihud` has AUC 0.523, second only to vol_100
+  (0.527); `roll` 0.487, `cs` 0.509, `vpin` 0.506, `kyle` 0.495. On dollar bars Amihud is mostly volatility (|return|
+  per a fixed dollar amount); VPIN carries nothing here.
+
 ## Cross-sectional panel (common dollar-bar clock)
 
 Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their
