@@ -223,26 +223,41 @@ overconfident, and CV scores come out optimistic.
   no bar). `dataset` prints it, and the ML tab shows it as a card.
 - `--weights uniqueness`: each sample weighs its uniqueness. `return`: |sum of its bars' returns, each split among
   the open labels| (big, rarely shared moves count most). `seqboot`: each training set is a sequential bootstrap
-  (draws favour samples overlapping the drawn ones least), scored by uniqueness. `-s decay=x`: linear time decay
-  over cumulative uniqueness, 1 for the newest; x = 1 none, x < 0 drops the oldest |x| share. Weights have mean 1, so
-  `min_child_weight` keeps its meaning. Meta-labeling computes them per instrument.
-- Weights enter training (boosters, both baselines, the early-stopping validation) and every CV, out-of-fold and
-  holdout score. MLflow logs `weights` / `decay` as params and the mean uniqueness and effective sample size
+  (draws favour samples overlapping the drawn ones least; each fold has its own seeded draw). `-s decay=x`: linear
+  time decay over cumulative uniqueness, 1 for the newest; x = 1 none, x < 0 drops the oldest |x| share. The decay
+  and the scaling to mean 1 are applied within each training set, so `min_child_weight` keeps its meaning and no
+  later sample (holdout included) shapes an earlier model's weights. Meta-labeling weighs and bootstraps per
+  instrument.
+- The weights change training only: the boosters, both baselines and the early-stopping block. Every run, whatever
+  its weighting, is scored the same two ways, so weightings compare on one yardstick: unweighted (`cv_*`,
+  `holdout_*`, as before; also the Optuna objective) and by uniqueness (`cv_*_u`, `holdout_*_u`). MLflow logs
+  `weights` / `decay` as params and the mean uniqueness and the training weights' effective sample size
   ((sum w)^2 / sum w^2) as metrics.
 - A weighting is a model choice: weighted and unweighted runs on the same data share one DSR family. `train` with
   several weightings (or models) logs the PBO across that command's runs on each of them. Meta runs with several
   weightings count each as trials of the run (DSR and PBO). A study keeps one weighting.
 
-Real data (BTCUSDT dollar bars 9-30 Nov, xgboost defaults, 20-bar labels; Dec 2026): the mean uniqueness is 0.068,
-so each label shares its bars with ~15 others and only ~1,200 of 17,853 labels are independent. Uniqueness weights come
-out nearly even (effective size 16,480), so weighting changes little:
-- CV log loss: unweighted 0.6889 vs majority 0.6906 (a small edge); weighted 0.6909-0.6915 vs 0.6908-0.6915 (none).
-  This is what the weights are for: the unweighted CV edge was the overlap counting the same moves again. CV AUC
-  0.530-0.549 for all four. Holdout: every model is worse than the majority baseline.
-- After costs every weighting loses more than unweighted (dev -65% to -70% vs -43%): the weighted models trade about
-  twice as often. PBO across the four is 0%: the ranking is stable (unweighted least bad), not profitable. DSR <= 3%.
-- Meta-labeling (SMA 10/30, label "profit"): uniqueness weights give a CV AUC of 0.554 vs 0.547 but no precision gain
-  (43.2% = the base rate) and a worse holdout (10 bets, 30% precision).
+Real data (BTCUSDT dollar bars 9-30 Nov, xgboost defaults, 20-bar labels; Dec 2026). The mean uniqueness is 0.068:
+each label shares its bars with ~15 others, so only ~1,200 of 17,853 labels are independent. Log loss on the two
+common yardsticks (lower is better; majority = the base rate, trained with the run's weights):
+
+| training weights | CV unweighted (majority) | CV by uniqueness (majority) | holdout unweighted (majority) |
+|---|---|---|---|
+| none | 0.6889 (0.6906) | 0.6890 (0.6907) | 0.7001 (0.6979) |
+| uniqueness | 0.6912 (0.6906) | 0.6905 (0.6908) | 0.6999 (0.6977) |
+| return | 0.6922 (0.6906) | 0.6920 (0.6907) | 0.7122 (0.6963) |
+| seqboot | 0.6893 (0.6905) | 0.6882 (0.6905) | 0.6984 (0.6974) |
+
+- The unweighted model keeps its small CV edge on both yardsticks. Weighting by uniqueness or by return made the
+  model worse; the sequential bootstrap is about as good as no weights (a little better by uniqueness). The gaps are
+  0.001-0.003: noise-sized. On the holdout no model beats the base rate.
+- (An earlier version of this section said weighting removed a false edge: it compared each run on its own weights,
+  i.e. on different yardsticks. It did not.)
+- After costs the weighted models trade about twice as often and lose more (development -65% to -68% vs -43%). PBO
+  across the four is 0% (a stable ranking, unweighted least bad, not a profitable one); DSR 0% (38 tries on these data).
+- Meta-labeling (SMA 10/30, label "profit"): with uniqueness weights the meta model's CV AUC is 0.560 vs 0.547
+  unweighted, but its log loss by uniqueness is still above the base rate's (0.6913 vs 0.6897) and the holdout is
+  worse (10 bets taken, 30% precision vs 29 bets, 55%).
 
 ## Cross-sectional panel (common dollar-bar clock)
 
