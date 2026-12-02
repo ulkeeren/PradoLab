@@ -375,6 +375,16 @@ curves after costs and a histogram of bet sizes.
   return after and before costs, Sharpe, and the Deflated Sharpe counting every trial on the same data and label
   settings across runs (MLflow child runs `meta_trial`, grouped by a data fingerprint); PBO across the run's trials.
 
+Real data (Dec 2026, after costs, xgboost, pt = sl = 1):
+- BTCUSDT dollar bars, 9-30 Nov (17,973 bars), SMA cross 10/30 and z-score 50/2, 20-bar barrier: both primaries lose
+  (development -53% and -32%). With the strict label only 24-29% of bets win and the meta model almost never says
+  p > 0.5, so "filter" and "sized" take next to nothing. With `--label profit` (37-44% win) the SMA meta filter keeps
+  151 of 590 development bets: precision 45.7% vs 43.2%, recall 27%, -17% instead of -53%, mostly because it trades
+  less. Holdout: 29 of 84 bets, +1.4% vs -1.5%. Meta AUC 0.55 in CV and 0.46 on the holdout; no DSR above 5%.
+- TG-8 panel, 7-18 Oct, 50-row barrier: the pair rules give too few bets for a second model (13 for the best pair,
+  89 for five pairs at entry 1.5) and are skipped. PCA residuals give ~800 bets; the meta model has no skill (CV AUC
+  0.43-0.51) and takes almost nothing. The best DSR is 29% (PCA k=1 alone, holdout): not evidence of an edge.
+
 ## Record and replay
 
 ```bash

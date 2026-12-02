@@ -86,7 +86,7 @@ function renderMlForm() {
 }
 
 function setMlBusy(busy, kind = null) {
-  if (mlState.mode === 'meta') { $('meta_run').disabled = busy || ML.missing.length > 0; return; }
+  if (mlState.mode === 'meta') { if ($('meta_run')) $('meta_run').disabled = busy || ML.missing.length > 0; return; }
   $('ml_train').disabled = busy || ML.missing.length > 0;
   $('ml_tune').disabled = busy || ML.missing.length > 0;
   $('ml_stop').hidden = !(busy && kind === 'tune');  // a training run has no point to stop at
@@ -110,6 +110,7 @@ async function mlInit() {
   document.body.classList.toggle('meta', mlState.mode === 'meta');
   try {
     ML = await api('/api/ml/meta');
+    await APP_READY;
   } catch (e) {
     mlStatus(`Server not reachable: ${e.message}`, true);
     return;
@@ -179,7 +180,7 @@ async function pollJob(id) {
       const what = j.kind === 'tune' ? `Study ${j.study || `${j.experiment}-${j.model}`}`
         : j.kind === 'meta' ? `Meta-labeling ${j.experiment} (${j.model})` : `Training ${j.model} (${j.experiment})`;
       setMlBusy(true, j.kind);
-      $('ml_stop').disabled = j.stopping;
+      if ($('ml_stop')) $('ml_stop').disabled = j.stopping; // not in the meta-labeling form
       $('ml_job').innerHTML = `<div class="progress"><i style="width:${(j.progress * 100).toFixed(0)}%"></i></div>`;
       mlStatus(`${what}: ${j.message}${j.stopping ? ' · stopping after this trial' : ''} · ${Math.round(j.seconds)} s`);
       if (j.state === 'done' && j.kind === 'meta') {

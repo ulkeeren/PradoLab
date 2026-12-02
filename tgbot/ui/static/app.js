@@ -588,4 +588,4 @@ async function init() {
   else setStatus('Pick a symbol.');
 }
 
-init();
+const APP_READY = init(); // ml.js waits for META (the strategy list) before drawing its forms

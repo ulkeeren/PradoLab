@@ -53,6 +53,11 @@ function setMlMode(mode) {
 
 // ---------------------------------------------------------------------------------------------------- form
 function renderMetaForm() {
+  if (!META) { // app.js could not reach /api/meta
+    $('ml_form').innerHTML = `${modeSwitch()}<p class="hint">The strategy list did not load: reload the page.</p>`;
+    bindModes();
+    return;
+  }
   const ms = mlState.meta || (mlState.meta = { family: 'rule', strategy: 'sma_cross', params: {}, top: 40, every: 5, step: 0 });
   ms.label_rule = ms.label_rule || 'take';
   const fam = ms.family;
