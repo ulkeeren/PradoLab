@@ -30,6 +30,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from .store import atomic_write
+
 log = logging.getLogger("tgbot.record")
 
 REST = "https://fapi.binance.com"
@@ -42,7 +44,7 @@ MARK_SCHEMA = pa.schema([("ts", pa.int64()), ("open", pa.float64()), ("high", pa
 
 
 def venue(exchange: str) -> str:
-    return exchange.removesuffix("_hist")
+    return exchange.split("+")[0].removesuffix("_hist")  # "binance_futures+binance_futures_hist" reads both
 
 
 def futures_dir(root, exchange: str) -> str:
@@ -91,8 +93,11 @@ def _merge(path: str, new: pa.Table, keys: list[str], schema: pa.Schema) -> int:
         first[1:] = np.any([c[order][1:] != c[order][:-1] for c in cols], axis=0)
         t = t.take(pa.array(order[first]))
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    pq.write_table(t, path + ".tmp", compression="zstd")
-    os.replace(path + ".tmp", path)
+    # delta ints + byte-stream-split floats: 1m mark candles take ~40% less space than plain zstd
+    enc = {f.name: "DELTA_BINARY_PACKED" if pa.types.is_integer(f.type) else "BYTE_STREAM_SPLIT"
+           for f in schema if pa.types.is_integer(f.type) or pa.types.is_floating(f.type)}
+    atomic_write(path, lambda fh: pq.write_table(t, fh, compression="zstd", column_encoding=enc,
+                                                  use_dictionary=[f.name for f in schema if f.name not in enc]))
     return len(t)
 
 
@@ -257,9 +262,7 @@ def store_brackets(root, exchange: str, brackets: list[dict]) -> str | None:
         return None
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, f"brackets-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json")
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(current, f, ensure_ascii=False)
-    os.replace(path + ".tmp", path)
+    atomic_write(path, lambda fh: fh.write(json.dumps(current, ensure_ascii=False).encode("utf-8")))
     return path
 
 

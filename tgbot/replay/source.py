@@ -62,6 +62,9 @@ def trade_stream(root, exchange, symbols=None, start_ms=None, end_ms=None, stats
 
     start_ms/end_ms are a half-open ms interval; None means the oldest/newest recorded hour.
     """
+    if "+" in exchange:
+        raise ValueError(f"{exchange}: replay reads one exchange; live and history as one are read by "
+                         "tgbot.backtest.data")
     stats = stats if stats is not None else SourceStats()
     symbols = {s.upper() for s in symbols} if symbols else None
     first, last = _recorded_bounds(root, exchange)
@@ -89,15 +92,25 @@ def trade_stream(root, exchange, symbols=None, start_ms=None, end_ms=None, stats
 
 def _recorded_bounds(root, exchange) -> tuple[int, int]:
     """(start of the oldest, end of the newest) recorded hour, segment or WAL; (0, 0) if nothing is recorded."""
+    if "+" in exchange:  # several sources read as one (tgbot.backtest.data)
+        b = [x for x in (_recorded_bounds(root, e) for e in exchange.split("+")) if x[1]]
+        return (min(x[0] for x in b), max(x[1] for x in b)) if b else (0, 0)
     pat = re.compile(r"date=(\d{4}-\d\d-\d\d)[\\/]hour=(\d\d)")
     first, last = None, 0
     for kind in ("trades", "wal"):
-        for dirpath, _, files in os.walk(os.path.join(root, kind, f"exchange={exchange}")):
-            for fn in files:
-                m = pat.search(os.path.join(dirpath, fn))
-                if m:
-                    dt = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H").replace(tzinfo=timezone.utc)
-                    ms = int(dt.timestamp() * 1000)
-                    first = ms if first is None else min(first, ms)
-                    last = max(last, ms + HOUR_MS)
+        base = os.path.join(root, kind, f"exchange={exchange}")
+        days = sorted(d for d in os.listdir(base) if d.startswith("date=")) if os.path.isdir(base) else []
+        for ordered in (days, days[::-1]):  # only the oldest and newest day with files: years of history stay fast
+            for day in ordered:
+                hours = []
+                for dirpath, _, files in os.walk(os.path.join(base, day)):
+                    for fn in files:
+                        m = pat.search(os.path.join(dirpath, fn))
+                        if m:
+                            dt = datetime.strptime(f"{m.group(1)} {m.group(2)}", "%Y-%m-%d %H")
+                            hours.append(int(dt.replace(tzinfo=timezone.utc).timestamp() * 1000))
+                if hours:
+                    first = min(hours) if first is None else min(first, min(hours))
+                    last = max(last, max(hours) + HOUR_MS)
+                    break
     return first or 0, last

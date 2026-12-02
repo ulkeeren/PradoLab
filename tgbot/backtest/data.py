@@ -125,7 +125,8 @@ class LoadStats:
 
     @property
     def from_segments_only(self) -> bool:
-        """Segments are immutable, so bars built only from them can be cached."""
+        """Recorded segments are immutable, so bars built only from them can be cached (imported history is not:
+        `tgbot.record.backfill` rewrites its hours while it runs)."""
         return self.wal_hours == 0
 
 
@@ -133,8 +134,11 @@ def hour_trades(root, exchange, hour_ms, symbols=None, start_ms=None, end_ms=Non
                 columns=TRADE_COLS):
     """One recorded hour as {SYMBOL: numpy columns in replay order (ts, agg_id)}; None when the hour was not
     recorded. `symbols` = None reads every symbol of the hour. `columns` limits the trade columns read (less memory);
-    agg_id and ts are always included, they set the order."""
+    agg_id and ts are always included, they set the order. An exchange like "binance_futures+binance_futures_hist"
+    reads several sources as one (see `_union_hour`)."""
     stats = stats if stats is not None else LoadStats()
+    if "+" in exchange:
+        return _union_hour(root, exchange.split("+"), hour_ms, symbols, start_ms, end_ms, stats, columns)
     read = [c for c in TRADE_COLS if c in columns or c in ("agg_id", "ts")]
     seg = segment_path(root, exchange, hour_ms)
     if os.path.exists(seg):
@@ -169,6 +173,38 @@ def hour_trades(root, exchange, hour_ms, symbols=None, start_ms=None, end_ms=Non
     cuts = np.flatnonzero(np.diff(codes)) + 1
     return {names[codes[a]]: {c: v[a:b] for c, v in cols.items()}
             for a, b in zip(np.r_[0, cuts], np.r_[cuts, len(codes)]) if b > a}
+
+
+def _union_hour(root, sources, hour_ms, symbols, start_ms, end_ms, stats: LoadStats, columns=TRADE_COLS):
+    """One hour from several sources: per symbol, every agg_id once; where sources overlap the first listed one wins.
+
+    Live first, history second ("binance_futures+binance_futures_hist") keeps every trade the recorder saw exactly
+    as it saw it, and Binance's history fills in the trades the recorder missed (agg ids are the same in both).
+    History first ("binance_futures_hist+binance_futures") takes Binance's final aggregates instead: right at a
+    disconnect the live feed can hold an aggregate that later grew (717 of 368 M trades in Oct-Nov 2026, see `qc`).
+    """
+    out, found = {}, False
+    for ex in sources:
+        st = LoadStats()
+        groups = hour_trades(root, ex, hour_ms, symbols, start_ms, end_ms, st, columns)
+        stats.segments += st.segments
+        stats.wal_hours += st.wal_hours
+        if groups is None:
+            continue
+        found = True
+        for symbol, c in groups.items():
+            have = out.get(symbol)
+            new = None if have is None else ~np.isin(c["agg_id"], have["agg_id"])
+            if have is None:
+                out[symbol] = c
+            elif new.any():
+                both = {k: np.concatenate([have[k], c[k][new]]) for k in have}
+                order = np.lexsort((both["agg_id"], both["ts"]))
+                out[symbol] = {k: v[order] for k, v in both.items()}
+    if not found:
+        stats.missing_hours.append(hour_ms)
+        return None
+    return out
 
 
 def iter_trades(root, exchange, symbols=None, start_ms=None, end_ms=None, stats: LoadStats | None = None,
@@ -303,17 +339,21 @@ def load_bars(root, exchange, symbol, start_ms=None, end_ms=None, kind="dollar",
 
 
 def exchanges(root) -> list[str]:
-    """Exchange ids that have recorded or imported data under `root`."""
+    """Exchange ids that have recorded or imported data under `root`, plus "<id>+<id>_hist" (live and imported
+    history read as one) when both exist."""
     out = set()
     for kind in ("trades", "wal"):
         for d in glob.glob(os.path.join(root, kind, "exchange=*")):
             out.add(os.path.basename(d).split("=", 1)[1])
+    out |= {f"{e.removesuffix('_hist')}+{e}" for e in out if e.endswith("_hist") and e.removesuffix("_hist") in out}
     return sorted(out)
 
 
 def recorded_symbols(root, exchange) -> list[str]:
     """Symbols to offer for an exchange: the import manifest, else the newest saved thresholds, else the newest
     segment's symbols."""
+    if "+" in exchange:
+        return sorted(set().union(*(recorded_symbols(root, e) for e in exchange.split("+"))))
     meta = os.path.join(root, "meta", f"exchange={exchange}")
     manifest = os.path.join(meta, "imported.json")
     if os.path.exists(manifest):

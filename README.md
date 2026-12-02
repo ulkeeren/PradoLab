@@ -128,6 +128,62 @@ python -m tgbot.record vision --root E:\tgdata --symbols BTCUSDT,ETHUSDT --start
 python -m tgbot.backtest --root E:\tgdata --exchange binance_futures_hist --symbol BTCUSDT --strategy donchian
 ```
 
+### Years of history (backfill)
+
+`tgbot/record/backfill.py` fills the research lab with years of data from data.binance.vision, delisted symbols
+included (it lists every symbol Vision has, not today's exchangeInfo):
+
+- funding: every settlement since Sep 2019 (REST, all symbols in one paged call) -> `futures/.../funding.parquet`;
+- 1-minute mark prices: Vision's monthly files for every symbol (daily files for a finished month whose monthly file
+  is not out yet, ~9 days after it ends), REST for the current month -> `futures/.../mark_1m/`;
+- aggTrades: Vision's monthly files -> `trades/exchange=binance_futures_hist`. Symbols are ranked by the total size of
+  their files (about their number of trades over their life). Wave 1 = the top 20 over their whole history, wave 2 =
+  ranks 21-100, newest month first, until the disk budget (300 GB for all of it, and always 200 GB left free on the
+  drive). Wave 1's months that the live recording also covers go first, so `qc` can run early. Daily files cover
+  the current month.
+
+```bash
+pythonw -m tgbot.record backfill --root E:\tgdata --log-file E:\tgdata\logs\backfill.log   # detached, resumable
+echo stop > E:\tgdata\meta\backfill.stop     # clean stop at the next chunk; start the same command to resume
+python -m tgbot.record coverage --root E:\tgdata --symbols BTCUSDT,ETHUSDT   # first/last/missing days, disk use
+python -m tgbot.record qc --root E:\tgdata   # live recording vs Binance's history on the days both have
+```
+
+- It protects the live recorder: all downloads share one token bucket (`--rate-mbit 20`), the process runs at below
+  normal priority, and it pauses while the recorder's newest `logs/tgbot-*.log` line shows feed lag p99 above 2 s or
+  more gaps or reconnects than the last reading, resuming after 3 quiet minutes. Every pause is logged.
+- The average rate alone is not enough: with Windows' autotuned TCP windows, six parallel downloads at 20 Mbit/s on
+  average still arrived in line-rate bursts and pushed the recorder's feed lag p99 to 4-7 s. Each download connection
+  now has a 128 KB receive buffer (so at most that much per connection is ever in flight) and is kept alive between
+  files; with that the lag stays at its normal ~130 ms (p99 under ~0.5 s).
+- Disk too: `E:` is a USB hard disk that also holds the recorder's WAL. Rewriting hundreds of mark files in a row
+  pushed the recorder's write queue from its usual <250 to 20,000. The backfill now runs in Windows background mode
+  (low I/O priority), pauses while the recorder's `queue=` is above 5000 (it holds 131,072; spikes of a few thousand
+  during merges were harmless), and its Parquet merges wait at the same gate as the downloads.
+- Progress is in `logs/backfill.log` (a line per month or group of symbols, and every 5 minutes). Finished work is
+  kept in `meta/backfill-state.json`, `meta/backfill-funding.json` and the import manifest; a cut download resumes
+  where it stopped. `meta/backfill.pid` holds the running process id.
+- Every file is checked against its published SHA-256 and its Content-Length (a short body resumes, it is never
+  kept); one that cannot be fetched intact is skipped, not counted as done, and asked for again on the next run. Each
+  month's hour files are written once for all symbols of a wave (about 30 s for 40 M trades).
+- Every file it writes is fsynced before its rename, so a power cut leaves the old or the new file. An hour file
+  that still cannot be read is replaced, and the months it held for other symbols are imported again. Mark months
+  that Vision never published (40 days after they ended) are not asked for again (`mark_missing` in the state).
+- A stale stats line pauses it too while `control/status-*.json` says the recorder runs. It also takes a margin
+  bracket snapshot (public endpoint, no API key). `tgbot.replay` refuses a `+` exchange: replay reads one source.
+
+Live and history as one: use the exchange `binance_futures+binance_futures_hist` (the UI lists it when both exist).
+Per symbol and hour it takes every trade once by agg_id; where both sources have a trade the live row wins (the first
+listed source wins), and the history fills the trades the recorder missed. Live first is the default because it is
+what the live pipeline saw; `binance_futures_hist+binance_futures` prefers Binance's final aggregates instead (they
+differ only in qty/last_id of an aggregate the live feed caught before Binance's final record: 717 of 368 M trades
+over Oct 6-Nov 30 2026, 673 of them in one hour). Funding and mark prices come from the `binance_futures` venue
+either way.
+
+What `qc` found for the top 20 symbols over Oct 6-Nov 30 2026: the recorder missed 1.5% of the trades (5.7 M of
+374 M) in short gaps on 36 days, plus 47 hours with no live data at all (Oct 7, Nov 11, Nov 21, Nov 25 ...). It has
+no trade Binance lacks, and prices, times and sides match everywhere. Full report: `meta/backfill-qc.json`.
+
 ## Gradient boosting (ML tab)
 
 XGBoost and LightGBM classifiers on our own bars, for learning and for research. They need packages the live recorder

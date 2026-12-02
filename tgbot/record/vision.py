@@ -25,7 +25,7 @@ import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
-from .store import SCHEMA, WRITE_OPTS, segment_path
+from .store import SCHEMA, WRITE_OPTS, atomic_write, segment_path
 from .wal import HOUR_MS
 
 log = logging.getLogger("tgbot.record")
@@ -70,39 +70,67 @@ def download_day(symbol: str, day: date) -> bytes | None:
     return data
 
 
-def parse_day(zip_bytes: bytes) -> pa.Table:
-    """Daily zip -> table of SCHEMA's columns minus symbol, ts in ms, sorted by agg_id without duplicates."""
-    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as z:
-        raw = z.read(z.namelist()[0])
-    types = {"agg_id": pa.int64(), "price": pa.float64(), "qty": pa.float64(), "first_id": pa.int64(),
+CSV_TYPES = {"agg_id": pa.int64(), "price": pa.float64(), "qty": pa.float64(), "first_id": pa.int64(),
              "last_id": pa.int64(), "ts": pa.int64(), "is_sell": pa.bool_()}
-    t = pacsv.read_csv(
-        io.BytesIO(raw),
-        read_options=pacsv.ReadOptions(column_names=CSV_COLS, skip_rows=0 if raw[:1].isdigit() else 1),  # header?
-        convert_options=pacsv.ConvertOptions(column_types=types),
-    )
+
+
+def to_millis(t: pa.Table) -> pa.Table:
     if len(t) and pc.max(t["ts"]).as_py() > 10**14:  # microsecond timestamps
         t = t.set_column(CSV_COLS.index("ts"), "ts", pc.divide(t["ts"], 1000))
+    return t
+
+
+def dedupe(t: pa.Table) -> pa.Table:
+    """Sorted by agg_id, each trade once."""
     _, first = np.unique(t["agg_id"].to_numpy(), return_index=True)
     return t.take(pa.array(first))
 
 
+def parse_day(zip_bytes: bytes) -> pa.Table:
+    """Daily zip -> table of SCHEMA's columns minus symbol, ts in ms, sorted by agg_id without duplicates."""
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as z:
+        raw = z.read(z.namelist()[0])
+    t = pacsv.read_csv(
+        io.BytesIO(raw),
+        read_options=pacsv.ReadOptions(column_names=CSV_COLS, skip_rows=0 if raw[:1].isdigit() else 1),  # header?
+        convert_options=pacsv.ConvertOptions(column_types=CSV_TYPES),
+    )
+    return dedupe(to_millis(t))
+
+
+class CorruptSegment(Exception):
+    """An existing segment cannot be read (e.g. zero bytes after a power cut); its other symbols' rows are lost."""
+
+    def __init__(self, path):
+        super().__init__(path)
+        self.path = path
+
+
+def write_hour(root, hour_ms: int, parts: dict[str, pa.Table], exchange: str = EXCHANGE) -> int:
+    """Put these symbols' trades (CSV_COLS tables) into the hour's segment, replacing their previous rows there;
+    returns how many bytes the segment grew. Raises CorruptSegment when the existing segment cannot be read."""
+    t = pa.concat_tables([p.add_column(0, "symbol", pa.array([s] * len(p), pa.string())).select(SCHEMA.names).cast(SCHEMA)
+                          for s, p in parts.items()])
+    path = segment_path(root, exchange, hour_ms)
+    before = os.path.getsize(path) if os.path.exists(path) else 0
+    if before:
+        try:
+            old = pq.read_table(path).cast(SCHEMA)
+        except (OSError, pa.ArrowException) as e:
+            raise CorruptSegment(path) from e
+        t = pa.concat_tables([old.filter(pc.invert(pc.is_in(old["symbol"], pa.array(list(parts), pa.string())))), t])
+    t = t.sort_by([("symbol", "ascending"), ("agg_id", "ascending")])
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    atomic_write(path, lambda fh: pq.write_table(t, fh, **WRITE_OPTS))
+    return os.path.getsize(path) - before
+
+
 def write_day(root, symbol: str, day: pa.Table, exchange: str = EXCHANGE) -> int:
     """Merge one symbol's trades into the hourly segments they fall in, replacing that symbol's previous rows."""
-    t = day.add_column(0, "symbol", pa.array([symbol] * len(day), pa.string())).select(SCHEMA.names).cast(SCHEMA)
-    hours = t["ts"].to_numpy() // HOUR_MS * HOUR_MS
+    hours = day["ts"].to_numpy() // HOUR_MS * HOUR_MS
     for h in np.unique(hours):
-        part = t.filter(pa.array(hours == h))
-        path = segment_path(root, exchange, int(h))
-        if os.path.exists(path):
-            old = pq.read_table(path).cast(SCHEMA)
-            part = pa.concat_tables([old.filter(pc.not_equal(old["symbol"], symbol)), part])
-        part = part.sort_by([("symbol", "ascending"), ("agg_id", "ascending")])
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        pq.write_table(part, tmp, **WRITE_OPTS)
-        os.replace(tmp, path)
-    return len(t)
+        write_hour(root, int(h), {symbol: day.filter(pa.array(hours == h))}, exchange)
+    return len(day)
 
 
 def manifest_path(root, exchange: str = EXCHANGE) -> str:
@@ -120,9 +148,7 @@ def load_manifest(root, exchange: str = EXCHANGE) -> dict[str, list[str]]:
 def _save_manifest(root, exchange: str, manifest: dict):
     path = manifest_path(root, exchange)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=0, sort_keys=True)
-    os.replace(path + ".tmp", path)
+    atomic_write(path, lambda fh: fh.write(json.dumps(manifest, indent=0, sort_keys=True).encode("utf-8")))
 
 
 def import_days(root, symbols: list[str], start: date, end: date, exchange: str = EXCHANGE, force: bool = False,
