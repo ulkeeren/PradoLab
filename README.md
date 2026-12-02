@@ -498,6 +498,82 @@ Real data (Dec 2026, after costs, xgboost, pt = sl = 1):
   89 for five pairs at entry 1.5) and are skipped. PCA residuals give ~800 bets; the meta model has no skill (CV AUC
   0.43-0.51) and takes almost nothing. The best DSR is 29% (PCA k=1 alone, holdout): not evidence of an edge.
 
+## Paper trading
+
+A local mock of Binance USDT-M futures: orders over a local HTTP API (Binance REST paths and field names, so a testnet
+client can replace it later), filled against live public market data. No API key; nothing goes to Binance but public
+websocket subscriptions, and only for symbols with open orders or positions.
+
+```bash
+python -m tgbot.paper serve --root E:\tgdata --balance 10000       # http://127.0.0.1:8060; --taker-bps 5 --maker-bps 2
+python -m tgbot.paper order BTCUSDT BUY 0.002                       # market
+python -m tgbot.paper order BTCUSDT SELL 0.002 --price 95000        # limit (GTC); --reduce-only on any type
+python -m tgbot.paper order BTCUSDT BUY 0.002 --callback-rate 0.5 --activation-price 58000   # trailing stop
+python -m tgbot.paper orders [--all] | positions | account | fills [--symbol BTCUSDT]
+python -m tgbot.paper cancel BTCUSDT 7
+python -m tgbot.paper leverage BTCUSDT 10                           # default 20x
+python -m tgbot.paper margin BTCUSDT isolated                       # or cross (default); only while flat
+```
+
+- Market orders walk the live `depth20@100ms` book: the fill price is the VWAP of the levels taken, `slippage` is that
+  against the best price at arrival (USDT). An order larger than the 20 visible levels is **rejected whole**: we cannot
+  price what we cannot see. On BTCUSDT those levels span only a few dollars and one side often holds under 1 BTC.
+- Limit orders take the book as taker up to their price, the rest rests. A limit priced past the last visible level
+  must fit in the visible levels (else rejected whole, like a market order). A resting order fills as maker only when a
+  public trade prints strictly through its price (no queue position), at most that trade's size, so partial fills happen.
+- Trailing stops (`TRAILING_STOP_MARKET`, `--callback-rate` 0.1-10 %, on trade prices): a BUY waits until a trade is at or
+  below `--activation-price` (none: active at once), then follows the lowest trade and fires on a rebound of the callback
+  from it; SELL mirrors it (trailing exit with `--reduce-only`). A fired stop takes what the visible book holds, never
+  better than the trade that fired it, and the rest from the next books, so it does not vanish on a thin or stale book.
+  It expires (`expireReason`, see `orders --all`) only without margin at the trigger or with nothing left to reduce.
+- Fees, funding (`markPrice@1s` rate at each funding time, > 0 = paid), initial margin, the leverage tier's position
+  limit and liquidation (maintenance margin of the Binance brackets in `<root>/futures/`) match the backtest engine.
+- State in `<root>/paper/`: `state.json` (rewritten atomically after every change and every 5 s; a restart resumes,
+  trailing stops included), `fills.jsonl`, `funding.jsonl`, `orders.jsonl` (orders that left the book). `--balance`
+  only seeds a new account. Delete the folder to start over.
+- Not modelled: tick/lot size, minimum notional, IOC/FOK/post-only, ADL, latency and queue position (TG-10). Funding
+  settlements missed while the server is down are charged once, at the last rate it saw.
+
+## Execution layer and testnet
+
+`tgbot/exec/` puts the paper server and Binance USDⓈ-M futures **testnet** behind one interface (`place`, `cancel`,
+`order`, `open_orders`, `positions`, `account`; fills arrive on a queue). Live trading is not wired up: the client
+refuses every host except the testnet's (`demo-fapi.binance.com`, `testnet.binancefuture.com`, https only) and the
+local paper server, never follows a redirect, and keys only ever go to a testnet host.
+
+```bash
+$env:BINANCE_TESTNET_API_KEY = "..."; $env:BINANCE_TESTNET_API_SECRET = "..."   # testnet keys only, never mainnet
+python -m tgbot.exec status                          # paper server up? testnet keys set and accepted?
+python -m tgbot.exec probe --symbol BTCUSDT          # public testnet endpoints, no keys: time, exchangeInfo, depth
+python -m tgbot.exec ladder --backend paper --root E:\tgdata --symbol BTCUSDT --sizes 0.002,0.02,0.2,1
+python -m tgbot.exec report --root E:\tgdata [--backend testnet] [--symbol ORDIUSDT] [--slippage-bps 1]
+```
+
+- Signed requests: HMAC-SHA256, `recvWindow` 5000, `timestamp` on the server clock (offset from `/fapi/v1/time`,
+  resynced on -1021; this PC's offset drifted between +0.6 and +3.5 s). Rate limits come from exchangeInfo
+  (testnet: 6000 weight/min); used weight and order count are read from every reply and the client waits for the
+  next window near a limit. Only sure failures are retried (429, -1008, 503 "Service Unavailable"); a 418 ban blocks
+  every request until it ends. Any other 5xx, a timeout, a broken or unreadable reply or a redirect raises
+  `ExecutionUnknown` and is never resent: every order carries a `newClientOrderId`, so
+  `order(symbol, client_id=...)` finds out what happened. Error codes map to typed errors (`InsufficientMargin`,
+  `OrderRejected`, `UnknownOrder`, `RateLimited`, `ClockSkew`, `AuthError`, `ExecutionUnknown`...).
+- Testnet orders are rounded to the symbol's exchangeInfo filters: quantity down to the lot step, a limit price
+  toward the passive side of the tick (never more aggressive than asked).
+- Fills: testnet from the user-data stream (listenKey kept alive every 30 min, recreated on -1125; the stream thread
+  reconnects on any error and `start` waits until it is connected); paper by polling `userTrades`. A fill the stream
+  missed is backfilled from `userTrades` when an order's fills do not add up in time. Keys are read from the
+  environment only (trimmed, alphanumeric) and never logged; without them the testnet backend says it is disabled
+  and everything else works.
+- `ladder` sends a market BUY and a reduce-only market SELL per size and records the depth20 book seen at send, the
+  latency and the fills in `<root>/exec/<backend>.jsonl`. It runs only from a flat position in one-way mode
+  (`status` warns about hedge mode), so what it closes at the end is what it opened. `report` compares, per symbol
+  and size bucket (notional, and % of the best level's quantity), the engine's flat `--slippage-bps`, walking that
+  book snapshot, and the fills; failed sends are counted as `rejected` or `unknown`.
+- The testnet book is thin and unrealistic (BTCUSDT: 0.005 BTC at the best bid, thousands of BTC spread over $100),
+  so testnet slippage is not live slippage: testnet checks signing, fills and latency, not costs. Its websocket host
+  ignores the `/public`, `/market`, `/private` routes mainnet now requires, and `/private/ws/<key>` accepts any key
+  without error, so only real keys can prove the user stream.
+
 ## Record and replay
 
 ```bash
