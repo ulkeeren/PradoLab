@@ -256,7 +256,7 @@ function renderMetaRun() {
     ['Won (label 1)', pct1(p.winners)], ['Profit take / stop / time', `${pct1(p.touch.upper)} / ${pct1(p.touch.lower)} / ${pct1(p.touch.vertical)}`],
     ['Meta CV AUC', `${num(p.cv.model.auc, 3)} <small>logistic ${num(p.cv.logistic.auc, 3)}</small>`, p.cv.model.auc > 0.5 ? 1 : -1],
     ['Meta holdout AUC', num(p.holdout.model.auc, 3), p.holdout.model.auc > 0.5 ? 1 : -1],
-    ['Trials in the DSR', String(r.dsr_trials)], ['PBO (dev)', pct1(r.pbo_dev), r.pbo_dev === null ? 0 : r.pbo_dev < 0.5 ? 1 : -1],
+    ['Trials in the DSR', `${r.dsr_trials} <small>holdout looked at ${r.holdout_looks}×</small>`], ['PBO (dev)', pct1(r.pbo_dev), r.pbo_dev === null ? 0 : r.pbo_dev < 0.5 ? 1 : -1],
   ])}
     ${r.skipped.length ? `<p class="hint err">Skipped: ${r.skipped.map((s) => esc(s.reason)).join('; ')}</p>` : ''}
     <div class="mlgrid">
@@ -268,7 +268,8 @@ function renderMetaRun() {
           that was taken. The primary takes every bet, so its precision is the base rate and its recall 100%. Meta-labeling
           works when precision goes up and recall stays high (F1 combines both). Return and Sharpe come from trading the
           bets: held from the decision close to the barrier touch, overlapping bets averaged. DSR = the chance the true
-          Sharpe beats the best of ${r.dsr_trials} zero-edge trials (every primary × setting × way tried on these data);
+          Sharpe beats the best of ${r.dsr_trials} zero-edge trials (every primary, setting, label rule and way tried on
+          these data); on the holdout of ${r.holdout_looks} looks at it, the classifier's runs on the same bars included;
           after costs a negative Sharpe gives ~0% by construction, so "before costs" is shown too.</p></div>
       <div class="panel"><h3>Who got taken: primary vs meta</h3>${metaConfusion(p)}
         <p class="hint">Rows: what the bet did. Columns: what was done with it. The primary takes all bets, so its "lost

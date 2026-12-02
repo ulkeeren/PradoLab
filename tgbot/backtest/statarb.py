@@ -492,8 +492,10 @@ def _stamp(ms: int) -> str:
 def load_days(root, exchange, start_ms: int, end_ms: int, top: int, bars_per_day: float, cache: str):
     """The panel of [start_ms, end_ms) built one UTC day at a time (cached as .npz under `cache`) and joined by
     `join_days`. The universe (top `top` by dollar volume) and the clock threshold come from the first day only,
-    which is formation data for the first fold and never traded."""
+    which is formation data for the first fold and never traded. Cached days live in `cache/<exchange>/`: two venues
+    (e.g. binance_futures and binance_futures_hist) never share a day."""
     from .panel import Panel, build_panel
+    cache = os.path.join(cache, exchange)
     os.makedirs(cache, exist_ok=True)
     tag = f"top{top}-bpd{bars_per_day:g}-v2"  # v2: panels with next_price / next_ts / gap
     first = os.path.join(cache, f"{_stamp(start_ms)}-{tag}.npz")

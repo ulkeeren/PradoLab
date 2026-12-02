@@ -20,15 +20,16 @@ A primary model decides the side of each bet; a secondary (meta) model learns wh
 Three ways to trade the same bets, each one trial, after costs (engine.backtest for a symbol, etf for baskets):
 - primary: every bet at size 1;
 - filter: the bets the meta model gives p > 0.5, at size 1;
-- sized: every bet at max(0, 2 Phi(z) - 1) with z = (p - 0.5) / sqrt(p (1 - p)), optionally rounded to `step`.
+- sized: every bet at max(0, 2 Phi(z) - 1) with z = (p - 0.5) / sqrt(p (1 - p)); the averaged position below is
+  optionally rounded to `step`.
   Negative sizes are cut to 0: a 0 label means "this bet does not reach its profit take", not "the other side does".
 A bet is held from its decision close until its barrier touch. Where bets on one instrument overlap, the position is
 the average side x size of the active ones (AFML's averaging of active bets); a bet of size 0 is not active.
 
 Scores per trial and segment (dev = out of fold, holdout): precision, recall and F1 of "take the bet" against the
 meta label, bets taken, return after and before costs, Sharpe, PSR. The Deflated Sharpe counts every trial run on the
-same data and label settings (primaries x settings x the three ways, across runs, by a data fingerprint); PBO runs
-across this run's trials. MLflow: one parent run (run_type meta) with details.json for the UI, one child run
+same data, whatever its primary, settings, label rule, barriers or costs (fingerprint: the data only, across runs);
+the holdout's also counts the classifier's looks at the same holdout. PBO runs across this run's trials. MLflow: one parent run (run_type meta) with details.json for the UI, one child run
 (run_type meta_trial) per trial.
 """
 import math
@@ -56,6 +57,7 @@ SERIES = ("ret_1", "ret_5", "ret_20", "ret_50", "vol_20", "vol_100", "dur_rel", 
 PANEL = {"pairs": {"entry": 2.0, "exit": 0.0, "stop": 4.0, "n_pairs": 5},
          "pca": {"k": 1, "window": 400, "entry": 1.25, "exit": 0.5}}
 INTS = ("n_pairs", "k", "window")
+MAX_CELLS = 25_000_000  # T x N x N per float array (~200 MB): the UI runs next to the recorder
 CHART_POINTS = 1500
 _erf = np.vectorize(math.erf)
 
@@ -70,9 +72,10 @@ def bet_size(p, step: float = 0.0) -> np.ndarray:
     return np.round(m / step) * step if step > 0 else m
 
 
-def average_active(n_rows: int, n_inst: int, t0, t1, inst, signal) -> np.ndarray:
-    """[T x M] position per instrument: the mean side x size of the bets active on each row. A bet is decided at the
-    close of t0 and closed at the close of t1, so it is active on rows t0 .. t1 - 1; bets with signal 0 never are."""
+def average_active(n_rows: int, n_inst: int, t0, t1, inst, signal, step: float = 0.0) -> np.ndarray:
+    """[T x M] position per instrument: the mean side x size of the bets active on each row, then rounded to a
+    multiple of `step` (> 0; AFML ch. 10 discretises the averaged signal). A bet is decided at the close of t0 and
+    closed at the close of t1, so it is active on rows t0 .. t1 - 1; bets with signal 0 never are."""
     on = np.asarray(signal) != 0
     t0, t1, inst, s = np.asarray(t0)[on], np.asarray(t1)[on], np.asarray(inst)[on], np.asarray(signal, float)[on]
     total, count = np.zeros((n_rows + 1, n_inst)), np.zeros((n_rows + 1, n_inst))
@@ -80,7 +83,8 @@ def average_active(n_rows: int, n_inst: int, t0, t1, inst, signal) -> np.ndarray
         np.add.at(arr, (t0, inst), v)
         np.add.at(arr, (t1, inst), -v)
     total, count = np.cumsum(total, axis=0)[:n_rows], np.cumsum(count, axis=0)[:n_rows]
-    return np.where(count > 0.5, total / np.maximum(count, 1), 0.0)
+    x = np.where(count > 0.5, total / np.maximum(count, 1), 0.0)
+    return np.round(x / step) * step if step > 0 else x
 
 
 def side_labels(value, t0, inst, side, end, sigma, pt: float, sl: float, max_bars: int, cost, rule: str = "take"):
@@ -252,12 +256,14 @@ def _panel_primary(pd: PanelData, kind, params, value, wts, scale, t0, inst, sid
 
 
 def pairs_primary(pd: PanelData, entry=2.0, exit=0.0, stop=4.0, n_pairs=5, fee_bps=5.0, slippage_bps=1.0) -> Primary:
-    """TG-8 pairs: each fold's first n_pairs Engle-Granger pairs as spread series (etf.pair_baskets); a bet is a
-    z-score entry, its side the spread position (+1 = long i against j); 1 / n_pairs of the capital per pair."""
+    """TG-8 pairs: each fold's first n_pairs Engle-Granger pairs as spread series (etf.pair_baskets), re-set to
+    1/(1+b) : b/(1+b) at each entry as TG-8 sizes it; a bet is a z-score entry, its side the spread position (+1 = long
+    i against j); 1 / n_pairs of the capital per pair."""
     params = {"entry": entry, "exit": exit, "stop": stop, "n_pairs": int(n_pairs)}
     cands = pd.memo("cands", lambda: statarb.pair_candidates(pd.logp, pd.folds, pd.returns))
-    value, wts, pairs = pd.memo(("pairs", n_pairs), lambda: pair_baskets(pd.t, pd.price, pd.folds, cands, n_pairs, pd.fill))
+    pairs = [(f, i, j, alpha, beta, sigma) for f, c in enumerate(cands) for i, j, alpha, beta, sigma, _ in c[:n_pairs]]
     t0, inst, side, state, end, start = [], [], [], [], [], []
+    resets = np.zeros((len(pd.t), len(pairs)), dtype=bool)
     for m, (f, i, j, alpha, beta, sigma) in enumerate(pairs):
         _, b, c = pd.folds[f]
         z, fresh = statarb.pair_z(pd.logp, pd.returns, b, c, i, j, alpha, beta, sigma)
@@ -266,6 +272,9 @@ def pairs_primary(pd: PanelData, entry=2.0, exit=0.0, stop=4.0, n_pairs=5, fee_b
         t0 += (b + k).tolist(); inst += [m] * len(k); side += pos[k].tolist(); state += z[k].tolist()  # noqa: E702
         end += [c - 1] * len(k)
         start.append(b)
+        resets[b + k, m] = True
+    value, wts, _ = pd.memo(("pairs", n_pairs, entry, exit, stop), lambda: pair_baskets(
+        pd.t, pd.price, pd.folds, cands, n_pairs, pd.fill, resets, pd.symbols, pd.markets))
     scale = np.full(len(pd.t), 1.0 / n_pairs)
     return _panel_primary(pd, "pairs", params, value, wts, scale, np.array(t0, np.int64), np.array(inst, np.int64),
                           np.array(side), np.array(state), np.array(end, np.int64), start, fee_bps, slippage_bps,
@@ -285,7 +294,7 @@ def pca_primary(pd: PanelData, k=1, window=400, entry=1.25, exit=0.5, fee_bps=5.
         prev[b] = 0  # each fold starts flat
         scale[b:c], end_row[b:c] = 1.0 / max(size, 1), c - 1
     entries = (states != 0) & (states != prev)
-    value, wts = residual_baskets(pd.t, pd.price, h, entries, pd.fill)
+    value, wts = residual_baskets(pd.t, pd.price, h, entries, pd.fill, pd.symbols, pd.markets)
     t0, inst = np.nonzero(entries)
     start = [pd.folds[0][1]] * len(pd.symbols)
     return _panel_primary(pd, "pca", params, value, wts, scale, t0, inst, states[t0, inst], s[t0, inst], end_row[t0],
@@ -312,6 +321,27 @@ def parse_primary(spec: str) -> tuple[str, dict]:
     return name.strip(), params
 
 
+def _check_panel(name: str, p: dict, pd: PanelData):
+    """ValueError for settings the rules cannot use, or a panel whose T x N x N arrays (PCA hedges, basket weights)
+    would not fit: the UI runs on the recorder's machine."""
+    n_rows, n = pd.price.shape
+    bad = [k for k in INTS if k in p and (not math.isfinite(p[k]) or p[k] != int(p[k]))]
+    if bad:
+        raise ValueError(f"{name}: {', '.join(bad)} must be whole numbers")
+    if name == "pairs":
+        ok = 1 <= p["n_pairs"] <= 20 and 0 < p["entry"] < p["stop"] and 0 <= p["exit"] < p["entry"]
+        need, width = "1 <= n_pairs <= 20 and 0 <= exit < entry < stop", max(n, len(pd.folds) * p["n_pairs"])
+    else:
+        ok = 1 <= p["k"] <= n - 3 and 20 <= p["window"] <= n_rows and 0 <= p["exit"] < p["entry"]
+        need, width = f"1 <= k <= {n - 3} (symbols - 3), 20 <= window <= {n_rows} rows and 0 <= exit < entry", n
+    if not ok:
+        raise ValueError(f"{name}: need {need}; got {p}")
+    if n_rows * n * width > MAX_CELLS:
+        raise ValueError(f"panel too large for {name}: {n_rows:,} rows x {n} symbols x {width} = "
+                         f"{n_rows * n * width:,} cells (at most {MAX_CELLS:,}): use fewer days or symbols, or a "
+                         f"larger 'every'")
+
+
 def make_primary(name: str, params: dict, cfg: dict, bars=None, market=None, panel: PanelData | None = None) -> Primary:
     costs = {"fee_bps": cfg["fee_bps"], "slippage_bps": cfg["slippage_bps"]}
     if name in PANEL:
@@ -320,7 +350,9 @@ def make_primary(name: str, params: dict, cfg: dict, bars=None, market=None, pan
         unknown = set(params) - set(PANEL[name])
         if unknown:
             raise ValueError(f"{name} has no parameter(s) {sorted(unknown)}; it takes {sorted(PANEL[name])}")
-        p = {**PANEL[name], **{k: int(v) if k in INTS else v for k, v in params.items()}}
+        p = {**PANEL[name], **params}
+        _check_panel(name, p, panel)
+        p = {k: int(v) if k in INTS else float(v) for k, v in p.items()}
         return (pairs_primary if name == "pairs" else pca_primary)(panel, **p, **costs)
     if bars is None:
         raise ValueError(f"{name} is a single-symbol rule: give bars, not the panel")
@@ -394,11 +426,12 @@ def evaluate(pr: Primary, cfg: dict, cut_ms: int, progress=None) -> dict:
     for seg, idx, a, b in (("dev", sp.dev, 0, cut_row), ("holdout", sp.holdout, cut_row, n_rows)):
         yy, pp = ds.y[idx], p[idx]
         sizes = {"primary": np.ones(len(idx)), "filter": (pp > 0.5).astype(float),
-                 "sized": np.clip(bet_size(pp, cfg.get("step", 0.0)), 0.0, 1.0)}
+                 "sized": np.clip(bet_size(pp), 0.0, 1.0)}
         res["segments"][seg], res["returns"][seg], res["returns_gross"][seg], curves = {}, {}, {}, {}
         per_year = _per_year(pr.t, a, b)
         for v, size in sizes.items():
-            x = average_active(n_rows, n_inst, ds.t0[idx], ds.t1[idx], inst[idx], side[idx] * size)
+            x = average_active(n_rows, n_inst, ds.t0[idx], ds.t1[idx], inst[idx], side[idx] * size,
+                               cfg.get("step", 0.0) if v == "sized" else 0.0)
             eq, eq0 = pr.run(x, a, b, True), pr.run(x, a, b, False)
             rets, gross = log_returns(eq), log_returns(eq0)
             sr, skew, kurt = moments(rets)
@@ -420,29 +453,41 @@ def evaluate(pr: Primary, cfg: dict, cut_ms: int, progress=None) -> dict:
 
 # --- runs: MLflow and the Deflated Sharpe across them ---------------------------------------------------------------
 
-def _deflate(root, fp: str) -> tuple[dict, int]:
-    """{child run id: {seg_dsr, seg_dsr_gross}} over every finished meta trial with this data fingerprint, and their
-    count. As tracking.deflate: N = every trial tried on these data, variance of their Sharpe ratios."""
+def _deflate(root, fp: str, hk: str) -> tuple[dict, int, int]:
+    """({child run id: {seg_dsr, seg_dsr_gross}}, trials, holdout looks) over every finished meta trial with this
+    data fingerprint, as tracking.deflate does: N = every trial tried on these data, variance of their Sharpe ratios.
+    The holdout's N also counts the classifier's looks at the same holdout (train runs and study evaluations)."""
     c = tracking.client(root)
     ids = [e.experiment_id for e in c.search_experiments()]
     runs = c.search_runs(ids, f"tags.run_type = 'meta_trial' and tags.fingerprint = '{fp}' and "
                               "attributes.status = 'FINISHED'", max_results=50000) if ids else []
+    looks = len(runs) + sum(r["looks"] for r in tracking.list_runs(root) if r["hk"] == hk and r["status"] != "FAILED")
     out = {r.info.run_id: {} for r in runs}
-    for seg in SEGMENTS:
+    for seg, n in (("dev", len(runs)), ("holdout", looks)):
         for g in ("", "_gross"):
             ms = {r.info.run_id: {k: r.data.metrics.get(f"{seg}_{k}{g}") for k in ("sr", "skew", "kurt")}
                   | {"t": r.data.metrics.get(f"{seg}_t")} for r in runs}
             srs = [m["sr"] for m in ms.values() if m["sr"] is not None and math.isfinite(m["sr"])]
             for rid, m in ms.items():
-                out[rid][f"{seg}_dsr{g}"] = tracking._dsr(m, len(runs), srs)
-    return out, len(runs)
+                out[rid][f"{seg}_dsr{g}"] = tracking._dsr(m, n, srs)
+    return out, len(runs), looks
+
+
+def holdout_key(data: dict, cfg: dict) -> str:
+    """The bars (or panel) and holdout window a run scores; for bars the same key as the classifier's runs
+    (tracking.holdout_key), so looks at one holdout are counted across both."""
+    if data.get("source") == "panel":
+        return "|".join(["panel", *(str(data.get(k)) for k in ("exchange", "top", "bars_per_day", "every", "start",
+                                                                 "end")), str(cfg.get("holdout_from"))])
+    return tracking.holdout_key(data.get("symbol"), data.get("kind"), f"{float(data['threshold']):.10g}",
+                                tracking.iso(data["start"]), tracking.iso(data["end"]), cfg.get("holdout_from"))
 
 
 def fingerprint(data: dict, cfg: dict) -> str:
-    keys = ("source", "symbol", "kind", "threshold", "top", "bars_per_day", "every", "start", "end")
-    return "|".join([*(str(data.get(k)) for k in keys), str(cfg.get("holdout_from")),
-                     *(f"{cfg[k]:g}" for k in ("pt", "sl", "max_bars", "vol_span", "fee_bps", "slippage_bps")),
-                     cfg.get("label_rule", "take")])
+    """The data a run is scored on and nothing it chose: primaries, their settings, the label rule, the barriers and
+    the cost assumption all change which bets are taken, so trials across them are one family for the DSR (a sweep
+    over any of them is deflated, the conservative choice)."""
+    return f"{data.get('source')}|{data.get('exchange')}|{holdout_key(data, cfg)}"
 
 
 def run(primaries: list, cfg: dict, root, data: dict, progress=None, experiment: str | None = None) -> dict:
@@ -463,14 +508,14 @@ def run(primaries: list, cfg: dict, root, data: dict, progress=None, experiment:
     trials = [(r, v) for r in results for v in VARIANTS]
     pbos = {f"pbo_{seg}{g}": pbo(np.column_stack([r[f"returns{g}"][seg][v] for r, v in trials]))
             for seg in SEGMENTS for g in ("", "_gross")}
-    fp = fingerprint(data, cfg)
+    fp, hk = fingerprint(data, cfg), holdout_key(data, cfg)
     progress("logging to MLflow", 0.9)
     experiment = experiment or f"meta-{data.get('symbol') or 'panel'}-{data.get('kind') or 'statarb'}"
     params = {k: v for k, v in cfg.items() if k not in ("band", "experiment")}
     name = ", ".join(r["name"] for r in results) + f" | label {cfg.get('label_rule', 'take')}"
     name += f" | {len(skipped)} skipped" if skipped else ""
     parent = tracking.start_run(root, experiment, name[:250], "meta", params=params,
-                                tags={**{f"data_{k}": v for k, v in data.items()}, "fingerprint": fp,
+                                tags={**{f"data_{k}": v for k, v in data.items()}, "fingerprint": fp, "holdout_key": hk,
                                       "git_commit": tracking.git_commit()["commit"] or ""})
     try:
         for r, v in trials:
@@ -478,13 +523,13 @@ def run(primaries: list, cfg: dict, root, data: dict, progress=None, experiment:
                      if isinstance(val, (int, float))}
             child = tracking.start_run(root, experiment, f"{r['name']} {v}", "meta_trial", parent=parent,
                                        params={**r["params"], "primary": r["kind"], "variant": v},
-                                       tags={"fingerprint": fp, "primary": r["name"], "variant": v})
+                                       tags={"fingerprint": fp, "holdout_key": hk, "primary": r["name"], "variant": v})
             tracking.log(root, child, metrics={**seg_m, "cv_auc": r["cv"]["model"]["auc"],
                                                "cv_logloss": r["cv"]["model"]["logloss"],
                                                "holdout_auc": r["holdout"]["model"]["auc"]})
             tracking.end_run(root, child)
             r.setdefault("runs", {})[v] = child
-        details = {"created": int(time.time() * 1000), "data": data, "config": params, "fingerprint": fp,
+        details = {"created": int(time.time() * 1000), "data": data, "config": params, "fingerprint": fp, "holdout_key": hk,
                    "primaries": [{k: v for k, v in r.items() if k not in ("returns", "returns_gross")} for r in results],
                    "skipped": skipped, "n_trials": len(trials), **pbos,
                    "seconds": round(time.perf_counter() - t_start, 1)}
@@ -511,7 +556,7 @@ def load(root, run_id: str) -> dict:
         d = mlflow.artifacts.load_dict(f"{r.info.artifact_uri}/details.json")
     except Exception:
         raise ValueError(f"run {run_id} has no results yet (still running or failed)") from None
-    dsr, n = _deflate(root, d["fingerprint"])
+    dsr, n, looks = _deflate(root, fingerprint(d["data"], d["config"]), holdout_key(d["data"], d["config"]))
     d["trials"] = []
     for p in d["primaries"]:
         for v in VARIANTS:
@@ -523,7 +568,7 @@ def load(root, run_id: str) -> dict:
                 row |= {f"{seg}_dsr": dsr.get(row["run"], {}).get(f"{seg}_dsr"),
                         f"{seg}_dsr_gross": dsr.get(row["run"], {}).get(f"{seg}_dsr_gross")}
             d["trials"].append(row)
-    d.update(id=run_id, name=r.info.run_name, status=r.info.status, dsr_trials=n)
+    d.update(id=run_id, name=r.info.run_name, status=r.info.status, dsr_trials=n, holdout_looks=looks)
     return d
 
 

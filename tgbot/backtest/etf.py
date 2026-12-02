@@ -8,18 +8,22 @@ features) then treat the basket as one instrument, the way they treat a single s
   multileg.backtest_legs).
 - Holdings are re-set only on rebalance rows: by default the rows whose target differs from the previous one;
   `rebalance` (bool [T], aligned with the targets) picks them instead, e.g. every row for a constant-weight basket.
-  On a rebalance every priced leg is sized to its weight on the basket's value at that row's prices, before costs.
-  In between, the units are held and the weights drift with the prices.
+  On a rebalance every priced leg is sized to its weight on the basket's value before costs, valued at the prices
+  known at the fill: each leg's fill price, or its last price before the fill when it has none. (Without
+  `fill_price` the fill is the next row's price, so this is that row's price.) In between, the units are held and
+  the weights drift with the prices.
 - Costs: `fee_bps + slippage_bps` of every traded notional, deducted from the value on the fill row.
 - Funding (`markets`, a {symbol: Market} as from market.load_markets): a settlement between two rows hits the units
   held before the later row's fill, at its mark price (the leg's last price when unknown). Longs pay positive rates.
 - NaN prices: a leg without a price is marked at its last one, never trades, and keeps its units; its latest target
   is filled at its next price (that leg only).
 
-Same accounting as multileg.backtest_legs at leverage 1 without margin checks or liquidations: without costs the
-two agree to rounding (tests/test_etf.py). With costs they differ in the second order: multileg sizes increases on
-the equity left after a row's closing fees and charges the fee on the slipped price, the ETF trick sizes every leg
-on the value before costs and charges fee + slippage on the traded notional.
+Same accounting as multileg.backtest_legs at leverage 1 without margin checks or liquidations. Without costs and
+without `fill_price` the two agree to rounding (tests/test_etf.py). With costs they differ in the second order:
+multileg sizes increases on the equity left after a row's closing fees and charges the fee on the slipped price, the
+ETF trick sizes every leg on the value before costs and charges fee + slippage on the traded notional. With
+`fill_price`, multileg sizes on the next row's close, which comes after the fill (a small look-ahead); the ETF trick
+on the prices at the fill, so the two differ by the moves between fill and close (~1e-3 of the value in the test).
 
 `pair_baskets` and `residual_baskets` turn the TG-8 stat-arb positions (statarb.py) into such series.
 """
@@ -63,6 +67,7 @@ def etf(t, price, weights, *, fee_bps: float = 0.0, slippage_bps: float = 0.0, s
         raise ValueError("rebalance must be bool [T] and fill_price [T x N]")
     fills = fills[1:] if fill_price is None else fills[:-1]  # fills[i - 1]: the fill of row i - 1's target
     last = last_prices(price)
+    at_fill = np.where(np.isfinite(fills), fills, last[:-1])  # what each leg is worth when row i - 1's target fills
     funding_legs = []
     for k, s in enumerate(symbols or []):
         m = (markets or {}).get(s)
@@ -85,7 +90,7 @@ def etf(t, price, weights, *, fee_bps: float = 0.0, slippage_bps: float = 0.0, s
         go = pending & np.isfinite(fills[i - 1])
         if go.any():
             px = fills[i - 1, go]
-            v = cash + float(np.where(h != 0, h * last[i], 0.0).sum())
+            v = cash + float(np.where(h != 0, h * at_fill[i - 1], 0.0).sum())
             new = target[go] * v / px
             traded = float((np.abs(new - h[go]) * px).sum())
             cash -= float(((new - h[go]) * px).sum()) + cost * traded
@@ -98,19 +103,24 @@ def etf(t, price, weights, *, fee_bps: float = 0.0, slippage_bps: float = 0.0, s
     return Basket(value, holdings, dollar, costs, funding, rebalanced, turnover)
 
 
-def _held(t, price, target, a: int, fill_price=None):
-    """ETF of `target` from row a on, and the dollar weights per $1 of it that a position decided at each row buys: the
-    new target on rows where it changes (the basket re-sets there), else the drifted weights it holds."""
-    b = etf(t[a:], price[a:], target[a:], fill_price=None if fill_price is None else fill_price[a:])
+def _held(t, price, target, a: int, fill_price=None, reset=None, symbols=None, markets=None):
+    """ETF of `target` from row a on (with funding when `markets` are given), and the dollar weights per $1 of it that
+    a position decided at each row buys: the target on rows where the basket re-sets (the target changes, or `reset`
+    [T] is set), else the drifted weights it holds."""
     change = (target[a:] != np.vstack([np.zeros((1, target.shape[1])), target[a:-1]])).any(axis=1)
+    if reset is not None:
+        change |= np.asarray(reset, dtype=bool)[a:]
+    b = etf(t[a:], price[a:], target[a:], fill_price=None if fill_price is None else fill_price[a:], symbols=symbols,
+            markets=markets, rebalance=change)
     return b.value, np.where(change[:, None], target[a:], np.nan_to_num(b.weights))
 
 
-def pair_baskets(t, price, folds, cands, n_pairs: int, fill_price=None):
+def pair_baskets(t, price, folds, cands, n_pairs: int, fill_price=None, resets=None, symbols=None, markets=None):
     """Each fold's first `n_pairs` pairs (statarb.pair_candidates) as spread series: $1/(1 + beta) of i long against
-    $beta/(1 + beta) of j short (the hedge ratio from the fold's formation rows), bought on the fold's first row and
-    held through its trading rows, as TG-8 trades it. Returns (value [T x M], weights [M x T x N] per $1 of the
-    spread, as in _held, pairs [(fold, i, j, alpha, beta, sigma)]); value is NaN and weights 0 outside each fold."""
+    $beta/(1 + beta) of j short (the hedge ratio from the fold's formation rows), bought on the fold's first row,
+    re-set to those dollar weights on the rows in resets[:, m] (TG-8 sizes each entry that way) and held in between.
+    Funding with `symbols` and `markets`. Returns (value [T x M], weights [M x T x N] per $1 of the spread, as in
+    _held, pairs [(fold, i, j, alpha, beta, sigma)]); value is NaN and weights 0 outside each fold."""
     n_rows, n = price.shape
     pairs = [(f, i, j, alpha, beta, sigma) for f, c in enumerate(cands) for i, j, alpha, beta, sigma, _ in c[:n_pairs]]
     value, wts = np.full((n_rows, len(pairs)), np.nan), np.zeros((len(pairs), n_rows, n))
@@ -118,15 +128,17 @@ def pair_baskets(t, price, folds, cands, n_pairs: int, fill_price=None):
         a, _, c = folds[f]
         target = np.zeros((c, n))
         target[a:, i], target[a:, j] = 1 / (1 + beta), -beta / (1 + beta)
-        value[a:c, m], wts[m, a:c] = _held(t[:c], price[:c], target, a, None if fill_price is None else fill_price[:c])
+        value[a:c, m], wts[m, a:c] = _held(t[:c], price[:c], target, a, None if fill_price is None else fill_price[:c],
+                                           None if resets is None else resets[:c, m], symbols, markets)
     return value, wts, pairs
 
 
-def residual_baskets(t, price, hedge, rehedge, fill_price=None):
+def residual_baskets(t, price, hedge, rehedge, fill_price=None, symbols=None, markets=None):
     """Symbol i's factor-neutral residual portfolio as a series: $1 of i minus hedge[r][:, i], the eigenportfolio
     dollars that cancel its factor exposure (statarb.pca_scores), where r is the latest re-hedge row: the rows in
     rehedge[:, i] that have a hedge (TG-8 hedges a position when it opens) and the first row with one. Held in
-    between. Returns (value [T x N], weights [N x T x N] as in _held); NaN before the first hedge."""
+    between; funding with `symbols` and `markets`. Returns (value [T x N], weights [N x T x N] as in _held); NaN
+    before the first hedge."""
     n_rows, n = price.shape
     value, wts = np.full((n_rows, n), np.nan), np.zeros((n, n_rows, n))
     for i in range(n):
@@ -138,5 +150,5 @@ def residual_baskets(t, price, hedge, rehedge, fill_price=None):
         for r0, r1 in zip(rows, np.r_[rows[1:], n_rows]):
             target[r0:r1] = -hedge[r0][:, i]
             target[r0:r1, i] += 1
-        value[rows[0]:, i], wts[i, rows[0]:] = _held(t, price, target, rows[0], fill_price)
+        value[rows[0]:, i], wts[i, rows[0]:] = _held(t, price, target, rows[0], fill_price, None, symbols, markets)
     return value, wts

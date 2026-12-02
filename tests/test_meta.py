@@ -17,7 +17,8 @@ def test_bet_size_is_zero_at_one_half_monotone_and_bounded():
     p = np.linspace(0, 1, 1001)
     m = meta.bet_size(p)
     assert meta.bet_size(0.5) == 0
-    assert np.all(np.diff(m) >= 0) and np.all(np.diff(m[50:951]) > 0) and np.all(np.abs(m) <= 1)  # saturates at the ends and m[0] == pytest.approx(-1) and m[-1] == pytest.approx(1)
+    assert np.all(np.diff(m) >= 0) and np.all(np.diff(m[50:951]) > 0) and np.all(np.abs(m) <= 1)  # flat at the ends
+    assert m[0] == pytest.approx(-1) and m[-1] == pytest.approx(1)
     assert meta.bet_size(0.55) < 2 * (0.55 - 0.5)  # gentler than the straight line 2p - 1 near a coin flip ...
     assert meta.bet_size(0.9) - meta.bet_size(0.85) > 1.5 * (meta.bet_size(0.55) - meta.bet_size(0.5))  # ... steepest ~0.9
     assert meta.bet_size(0.999) - meta.bet_size(0.99) < 1e-3  # ... and flat near 1
@@ -30,6 +31,15 @@ def test_average_active_bets():
     x = meta.average_active(10, 2, t0=[1, 2, 3, 7], t1=[4, 6, 5, 9], inst=[0, 0, 1, 0], signal=[1, -0.5, 1, 0])
     np.testing.assert_allclose(x[:, 0], [0, 1, 0.25, 0.25, -0.5, -0.5, 0, 0, 0, 0])  # the size-0 bet is not active
     np.testing.assert_allclose(x[:, 1], [0, 0, 0, 1, 1, 0, 0, 0, 0, 0])
+
+
+def test_sizes_are_rounded_after_averaging_the_active_bets():
+    # AFML ch. 10: average the active bets, then discretise. Rounding each bet first would turn the 0.1 bet into an
+    # inactive 0 and leave the 0.3 bet alone at 0.5.
+    x = meta.average_active(4, 1, t0=[0, 0], t1=[3, 3], inst=[0, 0], signal=[0.3, 0.1], step=0.5)
+    np.testing.assert_allclose(x[:, 0], [0, 0, 0, 0])  # mean 0.2 rounds to 0
+    x = meta.average_active(4, 1, t0=[0, 0], t1=[3, 3], inst=[0, 0], signal=[0.4, 0.3], step=0.5)
+    np.testing.assert_allclose(x[:, 0], [0.5, 0.5, 0.5, 0])
 
 
 def labels(path, side, pt=1.0, sl=1.0, cost=0.0, end=None, rule="take"):
@@ -106,7 +116,10 @@ def test_panel_primaries_bet_on_etf_series_with_causal_features(kind):
     assert len(pr.t0) >= 20 and set(np.unique(pr.side)) <= {-1, 1}
     assert np.all(np.diff(pr.t0) >= 0) and np.all(pr.end >= pr.t0) and np.all(pr.t0 >= pd.folds[0][1])
     assert np.isfinite(pr.value[pr.t0, pr.inst]).all() and pr.X.shape == (len(pr.t0), len(pr.names))
-    assert np.all(pr.gross[pr.t0, pr.inst] > 0.8)  # about $1 of legs, drifted since the last re-set
+    if kind == "pairs":  # re-set to 1/(1+b) : b/(1+b) at each entry, as TG-8 sizes it
+        np.testing.assert_allclose(pr.gross[pr.t0, pr.inst], 1.0)
+    else:
+        assert np.all(pr.gross[pr.t0, pr.inst] >= 0.99)  # $1 of the symbol plus its hedge, set at the entry
     k = pd.folds[-1][1] + 300  # inside the last trading day: formation choices stay the same
     price = pd.price.copy()
     price[k:] *= np.exp(np.random.default_rng(1).normal(0, 0.01, price[k:].shape))
@@ -130,6 +143,35 @@ def test_parse_primary():
             meta.parse_primary(bad)
     with pytest.raises(ValueError):
         meta.make_primary("pca", {"bogus": 1}, config.resolve({}), panel=synthetic_panel(days=3))
+
+
+def test_fingerprint_is_the_data_only():
+    data = {"source": "bars", "exchange": "ex", "symbol": "SYN", "kind": "time", "threshold": 60.0, "start": 0,
+            "end": 10 * DAY_MS}
+    cfg = {**config.resolve({}), "holdout_from": 8 * DAY_MS, "label_rule": "take"}
+    fp = meta.fingerprint(data, cfg)
+    for change in ({"pt": 2.0}, {"sl": 3.0}, {"max_bars": 50}, {"vol_span": 20}, {"label_rule": "profit"},
+                   {"fee_bps": 0.0}, {"slippage_bps": 0.0}, {"model": "lightgbm"}, {"step": 0.25}):
+        assert meta.fingerprint(data, {**cfg, **change}) == fp, change  # choices on the same data: one family
+    assert meta.fingerprint(data, {**cfg, "holdout_from": 7 * DAY_MS}) != fp
+    assert meta.fingerprint({**data, "exchange": "other"}, cfg) != fp
+    assert meta.fingerprint({**data, "threshold": 30.0}, cfg) != fp
+
+
+@pytest.mark.parametrize("kind,params", [
+    ("pairs", {"n_pairs": 0}), ("pairs", {"n_pairs": -1}), ("pairs", {"n_pairs": 2.5}), ("pairs", {"entry": -1}),
+    ("pairs", {"exit": 2.5}), ("pairs", {"stop": 1.0}), ("pca", {"k": 0}), ("pca", {"window": 5}),
+    ("pca", {"entry": 0}), ("pca", {"exit": -0.5}), ("pca", {"k": 6})])
+def test_panel_parameters_are_range_checked(kind, params):
+    with pytest.raises(ValueError):
+        meta.make_primary(kind, params, config.resolve({}), panel=synthetic_panel(days=3))
+
+
+def test_panel_size_is_capped(monkeypatch):
+    pd = synthetic_panel(days=3)
+    monkeypatch.setattr(meta, "MAX_CELLS", len(pd.t) * len(pd.symbols) ** 2 - 1)
+    with pytest.raises(ValueError, match="too large"):
+        meta.make_primary("pca", {"window": 200}, config.resolve({}), panel=pd)
 
 
 # --- the meta model (needs the ML packages) -------------------------------------------------------------------------
@@ -162,11 +204,11 @@ def test_the_holdout_bets_never_reach_the_model():
     ds, sp = events(800)
     cfg = config.resolve(FAST)
     a = meta.predict(ds, sp, cfg)["p"]
-    X, y = ds.X.copy(), ds.y.copy()
-    X[sp.holdout] = 1e6
-    y[sp.holdout] = 1 - y[sp.holdout]
-    b = meta.predict(replace(ds, X=X, y=y), sp, cfg)["p"]
+    y = ds.y.copy()
+    y[sp.holdout] = 1 - y[sp.holdout]  # only the holdout labels change: no model may have trained on them
+    b = meta.predict(replace(ds, y=y), sp, cfg)["p"]
     np.testing.assert_array_equal(a[sp.dev], b[sp.dev])
+    np.testing.assert_array_equal(a[sp.holdout], b[sp.holdout])
 
 
 @needs_ml
@@ -175,8 +217,8 @@ def test_on_noise_meta_shows_no_edge_after_deflation_and_runs_are_logged(tmp_pat
     bars = synthetic_bars(6000, seed=11)
     cfg = {**config.resolve({**FAST, "max_bars": 10}), "step": 0.1}
     cfg["holdout_from"] = int(bars.t_close[int(len(bars) * 0.8)])
-    data = {"source": "bars", "symbol": "SYN", "kind": "time", "threshold": 60, "start": int(bars.t_open[0]),
-            "end": int(bars.t_close[-1])}
+    data = {"source": "bars", "exchange": "ex", "symbol": "SYN", "kind": "time", "threshold": 60.0,
+            "start": int(bars.t_open[0]), "end": int(bars.t_close[-1])}
     prims = [meta.rule_primary(bars, "sma_cross", {"fast": 10, "slow": 30}),
              meta.rule_primary(bars, "zscore", {"n": 50, "entry": 1.5})]
     out = meta.run(prims, cfg, tmp_path, data)
@@ -191,8 +233,12 @@ def test_on_noise_meta_shows_no_edge_after_deflation_and_runs_are_logged(tmp_pat
     assert 0 <= out["pbo_dev"] <= 1
     assert [r["id"] for r in meta.list_runs(tmp_path)] == [out["id"]]
     assert tracking.list_runs(tmp_path) == []  # the classifier's run table stays as it was
-    again = meta.run(prims[:1], cfg, tmp_path, data)
-    assert again["dsr_trials"] == 9 and meta.load(tmp_path, out["id"])["dsr_trials"] == 9  # counted across runs
+    again = meta.run(prims[:1], {**cfg, "label_rule": "profit", "max_bars": 15}, tmp_path, data)
+    assert again["dsr_trials"] == 9 and meta.load(tmp_path, out["id"])["dsr_trials"] == 9  # across runs and labels
+    from tgbot.ml import train
+    train.run(bars, cfg, tmp_path, {"exchange": "ex"})  # the classifier scores the same holdout once more
+    assert meta.load(tmp_path, out["id"])["holdout_looks"] == 10  # 9 meta trials + 1 classifier run
+    assert tracking.list_runs(tmp_path)[0]["holdout_looks"] == 10  # and the classifier counts the meta trials
 
 
 @needs_ml

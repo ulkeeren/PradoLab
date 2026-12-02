@@ -101,8 +101,17 @@ def git_commit() -> dict:
         return {"commit": None, "dirty": None}
 
 
+def iso(ms) -> str:
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def holdout_key(symbol, kind, threshold: str, start: str, end: str, holdout_from) -> str:
+    """The bars and the holdout window a run scores (threshold as in data_tags, start/end as iso()). Classifier and
+    meta-labeling runs with the same key look at the same holdout, so their looks are counted together."""
+    return "|".join(str(x) for x in (symbol, kind, threshold, start, end, holdout_from))
+
+
 def data_tags(bars, data: dict | None, model: str) -> dict:
-    iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
     git = git_commit()
     return {"model": model, "symbol": bars.symbol, "bar_kind": bars.kind, "bar_threshold": f"{bars.threshold:.10g}",
             "bars": len(bars), "data_start": iso(int(bars.t_open[0])), "data_end": iso(int(bars.t_close[-1])),
@@ -253,6 +262,9 @@ def _row(r, experiments: dict, registered: dict) -> dict:
             "status": r.info.status, "start": r.info.start_time, "run_type": run_type, "model": t.get("model"),
             "symbol": t.get("symbol"), "kind": t.get("bar_kind"), "registered": registered.get(r.info.run_id),
             "parent": t.get("mlflow.parentRunId"), "fp": "|".join(str(src[a].get(k)) for a, k in FINGERPRINT),
+            "hk": t.get("holdout_key") or holdout_key(t.get("symbol"), t.get("bar_kind"), t.get("bar_threshold"),
+                                                      t.get("data_start"), t.get("data_end"),
+                                                      r.data.params.get("holdout_from")),
             "looks": int(t.get("holdout_looks", 1)), "holdout_looks": None,
             **{k: m.get(k) for k in TABLE},
             "moments": {seg: {k: m.get(f"{seg}_{k}") for k in ("sr", "skew", "kurt", "t")} for seg in SEGMENTS}}
@@ -290,19 +302,24 @@ def deflate(rows: list[dict]):
     """Per data fingerprint: dev_dsr / dsr_trials of train and study runs = P(true Sharpe > the best Sharpe as many
     zero-edge tries as were made on these data would show by luck), counting train runs and study trials (pruned
     ones too: they were tried) but not study runs (they re-run their best trial); the Sharpe variance is that of the
-    finished tries. holdout_dsr / holdout_looks count every look at the holdout: one per train run, `looks` per study.
+    finished tries. holdout_dsr / holdout_looks count every look at the same holdout (holdout key: the bars and the
+    window, whatever the labels): one per train run, `looks` per study, one per meta-labeling trial (meta.py).
     Failed runs produced nothing to pick and are left out."""
-    groups = {}
+    groups, seen = {}, {}
     for r in rows:
         if r["status"] != "FAILED":
             groups.setdefault(r["fp"], []).append(r)
+            hk = r.get("hk") or r["fp"]
+            if r["run_type"] in ("train", "study", "meta_trial"):
+                seen[hk] = seen.get(hk, 0) + (1 if r["run_type"] == "meta_trial" else r["looks"])
     for group in groups.values():
         tried = [r for r in group if r["run_type"] in ("train", "trial")]
         looked = [r for r in group if r["run_type"] in ("train", "study")]
         srs = lambda rs, seg: [r["moments"][seg]["sr"] for r in rs  # noqa: E731
                                if r["moments"][seg]["sr"] is not None and math.isfinite(r["moments"][seg]["sr"])]
-        dev_srs, hold_srs, looks = srs(tried, "dev"), srs(looked, "holdout"), sum(r["looks"] for r in looked)
+        dev_srs, hold_srs = srs(tried, "dev"), srs(looked, "holdout")
         for r in looked:
+            looks = seen[r.get("hk") or r["fp"]]
             r["dsr_trials"], r["holdout_looks"] = len(tried), looks
             r["dev_dsr"] = _dsr(r["moments"]["dev"], len(tried), dev_srs)
             r["holdout_dsr"] = _dsr(r["moments"]["holdout"], looks, hold_srs)

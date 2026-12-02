@@ -198,7 +198,8 @@ MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and th
   the test block, learning curves. Then a final model on all development samples, scored once on the holdout, and a
   strategy check: the predictions as long / short / flat through `tgbot/backtest/engine.py` with fees, slippage and
   funding. Its Deflated Sharpe counts every model tried on the same data and labels (train runs and study trials,
-  grouped by a data fingerprint, not by experiment name); the holdout's DSR counts every look at that holdout.
+  grouped by a data fingerprint, not by experiment name); the holdout's DSR counts every look at that holdout,
+  meta-labeling trials on the same bars and holdout window included.
 - `tracking.py` – MLflow logging and reading (the UI's run table is `MlflowClient.search_runs`), the Model Registry.
   `tune.py` – Optuna studies. Fixed seeds: the same data and settings give the same model.
 - Training and studies run as background jobs in the UI server (one at a time, a second is refused; on half the CPU
@@ -253,7 +254,7 @@ corr(p.returns, complete=True)  # only rows where every symbol exists: positive 
 python -m tgbot.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2026-10-18 --top 40   # or pairs / pca
 ```
 
-- Panel: built one UTC day at a time (cached in `ROOT/statarb/panel/`). The universe (top N by dollar volume) and
+- Panel: built one UTC day at a time (cached in `ROOT/statarb/panel/<exchange>/`). The universe (top N by dollar volume) and
   the clock size come from the first day only, which is never traded. Strategies trade on every 5th panel bar.
 - Fills: at the first trade after each decision's close (`next_price`), when it comes within `--max-fill-delay` (60 s)
   and before the next close; otherwise the fill waits a row. Never at the previous-tick `price`, which for a thin
@@ -337,12 +338,15 @@ worth after every row. Models can then treat a pair or a basket like a single sy
 - Costs: fee + slippage bps of every traded notional, taken from the value on the fill row. Funding (`markets` from
   `market.load_markets`) hits the units held before each settlement; longs pay positive rates.
 - A leg without a price is marked at its last one, never trades and keeps its units; its target fills at its next price.
-- Without costs it matches `multileg.backtest_legs` at 1x to rounding. With costs the two differ in the second
-  order: multileg sizes new positions on the equity left after a row's closing fees, the ETF trick on the value before
-  costs (tests/test_etf.py bounds the gap).
+- Legs are sized on the prices known at the fill: each leg's fill price, else its last price before the fill.
+- Without costs and without `fill_price` it matches `multileg.backtest_legs` at 1x to rounding. With costs the two
+  differ in the second order: multileg sizes new positions on the equity left after a row's closing fees, the ETF
+  trick on the value before costs. With `fill_price` multileg sizes on the next close, after the fill (a small
+  look-ahead), so the two differ by the moves in between (tests/test_etf.py bounds both gaps).
 - `pair_baskets`: each TG-8 pair as a spread series ($1/(1+b) long against $b/(1+b) short, the fold's formation hedge,
-  held through the fold). `residual_baskets`: each symbol's factor-neutral PCA residual portfolio, re-hedged when a bet
-  opens. `python -m tgbot.ml etf` saves both as CSV under `<root>\ml\etf\`.
+  re-set to those weights at each entry as TG-8 sizes it, held in between). `residual_baskets`: each symbol's
+  factor-neutral PCA residual portfolio, re-hedged when a bet opens. Both pay funding. `python -m tgbot.ml etf` saves
+  both as CSV under `<root>\ml\etf\`.
 
 ### Meta-labeling (`tgbot/ml/meta.py`, AFML §3.6-3.7 and ch. 10)
 
@@ -358,7 +362,7 @@ The ML tab has a Meta-labeling mode with the same choices, a confusion matrix of
 curves after costs and a histogram of bet sizes.
 
 - Primaries: any rule strategy on one symbol's bars (`sma_cross`, `zscore`, ...), or on the TG-8 panel
-  (`--panel`, cached per day under `<root>\ml\panel\`): `pairs` and `pca` (`statarb.py` rules, defaults as there),
+  (`--panel`, cached per day under `<root>\ml\panel\<exchange>\`): `pairs` and `pca` (`statarb.py` rules, defaults as there),
   each pair or residual portfolio one ETF-trick series. A bet starts where the primary opens or flips a position.
 - Labels: triple barrier in the bet's direction (a short's profit take is below the entry), barriers in volatility
   units as in `labels.py`, a pair's bets end with its trading day. `--label take` (default): 1 = the profit take was
@@ -368,12 +372,14 @@ curves after costs and a histogram of bet sizes.
   state (z or s-score, distance from its moving averages), the side and the rows since its previous bet. Same purged
   k-fold, embargo and time holdout as the classifier; the holdout bets reach only the final model's predictions.
 - Three ways to trade the same bets, each a trial: every bet at size 1 (primary), only those with p > 0.5 (filter),
-  every bet at max(0, 2 Phi(z) - 1) with z = (p - 0.5) / sqrt(p (1 - p)) (sized, `--step` rounds it). A bet is held
-  until its barrier touch; overlapping bets on one instrument are averaged. Backtests with fees, slippage and funding
+  every bet at max(0, 2 Phi(z) - 1) with z = (p - 0.5) / sqrt(p (1 - p)) (sized). A bet is held until its barrier
+  touch; overlapping bets on one instrument are averaged, and `--step` rounds that average (AFML ch. 10). Backtests with fees, slippage and funding
   (`engine.backtest` for a symbol, `etf` for baskets).
 - Reported per segment (out-of-fold development, holdout): precision, recall and F1 of "take the bet", bets taken,
-  return after and before costs, Sharpe, and the Deflated Sharpe counting every trial on the same data and label
-  settings across runs (MLflow child runs `meta_trial`, grouped by a data fingerprint); PBO across the run's trials.
+  return after and before costs, Sharpe, and the Deflated Sharpe counting every trial on the same data across runs,
+  whatever its primary, settings, label rule, barriers or costs (MLflow child runs `meta_trial`, grouped by a
+  fingerprint of the data only); the holdout's DSR also counts the classifier's looks at the same holdout. PBO across
+  the run's trials. Panel parameters are range-checked and the panel's T x N x N arrays are capped (25M cells).
 
 Real data (Dec 2026, after costs, xgboost, pt = sl = 1):
 - BTCUSDT dollar bars, 9-30 Nov (17,973 bars), SMA cross 10/30 and z-score 50/2, 20-bar barrier: both primaries lose

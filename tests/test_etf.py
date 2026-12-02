@@ -134,3 +134,42 @@ def test_a_residual_portfolio_is_re_hedged_only_where_asked():
     np.testing.assert_allclose(wts[0, 6], e0 - hedge[6][:, 0])
     b = etf(grid(n)[2:], p[2:], np.vstack([np.tile(e0 - hedge[2][:, 0], (4, 1)), np.tile(e0 - hedge[6][:, 0], (6, 1))]))
     np.testing.assert_allclose(value[2:, 0], b.value)  # held between rows 2 and 6, whatever the hedge did
+
+
+def test_with_fill_prices_the_basket_is_sized_on_prices_known_at_the_fill():
+    n = 300
+    p = np.column_stack([walk(n, 12), walk(n, 13, 0.015, 20.0)])
+    fill = p * np.exp(np.random.default_rng(14).normal(0, 0.002, p.shape))  # first trade after each close
+    w = np.zeros((n, 2))
+    for a, row in ((10, [0.5, -0.3]), (100, [-0.4, 0.4]), (200, [0.2, 0.2])):
+        w[a:] = row
+    b = etf(grid(n), p, w, fill_price=fill)
+    later = p.copy()
+    later[101] *= 1.05  # the close after the fill of row 100's target: not known when it was sized
+    c = etf(grid(n), later, w, fill_price=fill)
+    np.testing.assert_array_equal(c.holdings[101], b.holdings[101])
+    np.testing.assert_allclose(b.holdings[101] * fill[100], np.array([-0.4, 0.4]) * (
+        b.holdings[100] @ fill[100] + (b.value[100] - b.holdings[100] @ p[100])), rtol=1e-12)  # cash + legs at the fill
+    # multileg sizes on the next close instead (a small look-ahead): the two differ by the moves between fill and close
+    legs = backtest_legs(grid(n), ["A", "B"], p, w, fee_bps=0, slippage_bps=0, capital=1.0, fill_price=fill)
+    np.testing.assert_allclose(b.value, legs.equity, rtol=2e-3)
+
+
+def test_pair_baskets_reset_at_each_entry_and_pay_funding():
+    from tgbot.backtest.etf import pair_baskets
+    n = 40
+    t = grid(n)
+    p = np.column_stack([walk(n, 15), walk(n, 16, 0.02, 40.0)])
+    folds, cands = [(0, 10, 40)], [[(0, 1, 0.0, 0.8, 1.0, -5.0)]]
+    resets = np.zeros((n, 1), bool)
+    resets[[15, 30], 0] = True
+    value, wts, _ = pair_baskets(t, p, folds, cands, 1, resets=resets)
+    target = [1 / 1.8, -0.8 / 1.8]
+    for r in (0, 15, 30):
+        np.testing.assert_allclose(wts[0, r], target)  # what a position decided there buys
+    assert not np.allclose(wts[0, 29], target)  # drifted in between
+    m = Market(funding_ts=np.array([t[20] + 1]), funding_rate=np.array([1e-3]), funding_mark=np.array([np.nan]),
+               funding_known=True)
+    funded, _, _ = pair_baskets(t, p, folds, cands, 1, resets=resets, symbols=["A", "B"], markets={"A": m})
+    paid = (1 / 1.8) * value[16, 0] / p[16, 0] * p[20, 0] * 1e-3  # long units (reset filled on row 16) x mark x rate
+    assert funded[21, 0] == pytest.approx(value[21, 0] - paid, rel=1e-9)

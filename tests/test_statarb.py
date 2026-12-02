@@ -338,7 +338,8 @@ def test_load_days_takes_universe_and_clock_from_day_0_and_rebuilds_stale_cache(
     calls.clear()
     load_days(tmp_path, "ex", d0, d0 + 3 * DAY, 2, 10.0, str(tmp_path / "cache"))
     assert calls == []  # all cached
-    day1 = next((tmp_path / "cache").glob("*from*"))
+    assert not list((tmp_path / "cache").glob("*.npz"))  # one folder per exchange: venues never share cached days
+    day1 = next((tmp_path / "cache" / "ex").glob("*from*"))
     Panel(np.array([1, 2]), ["AAA", "CCC"], np.ones((2, 2)), np.zeros((2, 2)), np.ones((2, 2)), np.zeros((2, 2)),
           np.zeros(2, dtype=bool), 123.0).save(day1)  # a cached day of another universe
     load_days(tmp_path, "ex", d0, d0 + 3 * DAY, 2, 10.0, str(tmp_path / "cache"))

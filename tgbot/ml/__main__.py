@@ -354,7 +354,8 @@ def print_meta(r: dict):
                       f"{m['return_before_costs'] * 100:>+13.2f}%{num(m['sharpe'], 1):>8}{pct(t[f'{seg}_dsr'], 0):>6}")
     for sk in r["skipped"]:
         print(f"\nskipped {sk['name']}: {sk['reason']}")
-    print(f"\n{r['n_trials']} trials in this run; the DSR counts all {r['dsr_trials']} tried on these data and labels. "
+    print(f"\n{r['n_trials']} trials in this run; the DSR counts all {r['dsr_trials']} tried on these data (any primary, "
+          f"setting, label or cost), the holdout's {r['holdout_looks']} looks at it (classifier runs included). "
           f"PBO across this run's trials: dev {pct(r['pbo_dev'])}, holdout {pct(r['pbo_holdout'])} (before costs "
           f"{pct(r['pbo_dev_gross'])} / {pct(r['pbo_holdout_gross'])}). {r['seconds']} s.")
 
