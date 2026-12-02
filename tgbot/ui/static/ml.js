@@ -4,7 +4,8 @@
 // extra library; Optuna's own plots are in optuna-dashboard, MLflow's run comparison in the MLflow UI (linked).
 
 const ML_STORE = 'tgbot-ml-v1';
-const GROUPS = [['label', 'Labels · triple barrier'], ['weights', 'Sample weights'], ['cv', 'Validation'], ['model', 'Model'],
+const GROUPS = [['label', 'Labels · triple barrier'], ['weights', 'Sample weights'], ['features', 'Extra features'],
+  ['cv', 'Validation'], ['model', 'Model'],
   ['strategy', 'Strategy check']];
 let ML = null; // /api/ml/meta
 let mlState = { tab: 'bt', mode: 'clf', model: 'xgboost', weights: 'none', sampling: 'every', experiment: '', values: {}, study: '', trials: 20, timeout: 0 };

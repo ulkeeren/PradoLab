@@ -1,4 +1,4 @@
-"""python -m tgbot.ml dataset|train|tune|runs|show|register|mlflow-ui|dashboard|meta|etf
+"""python -m tgbot.ml dataset|train|tune|runs|show|register|mlflow-ui|dashboard|meta|etf|fracdiff
 
   dataset   --root E:\\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 [--start .. --end ..] [-s max_bars=20]
   train     (same data options) --model xgboost,lightgbm [--experiment NAME] [-s learning_rate=0.05 -s max_depth=3 ..]
@@ -214,6 +214,8 @@ def main():
     m.add_argument("--port", type=int, default=tracking.MLFLOW_PORT)
     b = sub.add_parser("dashboard", parents=[root], help="optuna-dashboard on 127.0.0.1")
     b.add_argument("--port", type=int, default=tracking.DASHBOARD_PORT)
+    fd = sub.add_parser("fracdiff", parents=[data], help="smallest d making the log close stationary (FFD + ADF)")
+    fd.add_argument("--step", type=float, default=0.05, help="grid step of d")
     panel = argparse.ArgumentParser(add_help=False)
     panel.add_argument("--top", type=int, default=40, help="panel universe: top N by dollar volume on the first day")
     panel.add_argument("--every", type=int, default=5, help="trade on every k-th panel bar (TG-8: 5)")
@@ -264,9 +266,11 @@ def main():
     if args.cmd in ("meta", "etf") and (args.panel if args.cmd == "meta" else True):
         return panel_command(args)
     cfg = settings(args.set, args)
-    if args.cmd != "dataset":
+    if args.cmd not in ("dataset", "fracdiff"):
         require()
     bars, info = load(args)
+    if args.cmd == "fracdiff":
+        return print_fracdiff(bars, info, args.step)
     cfg = {**cfg, "holdout_from": info["holdout_from"]}
     try:
         ds, sp = dataset.prepare(bars, cfg)
@@ -370,6 +374,20 @@ def panel_command(args):
             for i in range(len(pr.t)):
                 w.writerow([int(pr.t[i]), *("" if not np.isfinite(x) else f"{x:.8g}" for x in pr.value[i])])
         print(f"saved {path}")
+
+
+def print_fracdiff(bars, info, step):
+    """FFD of the log close for d on a grid, on the bars before the holdout only (d is then a fair choice)."""
+    from .fracdiff import THRESHOLD, min_d
+    dev = bars.t_close < info["holdout_from"]
+    out = min_d(np.log(bars.close[dev]), step=step)
+    print(f"\nFFD of log(close) on the {int(dev.sum()):,} bars before the holdout (weights down to {THRESHOLD:g}); "
+          f"ADF with a constant, one lag, 5% value:")
+    print(f"{'d':>6}{'ADF':>10}{'5% value':>10}{'corr with log price':>21}{'window':>8}")
+    for r in out["table"]:
+        print(f"{r['d']:>6.2f}{r['adf']:>10.2f}{r['critical']:>10.2f}{r['corr']:>21.3f}{r['window']:>8}")
+    print("smallest stationary d: " + ("none up to 1" if out["d"] is None else
+          f"{out['d']:.2f} (train with -s ffd_d={out['d']:.2f})"))
 
 
 def pr_label(pr) -> str:

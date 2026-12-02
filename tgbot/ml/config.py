@@ -17,7 +17,7 @@ class Param:
     lo: float
     hi: float
     is_int: bool
-    group: str  # label | weights | cv | model | strategy
+    group: str  # label | weights | features | cv | model | strategy
     doc: str
     models: tuple = MODELS  # model params: the libraries that have it
 
@@ -34,11 +34,15 @@ PARAMS = (
           "bar log returns move this many rolling volatilities (vol_span) up or down since the last event."),
     Param("cusum_h", 0.005, 1e-5, 1, False, "label", "Event sampling cusum_fixed: the same with a fixed threshold, as a "
           "log return (0.005 = about 0.5%)."),
+    Param("ffd_d", 0.0, 0, 2, False, "features", "Adds the feature ffd: the log close fractionally differenced by "
+          "this d (0 = off). Small d keeps the price level's memory, large d approaches returns; `python -m "
+          "tgbot.ml fracdiff` finds the smallest d that is stationary. Its window (~hundreds of bars) also widens "
+          "the default embargo."),
     Param("folds", 5, 2, 20, True, "cv", "Purged k-fold: the samples before the holdout are cut into this many time "
           "blocks; each block is predicted by a model trained on the others."),
     Param("embargo", None, 0, 5000, True, "cv", "Bars after each test block left out of training: their features and "
-          "barrier volatility still contain the test block's prices. Empty = max(100, vol_span): the longest feature "
-          "window or the volatility window."),
+          "barrier volatility still contain the test block's prices. Empty = the longest of 100 (the feature "
+          "windows), vol_span and the ffd window."),
     Param("learning_rate", 0.05, 0.001, 1, False, "model", "Shrinkage: each tree adds only this share of its fit. "
           "Lower needs more trees but usually generalises better."),
     Param("n_estimators", 1000, 1, 20000, True, "model", "Most boosting rounds (trees). A ceiling: early stopping "
@@ -83,7 +87,7 @@ def resolve(req: dict) -> dict:
     for p in PARAMS:
         v = req.get(p.name)
         if v is None or v == "":
-            v = max(LOOKBACK, out["vol_span"]) if p.default is None else p.default  # None: the embargo
+            v = embargo(out) if p.default is None else p.default  # None: the embargo
         try:
             v = float(v)
         except (TypeError, ValueError):
@@ -104,6 +108,12 @@ def resolve(req: dict) -> dict:
     symbol = str(req.get("symbol") or "").upper()
     out["experiment"] = str(req.get("experiment") or "").strip()[:80] or f"{symbol}-{req.get('kind') or 'dollar'}"
     return out
+
+
+def embargo(cfg: dict) -> int:
+    """Default embargo in bars: the longest look-back of the features (100), the volatility window and the ffd window."""
+    from .fracdiff import weights
+    return max(LOOKBACK, cfg["vol_span"], len(weights(cfg["ffd_d"])) - 1 if cfg.get("ffd_d", 0) > 0 else 0)
 
 
 def for_model(cfg: dict) -> dict:

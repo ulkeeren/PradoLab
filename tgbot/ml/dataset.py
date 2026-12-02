@@ -16,8 +16,8 @@ from ..backtest.data import activity, recorded_range, suggest_threshold
 from ..backtest.indicators import rolling_std
 from ..backtest.overfit import purged_kfold
 from .config import HOLDOUT, VALID
-from .features import NAMES, features
 from .events import sample
+from .features import feature_names, features
 from .labels import LOWER, UPPER, VERTICAL, triple_barrier
 from .weights import attribution, uniqueness
 
@@ -44,8 +44,8 @@ class Dataset:
 
 
 def build(bars, pt=1.0, sl=1.0, max_bars=20, vol_span=50, weights="none", decay=1.0, sampling="every", cusum_k=2.0,
-          cusum_h=0.005, **_) -> Dataset:
-    X = features(bars)
+          cusum_h=0.005, ffd_d=0.0, **_) -> Dataset:
+    X = features(bars, ffd_d)
     r1 = np.r_[np.nan, np.diff(np.log(bars.close))]
     y, t1, touch, ret = triple_barrier(bars.close, rolling_std(r1, vol_span), pt, sl, max_bars)
     ok = np.isfinite(X).all(axis=1) & (t1 >= 0)
@@ -53,8 +53,8 @@ def build(bars, pt=1.0, sl=1.0, max_bars=20, vol_span=50, weights="none", decay=
     if ev is not None:  # only the bars where the CUSUM filter fired become samples
         ok &= np.isin(np.arange(len(ok)), ev)
     keep = np.flatnonzero(ok)
-    ds = Dataset(X[keep], y[keep].astype(np.int64), keep, t1[keep], touch[keep], ret[keep], len(bars), list(NAMES),
-                 sampling=sampling, n_events=None if ev is None else len(ev))
+    ds = Dataset(X[keep], y[keep].astype(np.int64), keep, t1[keep], touch[keep], ret[keep], len(bars),
+                 feature_names(ffd_d), sampling=sampling, n_events=None if ev is None else len(ev))
     return weigh(ds, r1, weights)
 
 
