@@ -208,6 +208,42 @@ MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and th
   127.0.0.1/localhost on its port, from its own page, and POSTs only as JSON (no cross-site or DNS-rebinding calls). Not in this version: sample weights by label
   uniqueness and a CUSUM event filter (AFML ch. 3-4) would sharpen the labels. Meta-labeling has its own section below.
 
+### Sample weights and the sequential bootstrap (`tgbot/ml/weights.py`, AFML ch. 4)
+
+Triple-barrier labels overlap: a label decided at bar t0 and ended at t1 is built from bars t0+1 .. t1, and its
+neighbours use many of the same bars. Without weights the model sees one price move several times, grows
+overconfident, and CV scores come out optimistic.
+
+```powershell
+.venv\Scripts\python -m tgbot.ml train --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --weights none,uniqueness,return,seqboot
+.venv\Scripts\python -m tgbot.ml meta  --root E:\tgdata --symbol BTCUSDT ... --primary sma_cross --weights none,uniqueness -s decay=0.5
+```
+
+- Concurrency c_t = labels using bar t. Average uniqueness of a label = mean of 1/c_t over its bars (1 = it shares
+  no bar). `dataset` prints it, and the ML tab shows it as a card.
+- `--weights uniqueness`: each sample weighs its uniqueness. `return`: |sum of its bars' returns, each split among
+  the open labels| (big, rarely shared moves count most). `seqboot`: each training set is a sequential bootstrap
+  (draws favour samples overlapping the drawn ones least), scored by uniqueness. `-s decay=x`: linear time decay
+  over cumulative uniqueness, 1 for the newest; x = 1 none, x < 0 drops the oldest |x| share. Weights have mean 1, so
+  `min_child_weight` keeps its meaning. Meta-labeling computes them per instrument.
+- Weights enter training (boosters, both baselines, the early-stopping validation) and every CV, out-of-fold and
+  holdout score. MLflow logs `weights` / `decay` as params and the mean uniqueness and effective sample size
+  ((sum w)^2 / sum w^2) as metrics.
+- A weighting is a model choice: weighted and unweighted runs on the same data share one DSR family. `train` with
+  several weightings (or models) logs the PBO across that command's runs on each of them. Meta runs with several
+  weightings count each as trials of the run (DSR and PBO). A study keeps one weighting.
+
+Real data (BTCUSDT dollar bars 9-30 Nov, xgboost defaults, 20-bar labels; Dec 2026): the mean uniqueness is 0.068,
+so each label shares its bars with ~15 others and only ~1,200 of 17,853 labels are independent. Uniqueness weights come
+out nearly even (effective size 16,480), so weighting changes little:
+- CV log loss: unweighted 0.6889 vs majority 0.6906 (a small edge); weighted 0.6909-0.6915 vs 0.6908-0.6915 (none).
+  This is what the weights are for: the unweighted CV edge was the overlap counting the same moves again. CV AUC
+  0.530-0.549 for all four. Holdout: every model is worse than the majority baseline.
+- After costs every weighting loses more than unweighted (dev -65% to -70% vs -43%): the weighted models trade about
+  twice as often. PBO across the four is 0%: the ranking is stable (unweighted least bad), not profitable. DSR <= 3%.
+- Meta-labeling (SMA 10/30, label "profit"): uniqueness weights give a CV AUC of 0.554 vs 0.547 but no precision gain
+  (43.2% = the base rate) and a worse holdout (10 bets, 30% precision).
+
 ## Cross-sectional panel (common dollar-bar clock)
 
 Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their
