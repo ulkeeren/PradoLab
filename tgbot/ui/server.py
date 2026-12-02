@@ -239,6 +239,7 @@ class Api:
         return jsonable({
             "missing": gone, "setup": ml_models.SETUP, "versions": None if gone else ml_tracking.versions(),
             "models": list(ml_config.MODELS), "params": ml_config.meta(), "features": list(FEATURES),
+            "weights": [{"name": k, "doc": ml_config.WEIGHT_DOCS[k]} for k in ml_config.WEIGHTS],
             "holdout": ml_config.HOLDOUT, "valid": ml_config.VALID, "jobs": self.jobs.active(),
             "space": ml_tune.space_meta(), "startup_trials": ml_tune.STARTUP_TRIALS, "warmup_folds": ml_tune.WARMUP_FOLDS,
             "links": {"mlflow": f"http://127.0.0.1:{ml_tracking.MLFLOW_PORT}",

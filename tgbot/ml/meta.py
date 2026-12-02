@@ -46,7 +46,7 @@ from ..backtest.etf import etf, pair_baskets, residual_baskets
 from ..backtest.indicators import rolling_std
 from ..backtest.overfit import moments, pbo, psr
 from ..backtest.strategies import STRATEGIES
-from . import dataset, models, tracking, train
+from . import dataset, models, tracking, train, weights
 from .features import NAMES, features
 from .labels import LOWER, UPPER, VERTICAL
 
@@ -366,13 +366,17 @@ def predict(ds, sp, cfg, progress=None) -> dict:
     and the baselines' scores."""
     cv = train.cross_validate(ds, sp, cfg, progress, explain=False)
     p = cv["p"]
+    rng = np.random.default_rng(cfg["seed"] + 1)  # seqboot draws of the final model
     fit_i, val_i = dataset.inner_split(sp.dev, ds.t0, ds.t1)
-    final = models.fit(cfg["model"], ds.X[fit_i], ds.y[fit_i], ds.X[val_i], ds.y[val_i], cfg, ds.names)
+    final = models.fit(cfg["model"], ds.X[fit_i], ds.y[fit_i], ds.X[val_i], ds.y[val_i], cfg, ds.names,
+                       train.fit_weights(ds, fit_i, cfg, rng), train.score_weights(ds, val_i))
     dev, h = sp.dev, sp.holdout
     p["model"][h] = final.predict(ds.X[h])
-    p["logistic"][h] = models.logistic(ds.X[dev], ds.y[dev], ds.X[h])
-    p["majority"][h] = ds.y[dev].mean()
-    return {"p": p["model"], "cv": cv["cv"], "holdout": {k: models.scores(ds.y[h], v[h]) for k, v in p.items()},
+    w_dev = train.fit_weights(ds, dev, cfg, rng)
+    p["logistic"][h] = models.logistic(ds.X[dev], ds.y[dev], ds.X[h], w_dev)
+    p["majority"][h] = train._base_rate(ds.y[dev], w_dev)
+    return {"p": p["model"], "cv": cv["cv"],
+            "holdout": {k: models.scores(ds.y[h], v[h], train.score_weights(ds, h)) for k, v in p.items()},
             "trees": final.curve["trees"], "gain": dict(zip(ds.names, (final.gain() / max(final.gain().sum(), 1e-12)).tolist()))}
 
 
@@ -409,6 +413,8 @@ def evaluate(pr: Primary, cfg: dict, cut_ms: int, progress=None) -> dict:
     keep = (t1 >= 0) & np.isfinite(pr.X).all(axis=1)
     ds = dataset.Dataset(pr.X[keep], y[keep], pr.t0[keep], t1[keep], touch[keep], ret[keep], n_rows, pr.names)
     inst, side = pr.inst[keep], pr.side[keep]
+    mode = cfg.get("weights", "none")
+    ds = dataset.weigh(ds, r, mode, cfg.get("decay", 1.0), group=inst)  # per instrument: each has its own path
     cut = int(np.searchsorted(pr.t[ds.t0], cut_ms))
     try:
         sp = dataset.split(ds.t0, ds.t1, cfg["folds"], cfg["embargo"], cut)
@@ -417,7 +423,9 @@ def evaluate(pr: Primary, cfg: dict, cut_ms: int, progress=None) -> dict:
     out = predict(ds, sp, cfg, progress)
     p = out["p"]
     cut_row = int(np.searchsorted(pr.t, cut_ms))
-    res = {"name": pr.name, "kind": pr.kind, "params": pr.params, "instruments": n_inst, "bets": len(pr.t0),
+    res = {"name": pr.name + ("" if mode == "none" else f" w={mode}"), "kind": pr.kind, "params": pr.params,
+           "weights": mode, **weights.stats(ds.w if ds.w is not None else np.ones(len(ds)), ds.u),
+           "instruments": n_inst, "bets": len(pr.t0),
            "labelled": len(ds), "dev": len(sp.dev), "holdout_bets": len(sp.holdout),
            "winners": float(ds.y.mean()), "touch": {k: float(np.mean(ds.touch == v)) for k, v in
                                                      (("upper", UPPER), ("lower", LOWER), ("vertical", VERTICAL))},
@@ -490,17 +498,20 @@ def fingerprint(data: dict, cfg: dict) -> str:
     return f"{data.get('source')}|{data.get('exchange')}|{holdout_key(data, cfg)}"
 
 
-def run(primaries: list, cfg: dict, root, data: dict, progress=None, experiment: str | None = None) -> dict:
-    """Evaluate every primary, log the run and its trials to MLflow; returns what load() gives."""
+def run(primaries: list, cfg: dict, root, data: dict, progress=None, experiment: str | None = None,
+        weightings: list | None = None) -> dict:
+    """Evaluate every primary under every weighting (weights.MODES; default: cfg["weights"]), log the run and its
+    trials to MLflow; returns what load() gives."""
     models.require()
     progress = progress or (lambda msg, frac: None)
     t_start = time.perf_counter()
     cut_ms = cfg["holdout_from"]
     results, skipped = [], []
-    for k, pr in enumerate(primaries):
-        progress(f"primary {k + 1}/{len(primaries)}: {pr.name}", 0.05 + 0.8 * k / max(len(primaries), 1))
+    jobs = [(pr, wm) for pr in primaries for wm in (weightings or [cfg.get("weights", "none")])]
+    for k, (pr, wm) in enumerate(jobs):
+        progress(f"primary {k + 1}/{len(jobs)}: {pr.name} ({wm} weights)", 0.05 + 0.8 * k / len(jobs))
         try:
-            results.append(evaluate(pr, cfg, cut_ms))
+            results.append(evaluate(pr, {**cfg, "weights": wm}, cut_ms))
         except ValueError as e:
             skipped.append({"name": pr.name, "reason": str(e)})
     if not results:
@@ -512,6 +523,8 @@ def run(primaries: list, cfg: dict, root, data: dict, progress=None, experiment:
     progress("logging to MLflow", 0.9)
     experiment = experiment or f"meta-{data.get('symbol') or 'panel'}-{data.get('kind') or 'statarb'}"
     params = {k: v for k, v in cfg.items() if k not in ("band", "experiment")}
+    if weightings:
+        params["weights"] = ",".join(weightings)
     name = ", ".join(r["name"] for r in results) + f" | label {cfg.get('label_rule', 'take')}"
     name += f" | {len(skipped)} skipped" if skipped else ""
     parent = tracking.start_run(root, experiment, name[:250], "meta", params=params,
@@ -522,9 +535,11 @@ def run(primaries: list, cfg: dict, root, data: dict, progress=None, experiment:
             seg_m = {f"{seg}_{k}": val for seg in SEGMENTS for k, val in r["segments"][seg][v].items()
                      if isinstance(val, (int, float))}
             child = tracking.start_run(root, experiment, f"{r['name']} {v}", "meta_trial", parent=parent,
-                                       params={**r["params"], "primary": r["kind"], "variant": v},
+                                       params={**r["params"], "primary": r["kind"], "variant": v,
+                                               "weights": r["weights"], "decay": cfg.get("decay", 1.0)},
                                        tags={"fingerprint": fp, "holdout_key": hk, "primary": r["name"], "variant": v})
             tracking.log(root, child, metrics={**seg_m, "cv_auc": r["cv"]["model"]["auc"],
+                                               **{k: r[k] for k in ("weight_mean_uniqueness", "weight_ess")},
                                                "cv_logloss": r["cv"]["model"]["logloss"],
                                                "holdout_auc": r["holdout"]["model"]["auc"]})
             tracking.end_run(root, child)

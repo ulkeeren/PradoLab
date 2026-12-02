@@ -56,11 +56,20 @@ def settings(items, args) -> dict:
         if not sep or name.strip() not in config.BY_NAME:
             raise SystemExit(f"bad -s {item!r}: expected name=value with a name from `-s help`")
         req[name.strip()] = value.strip()
-    req.update(symbol=args.symbol, kind=args.bars, experiment=getattr(args, "experiment", None))
+    req.update(symbol=args.symbol, kind=args.bars, experiment=getattr(args, "experiment", None),
+               weights=weightings(args)[0])
     try:
         return config.resolve(req)
     except ValueError as e:
         raise SystemExit(str(e)) from None
+
+
+def weightings(args) -> list:
+    out = [w.strip() for w in args.weights.split(",") if w.strip()] or ["none"]
+    bad = [w for w in out if w not in config.WEIGHTS]
+    if bad or (args.cmd == "tune" and len(out) > 1):
+        raise SystemExit(f"--weights takes {', '.join(config.WEIGHTS)} (tune: one of them), got {args.weights!r}")
+    return out
 
 
 def load(args):
@@ -84,7 +93,8 @@ def print_dataset(s: dict):
     t = s["touch"]
     print(f"{s['samples']:,} samples from {s['bars']:,} bars, {s['features']} features; label up {pct(s['up_share'])} "
           f"(barrier hit: upper {pct(t['upper'])}, lower {pct(t['lower'])}, vertical {pct(t['vertical'])}); "
-          f"{s['mean_bars_to_touch']:.1f} bars to the touch on average")
+          f"{s['mean_bars_to_touch']:.1f} bars to the touch on average; average uniqueness {num(s.get('uniqueness'), 3)} "
+          f"(1 = no two labels share a bar)")
     if "dev" in s:
         print(f"development {s['dev']:,} / holdout {s['holdout']:,} (up {pct(s['holdout_up_share'])}),"
               f" {s['purged']} purged at the boundary; folds (train/test): "
@@ -104,6 +114,7 @@ def print_run(r: dict, details: bool = False):
     print(f"{r['data']['symbol']} {r['data']['kind']} bars, {time.strftime('%Y-%m-%d %H:%M', time.gmtime(r['data']['start'] / 1000))}"
           f" .. {time.strftime('%Y-%m-%d %H:%M', time.gmtime(r['data']['end'] / 1000))} UTC; {d['samples']:,} samples "
           f"(dev {d['dev']:,}, holdout {d['holdout']:,}); labels pt {c['pt']:g} sl {c['sl']:g} max_bars {c['max_bars']}; "
+          f"weights {c.get('weights', 'none')} (decay {c.get('decay', 1):g}); "
           f"final model {r['final']['trees']} trees; {r.get('seconds', '-')} s")
     print(f"{'':<14}{'':<10}{'log loss':>10}{'AUC':>8}{'Brier':>8}{'accuracy':>10}")
     for seg, label in (("cv", "CV (fold mean)"), ("holdout", "holdout")):
@@ -159,6 +170,8 @@ def main():
     size.add_argument("--bars-per-day", type=float, default=1000.0)
     size.add_argument("--threshold", type=float, help="explicit bar threshold (time bars: seconds)")
     data.add_argument("-s", "--set", action="append", default=[], metavar="NAME=VALUE", help="a setting; -s help")
+    data.add_argument("--weights", default="none", help="sample weights (AFML ch. 4): none, uniqueness, return or "
+                      "seqboot; train and meta take a comma list and run each (time decay: -s decay=0.5)")
     root = argparse.ArgumentParser(add_help=False)
     root.add_argument("--root", required=True)
     p = argparse.ArgumentParser(prog="tgbot.ml", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
@@ -265,12 +278,19 @@ def main():
             prims = [meta.make_primary(*meta.parse_primary(sp), cfg, bars=bars, market=market) for sp in args.primary]
             data = {"source": "bars", "exchange": args.exchange, "symbol": bars.symbol, "kind": bars.kind,
                     "threshold": bars.threshold, "start": int(bars.t_open[0]), "end": int(bars.t_close[-1])}
-            return print_meta(meta.run(prims, cfg, args.root, data, show, args.experiment))
+            return print_meta(meta.run(prims, cfg, args.root, data, show, args.experiment, weightings(args)))
         except ValueError as e:
             raise SystemExit(str(e)) from None
     from . import train
+    ids = []
     for model in [m.strip() for m in args.model.split(",") if m.strip()]:
-        print_run(train.run(bars, config.resolve({**cfg, "model": model}), args.root, info, market, show), details=True)
+        for w in weightings(args):
+            r = train.run(bars, config.resolve({**cfg, "model": model, "weights": w}), args.root, info, market, show)
+            print_run(r, details=True)
+            ids.append(r["id"])
+    if len(ids) > 1:
+        print(f"\nPBO across these {len(ids)} runs' out-of-fold returns: {pct(train.log_pbo(args.root, ids))} "
+              f"(logged on each run); their DSR counts every run on these data, see `runs`.")
 
 
 def panel_command(args):
@@ -294,7 +314,8 @@ def panel_command(args):
                    "label_rule": args.label}
             prims = [meta.make_primary(*meta.parse_primary(sp), cfg, panel=pd) for sp in args.primary]
             show = lambda msg, frac, info=None: print(f"  {frac * 100:3.0f}% {msg}", flush=True)  # noqa: E731
-            return print_meta(meta.run(prims, cfg, args.root, {"source": "panel", **pd.info}, show, args.experiment))
+            return print_meta(meta.run(prims, cfg, args.root, {"source": "panel", **pd.info}, show, args.experiment,
+                                       weightings(args)))
         pairs = meta.make_primary("pairs", {"n_pairs": args.pairs}, cfg, panel=pd)
         pca = meta.make_primary(*meta.parse_primary("pca:" + args.pca), cfg, panel=pd)
     except ValueError as e:

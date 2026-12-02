@@ -13,8 +13,8 @@ import time
 import numpy as np
 
 from ..backtest.engine import backtest, log_returns
-from ..backtest.overfit import moments
-from . import config, dataset, models, tracking
+from ..backtest.overfit import moments, pbo
+from . import config, dataset, models, tracking, weights
 
 BASELINES = ("logistic", "majority")
 SCORES = ("logloss", "auc", "brier", "accuracy")
@@ -23,21 +23,40 @@ STRATEGY_METRICS = ("total_return", "return_before_costs", "benchmark_return", "
 CHART_POINTS = 1500
 
 
-def _logloss(y, p) -> float:
+def _logloss(y, p, w=None) -> float:
     p = np.clip(p, 1e-7, 1 - 1e-7)
-    return float(-np.mean(y * np.log(p) + (1 - y) * np.log(1 - p)))
+    return float(-np.average(y * np.log(p) + (1 - y) * np.log(1 - p), weights=w))
 
 
-def importance(model, X, y, rng, repeats: int = 3) -> tuple[np.ndarray, np.ndarray]:
-    """(mean |SHAP| per feature, permutation importance per feature) on test samples."""
+def fit_weights(ds, idx, cfg, rng):
+    """Training weights of the samples `idx`: None unweighted; for seqboot the copies a sequential bootstrap of
+    them draws (weights.sequential_bootstrap, one draw per sample) times the time decay; else the dataset's weights."""
+    if ds.w is None:
+        return None
+    if cfg.get("weights") == "seqboot":
+        draws = weights.sequential_bootstrap(ds.t0[idx], ds.t1[idx], rng=rng)
+        return np.bincount(draws, minlength=len(idx)) * ds.decay[idx]
+    return ds.w[idx]
+
+
+def score_weights(ds, idx):
+    return None if ds.w is None else ds.w[idx]
+
+
+def _base_rate(y, w):
+    return float(np.average(y, weights=w)) if w is not None and w.sum() > 0 else float(y.mean())
+
+
+def importance(model, X, y, rng, repeats: int = 3, w=None) -> tuple[np.ndarray, np.ndarray]:
+    """(mean |SHAP| per feature, permutation importance per feature) on test samples, weighted by w."""
     shap = np.abs(model.contribs(X)[:, :-1]).mean(axis=0)
-    base = _logloss(y, model.predict(X))
+    base = _logloss(y, model.predict(X), w)
     perm = np.zeros(X.shape[1])
     for j in range(X.shape[1]):
         Xp = X.copy()
         for _ in range(repeats):
             Xp[:, j] = rng.permutation(X[:, j])
-            perm[j] += (_logloss(y, model.predict(Xp)) - base) / repeats
+            perm[j] += (_logloss(y, model.predict(Xp), w) - base) / repeats
     return shap, perm
 
 
@@ -102,16 +121,19 @@ def cross_validate(ds, sp, cfg, progress=None, report=None, explain: bool = True
     for k, (tr, te) in enumerate(sp.folds):
         progress(f"fold {k + 1}/{len(sp.folds)}: {cfg['model']} + baselines", 0.1 + 0.7 * k / len(sp.folds))
         fit_i, val_i = dataset.inner_split(tr, ds.t0, ds.t1)
-        m = models.fit(cfg["model"], X[fit_i], y[fit_i], X[val_i], y[val_i], cfg, ds.names)
+        m = models.fit(cfg["model"], X[fit_i], y[fit_i], X[val_i], y[val_i], cfg, ds.names,
+                       fit_weights(ds, fit_i, cfg, rng), score_weights(ds, val_i))
         p["model"][te] = m.predict(X[te])
-        p["logistic"][te] = models.logistic(X[tr], y[tr], X[te])
-        p["majority"][te] = y[tr].mean()
+        w_tr = fit_weights(ds, tr, cfg, rng)
+        p["logistic"][te] = models.logistic(X[tr], y[tr], X[te], w_tr)
+        p["majority"][te] = _base_rate(y[tr], w_tr)
         fold_of[te] = k + 1
         curves.append(m.curve)
         folds.append({"fold": k + 1, "train": len(tr), "fit": len(fit_i), "valid": len(val_i), "test": len(te),
-                      "trees": m.curve["trees"], "scores": {name: models.scores(y[te], v[te]) for name, v in p.items()}})
+                      "trees": m.curve["trees"],
+                      "scores": {name: models.scores(y[te], v[te], score_weights(ds, te)) for name, v in p.items()}})
         if explain:
-            s, q = importance(m, X[te], y[te], rng)
+            s, q = importance(m, X[te], y[te], rng, w=score_weights(ds, te))
             g = m.gain()
             shap.append(s)
             perm.append(q)
@@ -144,22 +166,25 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
         X, y, p = ds.X, ds.y, cv["p"]
         progress("final model on all development samples", 0.82)
         fit_i, val_i = dataset.inner_split(sp.dev, ds.t0, ds.t1)
-        final = models.fit(kind, X[fit_i], y[fit_i], X[val_i], y[val_i], cfg, ds.names)
+        rng = np.random.default_rng(cfg["seed"] + 1)  # seqboot draws of the final model
+        final = models.fit(kind, X[fit_i], y[fit_i], X[val_i], y[val_i], cfg, ds.names,
+                           fit_weights(ds, fit_i, cfg, rng), score_weights(ds, val_i))
         dev, h = sp.dev, sp.holdout
         p["model"][h] = final.predict(X[h])
-        p["logistic"][h] = models.logistic(X[dev], y[dev], X[h])
-        p["majority"][h] = y[dev].mean()
+        w_dev = fit_weights(ds, dev, cfg, rng)
+        p["logistic"][h] = models.logistic(X[dev], y[dev], X[h], w_dev)
+        p["majority"][h] = _base_rate(y[dev], w_dev)
 
         progress("strategy check: backtest with costs", 0.9)
         strat = {seg: strategy_check(bars, ds, idx, p["model"][idx], cfg, market)
                  for seg, idx in (("dev", dev), ("holdout", h))}
-        holdout = {name: models.scores(y[h], v[h]) for name, v in p.items()}
+        holdout = {name: models.scores(y[h], v[h], score_weights(ds, h)) for name, v in p.items()}
         summary = dataset.summary(ds, sp, bars)
         details = {
             "created": int(time.time() * 1000), "model": kind, "features": ds.names,
             "data": {**(data or {}), "symbol": bars.symbol, "kind": bars.kind, "threshold": bars.threshold,
                      "bars": len(bars), "start": int(bars.t_open[0]), "end": int(bars.t_close[-1])},
-            "dataset": summary, "cv": cv["cv"], "oof": {name: models.scores(y[dev], v[dev]) for name, v in p.items()},
+            "dataset": summary, "cv": cv["cv"], "oof": {name: models.scores(y[dev], v[dev], score_weights(ds, dev)) for name, v in p.items()},
             "holdout": holdout, "final": {"trees": final.curve["trees"], "fit": len(fit_i), "valid": len(val_i)},
             "folds": cv["folds"], "curves": [*cv["curves"], final.curve],
             "calibration": {"oof": calibration(y[dev], p["model"][dev]), "holdout": calibration(y[h], p["model"][h])},
@@ -174,10 +199,12 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
         tracking.log(root, run_id, metrics={
             **flat_scores(cv["cv"], "cv"), **flat_scores(holdout, "holdout"),
             **{k: v for seg, s in strat.items() for k, v in flat_strategy(s, seg).items()},
+            **weights.stats(ds.w if ds.w is not None else np.ones(len(ds)), ds.u),
             "samples": len(ds), "dev": len(dev), "holdout": len(h), "trees": final.curve["trees"],
             "seconds": details["seconds"]},
             series={"curve_train_logloss": final.curve["train"], "curve_valid_logloss": final.curve["valid"]})
         rows = np.r_[dev, h]
+        tracking.log_table(root, run_id, "returns.parquet", {"log_return": strat["dev"]["returns"]})  # for log_pbo
         tracking.log_table(root, run_id, "oof.parquet", {
             "bar": ds.t0[rows], "t_close": bars.t_close[ds.t0[rows]], "t1_bar": ds.t1[rows], "y": y[rows],
             "touch": ds.touch[rows], "ret": ds.ret[rows], "fold": cv["fold_of"][rows],
@@ -198,3 +225,14 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
         tracking.end_run(root, run_id, "FAILED")
         raise
     return tracking.load(root, run_id)
+
+
+def log_pbo(root, run_ids: list) -> float:
+    """PBO across train runs on the same data (e.g. one command's models x weightings) from their out-of-fold
+    strategy returns; logged as `pbo` on each run. Returns it (NaN with fewer than two runs)."""
+    cols = [tracking.load_table(root, r, "returns.parquet")["log_return"] for r in run_ids]
+    n = min(map(len, cols), default=0)
+    value = pbo(np.column_stack([c[:n] for c in cols])) if len(cols) > 1 and n else math.nan
+    for r in run_ids:
+        tracking.log(root, r, metrics={"pbo": value})
+    return value

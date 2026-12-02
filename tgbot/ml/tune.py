@@ -77,7 +77,7 @@ def _fingerprint(bars, cfg) -> dict:
     """What a resumed study must share with its earlier trials: the data and every setting that is not searched."""
     searched = {n for n, *_ in SPACE[cfg["model"]]}
     fixed = {p.name: cfg[p.name] for p in config.PARAMS if p.name not in searched and cfg["model"] in p.models}
-    return {"model": cfg["model"], **fixed, "symbol": bars.symbol, "kind": bars.kind, "threshold": bars.threshold,
+    return {"model": cfg["model"], **fixed, "weights": cfg.get("weights", "none"), "symbol": bars.symbol, "kind": bars.kind, "threshold": bars.threshold,
             "bars": len(bars), "start": int(bars.t_open[0]), "end": int(bars.t_close[-1]),
             "holdout_from": cfg.get("holdout_from"), "code": code_hash()}
 

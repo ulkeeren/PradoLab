@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from .features import LOOKBACK
+from .weights import MODES as WEIGHTS
 
 MODELS = ("xgboost", "lightgbm")
 HOLDOUT = 0.2  # last share of the data's time span: scored at the end, never used for early stopping, CV or tuning
@@ -15,7 +16,7 @@ class Param:
     lo: float
     hi: float
     is_int: bool
-    group: str  # label | cv | model | strategy
+    group: str  # label | weights | cv | model | strategy
     doc: str
     models: tuple = MODELS  # model params: the libraries that have it
 
@@ -53,6 +54,9 @@ PARAMS = (
     Param("reg_alpha", 0.0, 0, 1000, False, "model", "L1 penalty on leaf values: pushes small ones to exactly 0."),
     Param("reg_lambda", 1.0, 0, 1000, False, "model", "L2 penalty on leaf values: leaves with few samples move the "
           "prediction less."),
+    Param("decay", 1.0, -0.99, 1, False, "weights", "Time decay of the sample weights: 1 = none; 0.5 = the oldest "
+          "sample weighs half as much as the newest (linear in cumulative uniqueness); below 0 = the oldest share "
+          "(e.g. -0.3: 30%) gets no weight. Applies to every weighting, including none."),
     Param("seed", 42, 0, 2 ** 31 - 1, True, "model", "Seed of the row and feature sampling: same data + settings + "
           "seed = the same model."),
     Param("band", 0.05, 0, 0.49, False, "strategy", "Long when P(up) > 0.5 + band, short when < 0.5 - band, flat "
@@ -86,6 +90,9 @@ def resolve(req: dict) -> dict:
     for k in DATA_KEYS:
         if k in req:
             out[k] = req[k]
+    out["weights"] = req.get("weights") or "none"
+    if out["weights"] not in WEIGHTS:
+        raise ValueError(f"weights must be one of {WEIGHTS}, got {out['weights']!r}")
     symbol = str(req.get("symbol") or "").upper()
     out["experiment"] = str(req.get("experiment") or "").strip()[:80] or f"{symbol}-{req.get('kind') or 'dollar'}"
     return out
@@ -99,3 +106,13 @@ def for_model(cfg: dict) -> dict:
 def meta() -> list[dict]:
     return [{"name": p.name, "default": p.default, "min": p.lo, "max": p.hi, "int": p.is_int, "group": p.group,
              "doc": p.doc, "models": list(p.models)} for p in PARAMS]
+
+
+WEIGHT_DOCS = {  # one line each, next to the UI's weights choice (weights.py has the details)
+    "none": "Every sample counts the same (overlapping labels are counted again and again).",
+    "uniqueness": "Each sample weighs its average uniqueness: the mean of 1 / (labels open) over its bars.",
+    "return": "Each sample weighs |sum of its bars' returns, each split among the labels open on it|: big, rarely "
+              "shared moves count most.",
+    "seqboot": "Each training set is a sequential bootstrap (draws favour samples that overlap the drawn ones least); "
+               "scores are weighted by uniqueness.",
+}

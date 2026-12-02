@@ -57,8 +57,9 @@ class Model:
         return np.asarray(self.booster.feature_importance(importance_type="gain"), dtype=float)
 
 
-def fit(kind: str, X, y, X_val, y_val, cfg: dict, names: list) -> Model:
-    """Boosted trees on (X, y), early-stopped on (X_val, y_val); `cfg` holds the config.PARAMS values."""
+def fit(kind: str, X, y, X_val, y_val, cfg: dict, names: list, w=None, w_val=None) -> Model:
+    """Boosted trees on (X, y), early-stopped on (X_val, y_val); `cfg` holds the config.PARAMS values; w / w_val =
+    sample weights (None: unweighted), also behind the validation log loss early stopping watches."""
     rounds, patience, seed = cfg["n_estimators"], cfg["early_stopping_rounds"], cfg["seed"]
     if kind == "xgboost":
         import xgboost as xgb
@@ -66,8 +67,8 @@ def fit(kind: str, X, y, X_val, y_val, cfg: dict, names: list) -> Model:
                   "eta": cfg["learning_rate"], "max_depth": cfg["max_depth"], "min_child_weight": cfg["min_child_weight"],
                   "subsample": cfg["subsample"], "colsample_bytree": cfg["colsample"], "alpha": cfg["reg_alpha"],
                   "lambda": cfg["reg_lambda"], "seed": seed, "nthread": THREADS}
-        d_fit = xgb.DMatrix(X, y, feature_names=names, nthread=THREADS)
-        d_val = xgb.DMatrix(X_val, y_val, feature_names=names, nthread=THREADS)
+        d_fit = xgb.DMatrix(X, y, weight=w, feature_names=names, nthread=THREADS)
+        d_val = xgb.DMatrix(X_val, y_val, weight=w_val, feature_names=names, nthread=THREADS)
         hist = {}
         b = xgb.train(params, d_fit, rounds, evals=[(d_fit, "train"), (d_val, "valid")],
                       early_stopping_rounds=patience, evals_result=hist, verbose_eval=False)
@@ -82,8 +83,8 @@ def fit(kind: str, X, y, X_val, y_val, cfg: dict, names: list) -> Model:
                   "feature_fraction": cfg["colsample"], "lambda_l1": cfg["reg_alpha"], "lambda_l2": cfg["reg_lambda"],
                   "seed": seed, "deterministic": True, "force_row_wise": True, "num_threads": THREADS,
                   "verbose": -1}
-        d_fit = lgb.Dataset(X, y, feature_name=names, free_raw_data=False)
-        d_val = lgb.Dataset(X_val, y_val, reference=d_fit, free_raw_data=False)
+        d_fit = lgb.Dataset(X, y, weight=w, feature_name=names, free_raw_data=False)
+        d_val = lgb.Dataset(X_val, y_val, weight=w_val, reference=d_fit, free_raw_data=False)
         hist = {}
         b = lgb.train(params, d_fit, rounds, valid_sets=[d_fit, d_val], valid_names=["train", "valid"],
                       callbacks=[lgb.early_stopping(patience, verbose=False), lgb.record_evaluation(hist)])
@@ -93,22 +94,23 @@ def fit(kind: str, X, y, X_val, y_val, cfg: dict, names: list) -> Model:
     raise ValueError(f"unknown model {kind!r}")
 
 
-def logistic(X, y, X_test) -> np.ndarray:
-    """Baseline: L2 logistic regression on standardised features (a linear model of the same inputs)."""
+def logistic(X, y, X_test, w=None) -> np.ndarray:
+    """Baseline: L2 logistic regression on standardised features (a linear model of the same inputs), weighted by w."""
     from sklearn.linear_model import LogisticRegression
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
     m = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000))
-    return m.fit(X, y).predict_proba(X_test)[:, 1]
+    return m.fit(X, y, logisticregression__sample_weight=w).predict_proba(X_test)[:, 1]
 
 
-def scores(y, p) -> dict:
+def scores(y, p, w=None) -> dict:
     """Log loss (lower = better; ln 2 = 0.693 for a coin flip), ROC AUC (0.5 = no skill), Brier score (mean squared
-    error of the probability) and accuracy at p > 0.5."""
+    error of the probability) and accuracy at p > 0.5; weighted by the sample weights w when given."""
     from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
     y, p = np.asarray(y), np.clip(np.asarray(p, dtype=float), 1e-7, 1 - 1e-7)
     if not len(y):
         return {"logloss": None, "auc": None, "brier": None, "accuracy": None, "n": 0}
-    return {"logloss": float(log_loss(y, p, labels=[0, 1])),
-            "auc": float(roc_auc_score(y, p)) if 0 < y.mean() < 1 else None,
-            "brier": float(brier_score_loss(y, p)), "accuracy": float(np.mean((p > 0.5) == y)), "n": len(y)}
+    return {"logloss": float(log_loss(y, p, labels=[0, 1], sample_weight=w)),
+            "auc": float(roc_auc_score(y, p, sample_weight=w)) if 0 < y.mean() < 1 else None,
+            "brier": float(brier_score_loss(y, p, sample_weight=w)),
+            "accuracy": float(np.average((p > 0.5) == y, weights=w)), "n": len(y)}

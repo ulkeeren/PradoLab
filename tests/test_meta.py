@@ -244,9 +244,12 @@ def test_on_noise_meta_shows_no_edge_after_deflation_and_runs_are_logged(tmp_pat
 @needs_ml
 def test_pca_primary_end_to_end_on_a_synthetic_panel():
     pd = synthetic_panel(days=5)
-    cfg = {**config.resolve({**FAST, "max_bars": 15, "fee_bps": 0, "slippage_bps": 0}), "step": 0.0}
+    cfg = {**config.resolve({**FAST, "max_bars": 15, "fee_bps": 0, "slippage_bps": 0, "weights": "uniqueness"}),
+           "step": 0.0}
     pr = meta.make_primary("pca", {"window": 200}, cfg, panel=pd)
     res = meta.evaluate(pr, cfg, int(pd.t[int(len(pd.t) * 0.85)]))
+    assert res["name"].endswith("w=uniqueness") and 0 < res["weight_mean_uniqueness"] < 1  # per instrument
+    assert res["weight_ess"] < res["labelled"]
     assert res["dev"] > 100 and res["holdout_bets"] > 20
     s = res["segments"]["dev"]
     assert s["primary"]["bets"] == res["dev"] and s["filter"]["bets"] <= res["dev"]

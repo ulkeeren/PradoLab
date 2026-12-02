@@ -4,9 +4,10 @@
 // extra library; Optuna's own plots are in optuna-dashboard, MLflow's run comparison in the MLflow UI (linked).
 
 const ML_STORE = 'tgbot-ml-v1';
-const GROUPS = [['label', 'Labels · triple barrier'], ['cv', 'Validation'], ['model', 'Model'], ['strategy', 'Strategy check']];
+const GROUPS = [['label', 'Labels · triple barrier'], ['weights', 'Sample weights'], ['cv', 'Validation'], ['model', 'Model'],
+  ['strategy', 'Strategy check']];
 let ML = null; // /api/ml/meta
-let mlState = { tab: 'bt', mode: 'clf', model: 'xgboost', experiment: '', values: {}, study: '', trials: 20, timeout: 0 };
+let mlState = { tab: 'bt', mode: 'clf', model: 'xgboost', weights: 'none', experiment: '', values: {}, study: '', trials: 20, timeout: 0 };
 let mlRuns = [];
 let mlShown = null; // run on screen
 let mlPolling = false;
@@ -47,7 +48,7 @@ function renderMlForm() {
     const ps = ML.params.filter((p) => p.group === g && p.models.includes(model));
     const head = g === 'model'
       ? `<label>Library <select id="ml_model">${ML.models.map((m) => `<option${m === model ? ' selected' : ''}>${m}</option>`).join('')}</select></label>`
-      : '';
+      : g === 'weights' ? weightsField() : '';
     const tail = {
       cv: `<p class="hint">The last ${ML.holdout * 100}% of the samples is the holdout: scored once by the final model, never
         used for early stopping, CV or tuning. Early stopping watches the last ${ML.valid * 100}% of each training set.</p>`,
@@ -74,6 +75,7 @@ function renderMlForm() {
     mlSave();
   }));
   $('ml_model').addEventListener('change', () => { mlState.model = $('ml_model').value; mlSave(); renderMlForm(); });
+  bindWeights();
   [['ml_experiment', 'experiment'], ['ml_study', 'study'], ['ml_trials', 'trials'], ['ml_timeout', 'timeout']].forEach(([id, key]) => {
     $(id).addEventListener('change', () => { mlState[key] = $(id).value.trim(); mlSave(); });
   });
@@ -96,9 +98,26 @@ function setMlBusy(busy, kind = null) {
 function mlRequest() {
   const { req } = request(false);
   req.model = mlState.model;
+  req.weights = mlState.weights;
   req.experiment = $('ml_experiment').value.trim();
   $('ml_form').querySelectorAll('input[data-name]').forEach((el) => { req[el.dataset.name] = el.value; });
   return req;
+}
+
+// one select for both modes: which sample weights (AFML ch. 4) training and scoring use
+function weightsField() {
+  const cur = ML.weights.find((w) => w.name === mlState.weights) || ML.weights[0];
+  return `<label>Weights <select id="ml_weights">${ML.weights.map((w) => `<option${w.name === cur.name ? ' selected' : ''}>${w.name}</option>`).join('')}</select></label>
+    <p class="pdoc" id="ml_weights_doc">${esc(cur.doc)}</p>
+    <p class="pdoc">Labels that share bars repeat the same price move; weighting by uniqueness counts each move about
+      once. Training and every CV and holdout score use the weights.</p>`;
+}
+function bindWeights() {
+  $('ml_weights').addEventListener('change', () => {
+    mlState.weights = $('ml_weights').value;
+    mlSave();
+    $('ml_weights_doc').textContent = ML.weights.find((w) => w.name === mlState.weights).doc;
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------- actions
@@ -305,6 +324,7 @@ function renderDataset(d, info) {
     ['Bars', d.bars.toLocaleString('en-US')], ['Samples', d.samples.toLocaleString('en-US')],
     ['Label up', pct1(d.up_share)], ['Upper barrier', pct1(t.upper)], ['Lower barrier', pct1(t.lower)],
     ['Vertical barrier', pct1(t.vertical)], ['Bars to touch', fmtNum(d.mean_bars_to_touch, 1)],
+    ['Avg uniqueness', fmtNum(d.uniqueness, 3)],
     ['Development', d.dev.toLocaleString('en-US')], ['Holdout', d.holdout.toLocaleString('en-US')],
     ['Holdout up', pct1(d.holdout_up_share)], ['Purged', d.purged.toLocaleString('en-US')],
   ])}<p class="hint">A sample is one bar's close: ${d.features} features from that bar and the ones before it, and a label
@@ -352,7 +372,8 @@ function renderRun() {
     ['Holdout return', fmtPct(sh.metrics.total_return), sh.metrics.total_return],
     ['Holdout Sharpe / DSR', `${fmtNum(sh.metrics.sharpe, 2)} / ${pct1(sh.dsr)} <small>holdout looked at ${r.holdout_looks}×</small>`],
   ])}
-    <p class="hint">Labels pt ${c.pt} · sl ${c.sl} · max ${c.max_bars} bars · vol ${c.vol_span}; ${c.folds} folds, embargo
+    <p class="hint">Labels pt ${c.pt} · sl ${c.sl} · max ${c.max_bars} bars · vol ${c.vol_span}; weights ${esc(c.weights || 'none')}
+      (decay ${c.decay ?? 1}); ${c.folds} folds, embargo
       ${c.embargo}; ${esc(Object.entries(c).filter(([k]) => ML.params.some((p) => p.group === 'model' && p.name === k && p.models.includes(r.model)))
   .map(([k, v]) => `${k} ${v}`).join(' · '))}; band ${c.band}, fee ${c.fee_bps} bps, slippage ${c.slippage_bps} bps.
       ${r.git.commit ? `Code ${r.git.commit.slice(0, 8)}${r.git.dirty ? ' (uncommitted changes)' : ''}` : ''} ·

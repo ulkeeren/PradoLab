@@ -18,6 +18,7 @@ from ..backtest.overfit import purged_kfold
 from .config import HOLDOUT, VALID
 from .features import NAMES, features
 from .labels import LOWER, UPPER, VERTICAL, triple_barrier
+from .weights import sample_weights, time_decay, uniqueness
 
 
 @dataclass
@@ -30,17 +31,33 @@ class Dataset:
     ret: np.ndarray  # log return to the touch
     bars: int  # bars it was built from
     names: list
+    w: np.ndarray | None = None  # sample weights (weights.py), mean 1; None = unweighted. Scoring uses them, and training
+    decay: np.ndarray | None = None  # too except with seqboot, whose training weights are bootstrap draws x decay
+    u: np.ndarray | None = None  # average uniqueness of each sample
 
     def __len__(self):
         return len(self.y)
 
 
-def build(bars, pt=1.0, sl=1.0, max_bars=20, vol_span=50, **_) -> Dataset:
+def build(bars, pt=1.0, sl=1.0, max_bars=20, vol_span=50, weights="none", decay=1.0, **_) -> Dataset:
     X = features(bars)
     r1 = np.r_[np.nan, np.diff(np.log(bars.close))]
     y, t1, touch, ret = triple_barrier(bars.close, rolling_std(r1, vol_span), pt, sl, max_bars)
     keep = np.flatnonzero(np.isfinite(X).all(axis=1) & (t1 >= 0))
-    return Dataset(X[keep], y[keep].astype(np.int64), keep, t1[keep], touch[keep], ret[keep], len(bars), list(NAMES))
+    ds = Dataset(X[keep], y[keep].astype(np.int64), keep, t1[keep], touch[keep], ret[keep], len(bars), list(NAMES))
+    return weigh(ds, r1, weights, decay)
+
+
+def weigh(ds: Dataset, r, mode: str = "none", decay: float = 1.0, group=None) -> Dataset:
+    """The dataset with its sample weights (weights.sample_weights over its label windows; r = per-bar log returns
+    for return attribution, [T x instruments] with `group`); unchanged when unweighted (mode none, decay 1)."""
+    if not len(ds):
+        return ds
+    u = uniqueness(ds.t0, ds.t1, group)
+    ds.u = u
+    if mode != "none" or decay != 1:
+        ds.w, ds.decay = sample_weights(ds.t0, ds.t1, r, mode, decay, group), time_decay(u, decay)
+    return ds
 
 
 @dataclass
@@ -101,6 +118,7 @@ def summary(ds: Dataset, sp: Split | None = None, bars=None) -> dict:
         "touch": {k: float(np.mean(ds.touch == v)) if n else None
                   for k, v in (("upper", UPPER), ("lower", LOWER), ("vertical", VERTICAL))},
         "mean_bars_to_touch": float(np.mean(ds.t1 - ds.t0)) if n else None,
+        "uniqueness": float(np.mean(ds.u)) if n and ds.u is not None else None,
     }
     if sp is not None:
         out.update(dev=len(sp.dev), holdout=len(sp.holdout), purged=n - len(sp.dev) - len(sp.holdout),
