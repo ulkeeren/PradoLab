@@ -1,4 +1,70 @@
-# TGBot
+# PradoLab
+
+A personal quant research lab for crypto perpetual futures, built step by step on Marcos López de Prado's
+*Advances in Financial Machine Learning* (AFML). It records every trade on Binance USDⓈ-M futures, rebuilds years
+of history, and runs the book's methods end to end, with the statistical checks that keep a backtest honest.
+
+The lab is built to answer one question: is there an edge after costs? For the strategies tested so far the answer
+is no. The lab is designed so that a false "yes" is hard to produce.
+
+## Highlights
+
+- **Live market data in Go.** A sharded Go websocket listener records every aggregated trade of the whole USDⓈ-M
+  universe (about 1,000 messages per second, sub-second p99 feed lag, zero gaps) into a write-ahead log, compacted
+  nightly into hourly Parquet. A supervisor swaps listener versions with no gap in the data (A/B handover), and its
+  status files survive power cuts.
+- **Years of history, checked against the live feed.** A resumable backfill pulls Binance Vision archives for 1,081
+  symbols, including 261 delisted ones to avoid survivorship bias: aggregated trades, 1-minute mark prices, and every
+  funding settlement since 2019 (3.2M). Downloads are throttled and pause on their own whenever the live recorder
+  lags. Comparing the two sources showed the recorder had missed 1.5% of trades; the history now fills those gaps.
+- **AFML research stack.**
+  - Bars: tick, volume, dollar, run and imbalance bars.
+  - Labels and validation: triple-barrier labels, purged k-fold CV with an embargo, and an untouched time-based
+    holdout.
+  - Meta-labeling with probability-based bet sizing.
+  - The ETF trick for multi-leg baskets.
+- **Backtest hygiene.**
+  - Deflated Sharpe Ratio that counts every trial, pruned ones included.
+  - Probability of Backtest Overfitting, and a counter of holdout looks.
+  - Experiments tracked in MLflow; hyperparameters searched with Optuna; XGBoost and LightGBM models.
+- **Multi-asset research.**
+  - A cross-sectional panel on a common dollar-bar clock.
+  - A multi-leg backtest engine with cross and isolated margin and funding.
+  - Pairs (Engle–Granger) and PCA-residual (Avellaneda–Lee) stat-arb, tested walk-forward.
+- **Execution layer.** Paper and Binance futures testnet backends with idempotent client order IDs. An order whose
+  outcome is unknown is never resent.
+- **Web UI.** Charts, strategy backtests, a correlation panel, and ML and meta-labeling runs from the browser.
+
+## Results so far
+
+- **Stat-arb** (pairs and PCA residuals, top 60 symbols, 12 days): promising before costs, no edge after fees and
+  slippage.
+- **Meta-labeling on BTCUSDT** (November 2026): the second model raised precision from 43% to 46% and cut losses,
+  mostly by trading less. The Deflated Sharpe Ratio shows no evidence of an edge.
+- **Next:**
+  - Rerun everything on the multi-year history, which is downloading now.
+  - Then the remaining AFML chapters: sample weights, CUSUM events, fractional differencing, combinatorial purged CV
+    and microstructure features.
+  - HRP portfolios and a risk layer for a paper-trading loop.
+
+## Architecture
+
+```
+Binance websocket ─► gofeed (Go, sharded) ─► WAL (zstd frames) ─► nightly compaction ─► hourly Parquet ◄─┐
+Binance Vision archives ─► backfill (throttled, resumable, checked against live) ───────────────────────┘
+                                                                                                         │
+bars: tick · volume · dollar · run · imbalance ◄───────────────────────────────────────────────────────┘
+  ├─► backtests (single and multi-leg, funding, margin) ─► Deflated Sharpe · PBO
+  ├─► triple-barrier labels ─► purged CV ─► XGBoost / LightGBM ─► meta-labeling, bet sizing
+  └─► web UI · MLflow · Optuna
+```
+
+## Stack
+
+Python 3.14 (NumPy, pandas, PyArrow, XGBoost, LightGBM, MLflow, Optuna), Go, Parquet, TimescaleDB (optional),
+Windows Task Scheduler.
+
+## Developer guide
 
 Binance USDT-perpetual `aggTrade` feed -> tick / volume / dollar bars (López de Prado, AFML ch. 2) -> TimescaleDB.
 
