@@ -382,6 +382,41 @@ common yardsticks (lower is better; majority = the base rate, trained with the r
   unweighted, but its log loss by uniqueness is still above the base rate's (0.6913 vs 0.6897) and the holdout is
   worse (10 bets taken, 30% precision vs 29 bets, 55%).
 
+### Event sampling: the CUSUM filter (`tgbot/ml/events.py`, AFML 2.5.2.1)
+
+Asking the model about every bar mostly asks about quiet, nearly identical bars. The symmetric CUSUM filter sums the
+bar log returns both ways (S+ = max(0, S+ + r), S- = min(0, S- + r)) and fires an event when one side passes the
+threshold h, then restarts that side. A slow drift fires as surely as one jump; back-and-forth noise never adds up.
+
+```powershell
+.venv\Scripts\python -m tgbot.ml train --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --sampling cusum_vol -s cusum_k=2
+.venv\Scripts\python -m tgbot.ml meta  --root E:\tgdata --symbol BTCUSDT ... --primary sma_cross --sampling cusum_vol
+```
+
+- `--sampling every` (default): every bar is a sample; in meta-labeling every entry or flip of the primary is a bet.
+- `cusum_vol`: h = `cusum_k` x the rolling volatility of bar log returns (`vol_span`), so a quiet and a busy market
+  give events at the same rate per unit of risk. `cusum_fixed`: h = `cusum_h` as a log return. Causal: an event at
+  bar t uses returns and h up to t.
+- The classifier labels only event bars (triple barrier as before); its strategy check then holds each event's bet
+  until its barrier, overlapping bets averaged, instead of re-deciding every bar. In meta-labeling a bet is a CUSUM
+  event of the instrument's own series (close or ETF value) while the primary holds a position, with its side.
+- Sampling is a choice: runs with different samplings share the DSR family of their data, and one command's runs
+  get a PBO on the bars they all span. Their log losses come from different sample sets, so compare them on a
+  common set: the event bars both predicted (out of fold for development, the holdout's event bars).
+
+Real data (BTCUSDT dollar bars 9-30 Nov, xgboost defaults, 20-bar labels, `cusum_k` 2; Dec 2026): 3,915 CUSUM
+events in 17,973 bars (22%).
+- Classifier, scored on the same samples (the 3,401 development and 497 holdout event bars both runs predicted):
+  trained on every bar, log loss 0.6890 vs the base rate's 0.6913 out of fold; trained on the events only, 0.6913 vs
+  0.6912. On the holdout's event bars both are worse than the base rate (0.7028 and 0.7040 vs ~0.699). Sampling the
+  events did not make the predictions better: the every-bar model had 4.6x more samples to learn from.
+- What changed is the trading: holding each event's bet until its barrier trades half as often (292 vs 631 trades in
+  development) and loses far less after costs (-16% vs -43%; holdout -2.6% vs -6.7%). Before costs both make money
+  (+16% and +12%). DSR 0% with 40 tries on these data; PBO across the two 0% (a stable ranking, not a profit).
+- Meta-labeling, SMA 10/30 (label "profit"): CUSUM events while the SMA holds a position give 3,914 bets instead of
+  677 entries. The primary on those bets loses -41% in development (+2.8% before costs); the meta filter keeps 277
+  of them at 45.8% vs 44.3% precision and fails on the holdout (29% precision). No edge (DSR 0%, 30 trials).
+
 ## Cross-sectional panel (common dollar-bar clock)
 
 Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their
