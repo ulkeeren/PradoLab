@@ -9,6 +9,7 @@ Status, the kill file and an event log live in <root>/paper/loop (or --dir). The
 at /loop.html with a kill button. A kill file left in place halts the next run at once: delete it to start again.
 """
 import argparse
+import functools
 import json
 import logging
 import os
@@ -25,7 +26,9 @@ def loop_dir(args) -> str:
 
 
 def run(args):
-    ex = Paper(args.port) if args.backend == "paper" else Testnet.from_env()  # Disabled without keys
+    # the paper server answers by itself within 15 s (it waits that long for a resubscribed feed); 10 s made it unknown
+    ex = (Paper(args.port, http=functools.partial(bn.http, timeout=30)) if args.backend == "paper"
+          else Testnet.from_env())  # Disabled without keys
     ex.start()
     if ex.hedge_mode():
         sys.exit("hedge mode is on: the loop's reduce-only orders need one-way mode")
