@@ -6,8 +6,10 @@ files of an hour and drop duplicates.
 File  = MAGIC + frames. Frame = <u32 compressed length><u32 crc32 of compressed><u32 rows> + zstd(rows).
 Row   = <24s symbol, i64 agg_id, f64 price, f64 qty, i64 first_id, i64 last_id, i64 ts_ms, u8 is_sell>.
 
-Crash safety: frames are flushed (and fsynced) whole. A torn tail frame is detected by length/CRC and
-skipped on read; everything before it is intact.
+Crash safety: frames are written with one write and fsynced. A crash leaves at most a partial frame at the
+end, so before a writer first appends to a file in a process it cuts the file back to its last good frame
+(else new frames would land behind the partial one). Readers skip bad frames by CRC and resync at the next
+valid frame, so files damaged before that check still yield every good frame.
 """
 import glob
 import itertools
@@ -27,6 +29,7 @@ MAGIC = b"TGWAL1\n"
 ROW = struct.Struct("<24sqddqqqB")
 FRAME = struct.Struct("<III")
 HOUR_MS = 3_600_000
+ZSTD_MAGIC = bytes.fromhex("28b52ffd")  # every frame body starts with it: the anchor for resyncing
 
 
 @dataclass
@@ -77,6 +80,7 @@ class WalWriter:
     def __init__(self, root, exchange: str, level: int = 3, fsync: bool = True, tag: str = ""):
         self.root, self.exchange, self.fsync, self.tag = root, exchange, fsync, tag
         self._cctx = zstd.ZstdCompressor(level=level)
+        self._checked = set()  # files whose tail this process has validated
 
     def write(self, rows: list) -> int:
         """Append rows (tuples in the live trade shape); rows are grouped into one frame per UTC hour."""
@@ -89,11 +93,12 @@ class WalWriter:
             body = self._cctx.compress(encode_rows(grp))
             path = wal_path(self.root, self.exchange, hour, self.tag)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            new = not os.path.exists(path)
+            if path not in self._checked:
+                repair_tail(path)
+                self._checked.add(path)
             with open(path, "ab") as f:
-                if new:
-                    f.write(MAGIC)
-                f.write(FRAME.pack(len(body), zlib.crc32(body), len(grp)) + body)
+                head = MAGIC if f.tell() == 0 else b""
+                f.write(head + FRAME.pack(len(body), zlib.crc32(body), len(grp)) + body)  # one write per frame
                 f.flush()
                 if self.fsync:
                     os.fsync(f.fileno())
@@ -101,37 +106,84 @@ class WalWriter:
         return n
 
 
+def _frame_end(buf, p: int):
+    """End offset of a CRC-valid frame starting at p, or None."""
+    if len(buf) - p < FRAME.size:
+        return None
+    n, crc, _ = FRAME.unpack_from(buf, p)
+    end = p + FRAME.size + n
+    return end if end <= len(buf) and zlib.crc32(buf[p + FRAME.size:end]) == crc else None
+
+
+def _frames(buf, path, stats: ReadStats):
+    """Yield (start, end) of each CRC-valid frame. After a bad one, resync at the next valid frame."""
+    p = len(MAGIC)
+    while p < len(buf):
+        end = _frame_end(buf, p)
+        if end is not None:
+            yield p, end
+            p = end
+            continue
+        q, m = None, buf.find(ZSTD_MAGIC, p + 1 + FRAME.size)  # a candidate header starts at p+1 or later
+        while m != -1:
+            if _frame_end(buf, m - FRAME.size) is not None:
+                q = m - FRAME.size
+                break
+            m = buf.find(ZSTD_MAGIC, m + 1)
+        claimed = p + FRAME.size + FRAME.unpack_from(buf, p)[0] if len(buf) - p >= FRAME.size else len(buf) + 1
+        if q is None and claimed > len(buf):
+            stats.truncated_tails += 1  # nothing good follows a frame that runs past the end
+            return
+        stats.corrupt_frames += 1
+        log.warning("corrupt WAL frame in %s at byte %d skipped", path, p)
+        p = q if q is not None else claimed
+
+
+def _load(path) -> bytes:
+    """The file's bytes, or b"" for a torn magic (a crash in the file's first write)."""
+    with open(path, "rb") as f:
+        buf = f.read()
+    if buf.startswith(MAGIC):
+        return buf
+    if MAGIC.startswith(buf):
+        return b""
+    raise ValueError(f"not a TGBot WAL file: {path}")
+
+
+def repair_tail(path) -> None:
+    """Cut a WAL back to the end of its last good frame, so new frames don't land behind a partial one."""
+    try:
+        buf = _load(path)
+    except FileNotFoundError:
+        return
+    good = len(MAGIC) if buf else 0
+    for _, good in _frames(buf, path, ReadStats()):
+        pass
+    if good < os.path.getsize(path):
+        log.warning("WAL %s: cutting %d bytes of torn tail", path, os.path.getsize(path) - good)
+        os.truncate(path, good)
+
+
 def read_wal(path, stats: ReadStats | None = None):
     """Yield row tuples from a WAL file, skipping corrupt frames and a torn tail."""
     stats = stats if stats is not None else ReadStats()
     dctx = zstd.ZstdDecompressor()
-    with open(path, "rb") as f:
-        if f.read(len(MAGIC)) != MAGIC:
-            raise ValueError(f"not a TGBot WAL file: {path}")
-        while True:
-            hdr = f.read(FRAME.size)
-            if not hdr:
-                return
-            if len(hdr) < FRAME.size:
-                stats.truncated_tails += 1
-                return
-            n, crc, nrows = FRAME.unpack(hdr)
-            body = f.read(n)
-            if len(body) < n:
-                stats.truncated_tails += 1
-                return
-            try:
-                if zlib.crc32(body) != crc:
-                    raise ValueError("crc")
-                raw = dctx.decompress(body)
-                if len(raw) != nrows * ROW.size:
-                    raise ValueError("size")
-            except (ValueError, zstd.ZstdError):
-                stats.corrupt_frames += 1
-                log.warning("corrupt WAL frame in %s skipped", path)
-                continue
-            stats.frames += 1
-            for off in range(0, len(raw), ROW.size):
-                sym, agg, price, qty, first, last, ts, is_sell = ROW.unpack_from(raw, off)
-                stats.rows += 1
-                yield (sym.rstrip(b"\0").decode(), agg, price, qty, first, last, ts, bool(is_sell))
+    buf = _load(path)
+    if not buf:
+        stats.truncated_tails += 1
+        return
+    for p, end in _frames(buf, path, stats):
+        nrows = FRAME.unpack_from(buf, p)[2]
+        try:
+            raw = dctx.decompress(buf[p + FRAME.size:end])
+            if len(raw) != nrows * ROW.size:
+                raise ValueError("size")
+        except (ValueError, zstd.ZstdError):
+            stats.corrupt_frames += 1
+            log.warning("corrupt WAL frame in %s at byte %d skipped", path, p)
+            continue
+        stats.frames += 1
+        for off in range(0, len(raw), ROW.size):
+            sym, agg, price, qty, first, last, ts, is_sell = ROW.unpack_from(raw, off)
+            stats.rows += 1
+            yield (sym.rstrip(b"\0").decode(), agg, price, qty, first, last, ts, bool(is_sell))

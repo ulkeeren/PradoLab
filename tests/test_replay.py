@@ -43,6 +43,60 @@ def test_wal_survives_torn_tail_and_corrupt_frame(tmp_path):
     assert stats.corrupt_frames == 1 and stats.truncated_tails == 1
 
 
+def _torn(path, cut=5):
+    data = open(path, "rb").read()
+    open(path, "wb").write(data[:-cut])  # power cut mid-frame
+
+
+def test_writer_cuts_torn_tail_before_appending(tmp_path):
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 1, T0 + 1)])
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 2, T0 + 2)])
+    path = wal_path(tmp_path, EX, T0)
+    _torn(path)
+    w = WalWriter(tmp_path, EX, fsync=False)  # restart in the same hour, same tag
+    w.write([trade("A", 3, T0 + 3)])
+    w.write([trade("A", 4, T0 + 4)])
+    stats = ReadStats()
+    assert [r[1] for r in read_wal(path, stats)] == [1, 3, 4]
+    assert stats.corrupt_frames == 0 and stats.truncated_tails == 0
+
+
+def test_writer_checks_each_file_once(tmp_path):
+    w = WalWriter(tmp_path, EX, fsync=False)
+    w.write([trade("A", 1, T0 + 1)])
+    path = wal_path(tmp_path, EX, T0)
+    open(path, "ab").write(b"junk")  # appears after the first check: this process does not re-read the file
+    w.write([trade("A", 2, T0 + 2)])
+    assert open(path, "rb").read().count(b"junk") == 1
+
+
+def test_writer_repairs_a_torn_magic(tmp_path):
+    path = wal_path(tmp_path, EX, T0)
+    os.makedirs(os.path.dirname(path))
+    open(path, "wb").write(b"TGW")
+    stats = ReadStats()
+    assert list(read_wal(path, stats)) == [] and stats.truncated_tails == 1
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 1, T0 + 1)])
+    assert [r[1] for r in read_wal(path)] == [1]
+
+
+def test_reader_resyncs_after_a_torn_frame_in_the_middle(tmp_path):
+    """Files written before TG-22: a restart appended good frames behind a partial one."""
+    WalWriter(tmp_path / "x", EX, fsync=False).write([trade("A", 3, T0 + 3), trade("A", 4, T0 + 4)])
+    later = open(wal_path(tmp_path / "x", EX, T0), "rb").read()[len(b"TGWAL1\n"):]
+    w = WalWriter(tmp_path, EX, fsync=False)
+    w.write([trade("A", 1, T0 + 1)])
+    w.write([trade("A", 2, T0 + 2)])
+    path = wal_path(tmp_path, EX, T0)
+    _torn(path)
+    open(path, "ab").write(later)  # the old writer appended without a check
+    stats = ReadStats()
+    assert [r[1] for r in read_wal(path, stats)] == [1, 3, 4]
+    assert stats.corrupt_frames == 1 and stats.truncated_tails == 0
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 5, T0 + 5)])  # good frames behind the bad one are kept
+    assert [r[1] for r in read_wal(path)] == [1, 3, 4, 5]
+
+
 def test_compact_to_parquet_dedupes_and_matches_wal(tmp_path):
     rows = [trade("B", 2, T0 + 20), trade("A", 1, T0 + 10), trade("A", 1, T0 + 10), trade("B", 3, T0 + 30, price=0.1 + 0.2)]
     WalWriter(tmp_path, EX, fsync=False).write(rows)

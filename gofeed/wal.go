@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -65,6 +66,7 @@ type walWriter struct {
 	root, exchange, tag string
 	fsync               bool
 	enc                 *zstd.Encoder
+	checked             map[string]bool // files whose tail this process has validated
 }
 
 func newWalWriter(root, exchange, tag string) *walWriter {
@@ -74,7 +76,7 @@ func newWalWriter(root, exchange, tag string) *walWriter {
 	if err != nil {
 		panic(err)
 	}
-	return &walWriter{root: root, exchange: exchange, tag: tag, fsync: true, enc: enc}
+	return &walWriter{root: root, exchange: exchange, tag: tag, fsync: true, enc: enc, checked: map[string]bool{}}
 }
 
 // write appends rows as one frame per UTC hour of trade time. Sorts rows in place.
@@ -99,6 +101,12 @@ func (w *walWriter) appendFrame(path string, rows []Trade) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
+	if !w.checked[path] {
+		if err := repairTail(path); err != nil {
+			return err
+		}
+		w.checked[path] = true
+	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
@@ -121,6 +129,65 @@ func (w *walWriter) appendFrame(path string, rows []Trade) error {
 		err = f.Sync()
 	}
 	return errors.Join(err, f.Close())
+}
+
+var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
+
+// frameEnd returns the end of a CRC-valid frame starting at p, or -1.
+func frameEnd(b []byte, p int) int {
+	if len(b)-p < 12 {
+		return -1
+	}
+	end := p + 12 + int(binary.LittleEndian.Uint32(b[p:]))
+	if end > len(b) || crc32.ChecksumIEEE(b[p+12:end]) != binary.LittleEndian.Uint32(b[p+4:]) {
+		return -1
+	}
+	return end
+}
+
+// goodEnd returns the offset just past the last CRC-valid frame. After a bad frame it resyncs at the next zstd
+// magic that starts a valid frame, the same rule as read_wal, so good frames behind a bad one are kept.
+func goodEnd(b []byte) int {
+	good := len(walMagic)
+	for p := good; p < len(b); {
+		if end := frameEnd(b, p); end > 0 {
+			good, p = end, end
+			continue
+		}
+		if p+13 > len(b) {
+			break
+		}
+		i := bytes.Index(b[p+13:], zstdMagic) // a candidate header starts at p+1 or later
+		if i < 0 {
+			break
+		}
+		p += 1 + i
+	}
+	return good
+}
+
+// repairTail cuts a WAL back to the end of its last good frame. A power cut can leave a partial frame at the end;
+// appending behind it would make readers take the next frame's bytes as its body.
+func repairTail(path string) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	good := 0 // a torn magic (a crash in the file's first write) is cut to nothing
+	if len(b) >= len(walMagic) || !bytes.HasPrefix(walMagic, b) {
+		if !bytes.HasPrefix(b, walMagic) {
+			return fmt.Errorf("not a TGBot WAL file: %s", path)
+		}
+		good = goodEnd(b)
+	}
+	if good == len(b) {
+		return nil
+	}
+	log.Printf("WAL %s: cutting %d bytes of torn tail", path, len(b)-good)
+	return os.Truncate(path, int64(good))
 }
 
 // recordLoop batches trades into the WAL (flush every batchRows or every flush interval) until in is closed.
