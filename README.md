@@ -418,6 +418,33 @@ in 17,973 bars (22%).
   677 entries. The primary on those bets loses -41% in development (+2.8% before costs); the meta filter keeps 277
   of them at 45.8% vs 44.3% precision and fails on the holdout (29% precision). No edge (DSR 0%, 30 trials).
 
+### Fractional differencing (`tgbot/ml/fracdiff.py`, AFML ch. 5)
+
+Prices are not stationary; returns (d = 1) are, but they forget the price level. Differencing by a fraction d keeps
+part of the memory: x~_t = sum_k w_k x_{t-k} with w_0 = 1, w_k = -w_{k-1} (d - k + 1) / k (for d = 0.4: 1, -0.4,
+-0.12, -0.064, ...). FFD keeps the weights down to 1e-4, so every value uses the same fixed window of past prices.
+
+```powershell
+.venv\Scripts\python -m tgbot.ml fracdiff --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30
+.venv\Scripts\python -m tgbot.ml train    --root E:\tgdata --symbol BTCUSDT ... -s ffd_d=0.2
+```
+
+- `fracdiff` walks d up a grid (0.05) on the bars before the holdout and stops at the smallest d whose FFD of the log
+  close passes the ADF test with a constant and one lag at MacKinnon's 5% value; it prints each d's ADF statistic,
+  window and correlation with the log price.
+- `-s ffd_d=d` (0 = off) adds the feature `ffd`; the default embargo then covers its window too (~280-530 bars for
+  d = 0.1-0.4), since a sample's ffd still holds that many earlier prices.
+
+Real data (BTCUSDT dollar bars 9-30 Nov, the 15,690 bars before the holdout): d = 0.20 is the smallest stationary d
+(ADF -3.55 vs -2.86; window 497 bars), and that series still correlates 0.992 with the log price. With the feature
+(same samples for both runs, the first 396 lose the warm-up):
+- out of fold log loss 0.6887 vs 0.6892 without (base rate 0.6908); holdout 0.6942 vs 0.7001 (base rate 0.6977): the
+  first holdout log loss below the base rate in these runs, with AUC 0.539. ffd tops the SHAP ranking but its
+  permutation importance is tiny (0.0001): the trees use it mostly as a price-level (regime) marker.
+- One look among 43 at this holdout, and after costs the strategy still loses (holdout -1.7%, 21 trades; development
+  -20% vs -43%). DSR 0% (42 tries on these data); PBO across the two runs 8%. Worth re-testing on the multi-year
+  history before trusting it.
+
 ## Cross-sectional panel (common dollar-bar clock)
 
 Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their
