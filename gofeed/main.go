@@ -13,7 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,7 +28,7 @@ func main() {
 	top := flag.Int("top", 0, "only the N most liquid symbols (0 = all)")
 	tradfi := flag.Bool("tradfi", false, "also include Binance TradFi perps")
 	barsPerDay := flag.Int("bars-per-day", 50, "target bars/day/symbol for the saved thresholds")
-	perConn := flag.Int("streams-per-conn", 200, "symbols per websocket connection (max 1024)")
+	perConn := flag.Int("streams-per-conn", 100, "symbols per websocket connection (max 1024); 100 = 8 connections for ~770 symbols, chosen by TG-14 measurements")
 	refreshMin := flag.Float64("refresh-min", -1, "re-read the universe every N minutes (default 30 with --record and no --symbols, else off)")
 	flag.Bool("quiet-bars", true, "accepted for compatibility with the Python CLI; no bars are built here")
 	flag.Parse()
@@ -36,6 +36,9 @@ func main() {
 
 	if !validTag(*tag) {
 		log.Fatalf("bad --writer-tag %q", *tag)
+	}
+	if *perConn < 1 || *perConn > 1024 {
+		log.Fatalf("--streams-per-conn must be 1..1024, got %d", *perConn)
 	}
 	var only []string
 	if *symbolsFlag != "" {
@@ -82,11 +85,13 @@ func main() {
 		wg       sync.WaitGroup
 		nSymbols atomic.Int64
 	)
-	addShards := func(syms []string) {
+	// weight is a symbol's 24h trade count (per bar): it tracks the aggTrade msg/s a symbol puts on its connection
+	// far better than USD volume, which BTC and ETH dominate.
+	addShards := func(syms []string, weight func(string) float64) {
 		shardsMu.Lock()
 		defer shardsMu.Unlock()
-		for o := 0; o < len(syms); o += *perConn {
-			sh := newShard(len(shards), append([]string(nil), syms[o:min(o+*perConn, len(syms))]...))
+		for _, g := range spread(shards, syms, weight, *perConn) {
+			sh := newShard(len(shards), g)
 			shards = append(shards, sh)
 			wg.Add(1)
 			go func() { defer wg.Done(); sh.run(ctx, trades, st) }()
@@ -95,12 +100,7 @@ func main() {
 	shardState := func() (total, up int) {
 		shardsMu.Lock()
 		defer shardsMu.Unlock()
-		for _, sh := range shards {
-			if sh.connected.Load() {
-				up++
-			}
-		}
-		return len(shards), up
+		return connCounts(shards)
 	}
 
 	tracked := map[string]bool{}
@@ -108,7 +108,7 @@ func main() {
 		tracked[s] = true
 	}
 	nSymbols.Store(int64(len(order)))
-	addShards(order)
+	addShards(order, func(s string) float64 { return thresholds[s].Tick })
 
 	every := func(d time.Duration, f func()) {
 		go func() {
@@ -127,20 +127,29 @@ func main() {
 
 	every(10*time.Minute, refreshClock) // the PC clock drifts; a stale offset makes lag figures meaningless
 
-	lastMsgs, lastT := int64(0), time.Now()
+	lastMsgs, lastT, lastShard := int64(0), time.Now(), map[*Shard]int64{}
 	every(10*time.Second, func() {
 		now, msgs := time.Now(), st.msgs.Load()
-		rate := float64(msgs-lastMsgs) / now.Sub(lastT).Seconds()
+		dt := now.Sub(lastT).Seconds()
+		rate := float64(msgs-lastMsgs) / dt
 		lastMsgs, lastT = msgs, now
-		lag := st.drainLag()
-		sort.Float64s(lag)
-		p50, p99 := 0.0, 0.0
-		if len(lag) > 0 {
-			p50, p99 = lag[len(lag)/2], lag[int(float64(len(lag))*0.99)]
+		shardsMu.Lock()
+		list := slices.Clone(shards)
+		shardsMu.Unlock()
+		var lag []float64
+		per := make([]string, len(list)) // msg/s and p99 lag of each connection: the one falling behind stands out
+		for i, sh := range list {
+			l := sh.drainLag()
+			slices.Sort(l)
+			m := sh.msgs.Load()
+			per[i] = fmt.Sprintf("%.0f/%.0f", float64(m-lastShard[sh])/dt, pct(l, 0.99))
+			lastShard[sh] = m
+			lag = append(lag, l...)
 		}
+		slices.Sort(lag)
 		total, up := shardState()
-		log.Printf("%.0f msg/s | feed lag p50=%.0fms p99=%.0fms | queue=%d | recorded=%d failed=%d gaps=%d reconnects=%d bad=%d | shards %d/%d",
-			rate, p50, p99, len(trades), written.Load(), failed.Load(), st.gaps.Load(), st.reconnects.Load(), st.badMsgs.Load(), up, total)
+		log.Printf("%.0f msg/s | feed lag p50=%.0fms p99=%.0fms | queue=%d | recorded=%d failed=%d gaps=%d reconnects=%d bad=%d | shards %d/%d | msg/s/p99ms per shard: %s",
+			rate, pct(lag, 0.5), pct(lag, 0.99), len(trades), written.Load(), failed.Load(), st.gaps.Load(), st.reconnects.Load(), st.badMsgs.Load(), up, total, strings.Join(per, " "))
 	})
 
 	var ctl *control
@@ -199,7 +208,7 @@ func main() {
 				tracked[s] = true
 			}
 			if len(added) > 0 {
-				addShards(added)
+				addShards(added, func(s string) float64 { return fresh[s].Tick })
 			}
 			if len(removed) > 0 {
 				gone := map[string]bool{}
@@ -237,6 +246,13 @@ func main() {
 }
 
 func head(s []string) []string { return s[:min(len(s), 10)] }
+
+func pct(sorted []float64, q float64) float64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	return sorted[int(float64(len(sorted)-1)*q)]
+}
 
 func validTag(t string) bool {
 	for _, r := range t {
