@@ -382,6 +382,35 @@ common yardsticks (lower is better; majority = the base rate, trained with the r
   unweighted, but its log loss by uniqueness is still above the base rate's (0.6913 vs 0.6897) and the holdout is
   worse (10 bets taken, 30% precision vs 29 bets, 55%).
 
+### Combinatorial purged CV (`tgbot/backtest/overfit.py`, AFML ch. 12)
+
+Walk-forward tests one history: one ordering of train and test blocks, one Sharpe ratio, lucky or not. CPCV cuts
+the samples into N groups and tests every choice of k of them (C(N, k) splits), training on the rest with purging
+and embargo around each test group. Each group is tested in C(N-1, k-1) splits, and taking the j-th of them for
+every group rebuilds C(N-1, k-1) complete backtest paths, each testing every sample exactly once: a distribution of
+Sharpe ratios instead of one number. N = 6, k = 2: 15 splits, 5 paths.
+
+```powershell
+.venv\Scripts\python -m tgbot.ml train --root E:\tgdata --symbol BTCUSDT ... -s cpcv_groups=6 -s cpcv_k=2
+.venv\Scripts\python -m tgbot.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2026-10-18 --top 40 --cpcv 6,2
+```
+
+- ML (`train.cpcv_paths`): a model per split on the development samples, then per path its out-of-sample log loss,
+  AUC and the strategy's Sharpe after costs; MLflow `cpcv_*` metrics and a chart of the path Sharpes in the ML tab.
+- Stat-arb (`overfit.cpcv_select`): the procedure "pick the trial with the best Sharpe on the training rows" is
+  cross-validated on the trials' per-row returns; each path's out-of-sample Sharpe is that procedure's, choices
+  included (embargo 1% of the rows).
+
+Real data (N = 6, k = 2: 15 splits, 5 paths):
+- BTCUSDT classifier (dollar bars 9-30 Nov, defaults): the strategy's Sharpe after costs on the 5 paths is -47, -45,
+  -28, -20, -17 (the single out-of-fold number was -28); before costs every path makes +7% to +19%. Log loss per
+  path 0.6880-0.6908 against the base rate's ~0.6906: 3 of 5 paths beat it, so the small CV edge is not on every
+  history.
+- TG-8 stat-arb (Oct 7-18 panel, the 24 trials): picking the best trial on the training rows gives an
+  out-of-sample Sharpe per row of -0.040 to -0.021 on all 5 paths after costs, and +0.021 to +0.062 before costs
+  (about 7-20 a year on this clock). The pre-cost pick is the same PCA trial (k = 3, entry 1.25) in 11 of 15
+  splits: the selection is stable, the edge does not survive costs.
+
 ## Cross-sectional panel (common dollar-bar clock)
 
 Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their
