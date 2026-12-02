@@ -1,8 +1,10 @@
-"""Local web UI over the recorded data: bar charts and backtests.
+"""Local web UI over the recorded data: bar charts, backtests and gradient-boosting runs (the ML tab).
 
 Stdlib HTTP server bound to 127.0.0.1 (not reachable from other machines). `Api` holds the logic and is what the
 tests call; the handler only moves JSON. Bars built only from Parquet segments are cached (segments never change);
-anything that touched a WAL hour is rebuilt on every request, so the newest hour stays fresh.
+anything that touched a WAL hour is rebuilt on every request, so the newest hour stays fresh. ML training runs as a
+background job (tgbot/ml/jobs.py) that the page polls; the ML packages are imported only by that job, so the server
+starts without them and the ML tab explains how to set up the venv.
 """
 import json
 import logging
@@ -12,14 +14,20 @@ import time
 from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs
 
 import numpy as np
 
-from ..backtest.data import KINDS, LoadStats, exchanges, load_bars, load_bars_all, recorded_range, recorded_symbols
+from ..backtest.data import DAY_MS, KINDS, LoadStats, exchanges, load_bars, load_bars_all, recorded_range, recorded_symbols
 from ..backtest.engine import EXECUTIONS, MARGINS, backtest
 from ..backtest.market import load_markets, market_for
 from ..backtest.scan import scan
 from ..backtest.strategies import SIDES, STRATEGIES
+from ..ml import config as ml_config, dataset as ml_dataset, models as ml_models, tracking as ml_tracking
+from ..ml import tune as ml_tune
+from ..ml.features import FEATURES
+from ..ml.jobs import Jobs
+from .correlation import correlation_view
 
 log = logging.getLogger("tgbot.ui")
 
@@ -27,7 +35,11 @@ STATIC = Path(__file__).with_name("static")
 FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/ml.js": ("ml.js", "text/javascript; charset=utf-8"),
+    "/meta.js": ("meta.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/panel.html": ("panel.html", "text/html; charset=utf-8"),
+    "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -66,6 +78,7 @@ class Api:
         self._cache: OrderedDict = OrderedDict()
         self._cache_size = cache_size
         self._lock = threading.Lock()
+        self.jobs = Jobs()
 
     def meta(self) -> dict:
         ex = {}
@@ -218,6 +231,179 @@ class Api:
                              "trades": res.trade_rows(), "metrics": res.metrics}
         return jsonable(out)
 
+    # --- ML tab -----------------------------------------------------------------------------------------------------
+
+    def ml_meta(self) -> dict:
+        gone = ml_models.missing()
+        root = ml_tracking.ml_dir(self.root)
+        return jsonable({
+            "missing": gone, "setup": ml_models.SETUP, "versions": None if gone else ml_tracking.versions(),
+            "models": list(ml_config.MODELS), "params": ml_config.meta(), "features": list(FEATURES),
+            "weights": [{"name": k, "doc": ml_config.WEIGHT_DOCS[k]} for k in ml_config.WEIGHTS],
+            "holdout": ml_config.HOLDOUT, "valid": ml_config.VALID, "jobs": self.jobs.active(),
+            "space": ml_tune.space_meta(), "startup_trials": ml_tune.STARTUP_TRIALS, "warmup_folds": ml_tune.WARMUP_FOLDS,
+            "links": {"mlflow": f"http://127.0.0.1:{ml_tracking.MLFLOW_PORT}",
+                      "dashboard": f"http://127.0.0.1:{ml_tracking.DASHBOARD_PORT}"},
+            "commands": {"mlflow": rf".venv\Scripts\python -m tgbot.ml mlflow-ui --root {self.root}",
+                         "dashboard": rf".venv\Scripts\python -m tgbot.ml dashboard --root {self.root}"},
+            "stores": {"mlflow": str(root / "mlflow.db"), "optuna": str(root / "optuna.db")}})
+
+    def _ml_bars(self, req: dict, cfg: dict):
+        """(bars, info, cfg with holdout_from): a bars-per-day size comes from the time before the holdout only
+        (dataset.bar_size), and the bars are then built and cached by that explicit threshold."""
+        exchange, start, end, kind, mode, size = self._spec(req)
+        symbol = (req.get("symbol") or "").strip().upper()
+        if not symbol:
+            raise ValueError("symbol is required")
+        threshold, cut = ml_dataset.bar_size(self.root, exchange, symbol, start, end, kind,
+                                             size if mode == "bars_per_day" else None,
+                                             size if mode == "threshold" else None)
+        bars, info = self.bars({**req, "size_mode": "threshold", "size": threshold})
+        return bars, info, {**cfg, "holdout_from": cut}
+
+    def ml_dataset(self, req: dict) -> dict:
+        """Sample count, label balance and split sizes for the request's data and label settings."""
+        bars, info, cfg = self._ml_bars(req, ml_config.resolve(req))
+        ds, sp = ml_dataset.prepare(bars, cfg)
+        return jsonable({"info": info, "dataset": ml_dataset.summary(ds, sp, bars), "experiment": cfg["experiment"],
+                         "holdout_from": cfg["holdout_from"]})
+
+    def _ml_job(self, req: dict, task, **info) -> dict:
+        """Validate the request now (400 on bad input), then run task(cfg, bars, data, market, progress, stop) as a
+        background job that first builds the bars."""
+        cfg = ml_config.resolve(req)
+        self._spec(req)
+        if not (req.get("symbol") or "").strip():
+            raise ValueError("symbol is required")
+        ml_models.require()
+
+        def work(progress, stop):
+            progress("building bars", 0.01)
+            bars, binfo, bcfg = self._ml_bars(req, cfg)
+            market = market_for(self.root, binfo["exchange"], bars)
+            data = {k: binfo[k] for k in ("exchange", "trades", "hours", "gaps")}
+            return task(bcfg, bars, data, market, progress, stop)
+
+        return {"job": self.jobs.submit(work, model=cfg["model"], experiment=cfg["experiment"], **info)}
+
+    def ml_train(self, req: dict) -> dict:
+        """Start a training job; returns {"job": id} at once (poll /api/ml/job)."""
+        from ..ml import train
+
+        def task(cfg, bars, data, market, progress, stop):
+            return train.run(bars, cfg, self.root, data, market, progress)["id"]
+        return self._ml_job(req, task, kind="train")
+
+    def ml_tune(self, req: dict) -> dict:
+        """Start (or resume) an Optuna study as a job: `study` name, `n_trials`, `timeout` in minutes (0 = none)."""
+        n_trials = int(_num(req, "n_trials", 20))
+        timeout = _num(req, "timeout", 0) * 60 or None
+        study = (req.get("study") or "").strip() or None
+        if not 1 <= n_trials <= 1000 or (timeout or 0) < 0:
+            raise ValueError("n_trials must be in [1, 1000] and the timeout >= 0")
+        if study and not ml_tune.NAME.match(study):
+            raise ValueError(f"bad study name {study!r}: letters, digits, . _ - only")
+
+        def task(cfg, bars, data, market, progress, stop):
+            return ml_tune.run_study(bars, cfg, self.root, study, n_trials, timeout, data, market, progress, stop)["id"]
+        return self._ml_job(req, task, kind="tune", study=study or "")
+
+    def ml_stop(self, req: dict) -> dict:
+        """Stop a study after its running trial (a training job has no point to stop at)."""
+        jid = str(req.get("job"))
+        if self.jobs.get(jid).get("kind") != "tune":
+            raise ValueError("only a study can be stopped (after its running trial); a training run finishes")
+        return jsonable(self.jobs.stop(jid))
+
+    def ml_job(self, jid) -> dict:
+        return jsonable(self.jobs.get(jid))
+
+    def ml_runs(self) -> dict:
+        if ml_models.missing():  # runs live in MLflow
+            return {"runs": []}
+        return jsonable({"runs": ml_tracking.list_runs(self.root)})
+
+    def ml_run(self, run_id) -> dict:
+        if not isinstance(run_id, str) or not ml_tracking.RUN_ID.match(run_id):
+            raise ValueError(f"bad run id {run_id!r}")
+        ml_models.require()
+        return jsonable(ml_tracking.load(self.root, run_id))
+
+    def ml_register(self, req: dict) -> dict:
+        """Register a run's model in the MLflow Model Registry and point an alias (default champion) at it."""
+        ml_models.require()
+        return ml_tracking.register(self.root, str(req.get("run_id")), req.get("name"), req.get("alias") or "champion")
+
+    # --- ML tab, meta-labeling mode (tgbot/ml/meta.py) -----------------------------------------------------------
+
+    def ml_metalabel(self, req: dict) -> dict:
+        """Start a meta-labeling job for one primary: a rule strategy on the request's symbol bars (family "rule",
+        `strategy`, `params`), or the TG-8 pairs / PCA rules on the top-N panel via ETF series (family "pairs" / "pca",
+        `params`, `top`, `every`). Returns {"job": id}; the result is the MLflow run id of meta.load."""
+        from ..ml import meta
+        cfg = {**ml_config.resolve(req), "step": _num(req, "step", 0.0), "label_rule": req.get("label_rule") or "take"}
+        if not 0 <= cfg["step"] < 1 or cfg["label_rule"] not in meta.LABEL_RULES:
+            raise ValueError(f"step must be in [0, 1) and label_rule one of {meta.LABEL_RULES}")
+        family = req.get("family") or "rule"
+        params = req.get("params") or {}
+        if not isinstance(params, dict):
+            raise ValueError("params must be an object")
+        params = {str(k): _num(params, k) for k in params}
+        exchange, start, end, *_ = self._spec(req)
+        if family == "rule":
+            name = req.get("strategy") or ""
+            if name not in STRATEGIES:
+                raise ValueError(f"unknown strategy {name!r}")
+            STRATEGIES[name].resolve(params)  # 400 now on bad parameters
+            if not (req.get("symbol") or "").strip():
+                raise ValueError("symbol is required")
+        elif family in meta.PANEL:
+            name = family
+            top, every = int(_num(req, "top", 40)), int(_num(req, "every", 5))
+            if start is None or end is None or not 0 < end - start <= 31 * DAY_MS:
+                raise ValueError("the panel needs a start and an end, at most 31 days apart")
+            if not (5 <= top <= 60 and 1 <= every <= 50):
+                raise ValueError("top must be in [5, 60] and every in [1, 50]")
+            if set(params) - set(meta.PANEL[family]):
+                raise ValueError(f"{family} takes {sorted(meta.PANEL[family])}")
+        else:
+            raise ValueError(f"unknown family {family!r}: rule, pairs or pca")
+        ml_models.require()
+
+        def work(progress, stop):
+            if family == "rule":
+                progress("building bars", 0.01)
+                bars, binfo, bcfg = self._ml_bars(req, cfg)
+                market = market_for(self.root, binfo["exchange"], bars)
+                prims = [meta.make_primary(name, params, bcfg, bars=bars, market=market)]
+                data = {"source": "bars", "exchange": exchange, "symbol": bars.symbol, "kind": bars.kind,
+                        "threshold": bars.threshold, "start": int(bars.t_open[0]), "end": int(bars.t_close[-1])}
+            else:
+                progress("building the panel (cached per day under ROOT/ml/panel)", 0.01)
+                pd = meta.load_panel(self.root, exchange, start, end, top, _num(req, "panel_bars_per_day", 1000.0), every)
+                bcfg = {**cfg, "holdout_from": meta.holdout_from(pd)}
+                progress("primary: pairs and hedges from each fold's formation days", 0.03)
+                prims = [meta.make_primary(name, params, bcfg, panel=pd)]
+                data = {"source": "panel", **pd.info}
+            return meta.run(prims, bcfg, self.root, data, progress)["id"]
+
+        return {"job": self.jobs.submit(work, kind="meta", model=cfg["model"], experiment=name)}
+
+    def ml_metalabel_runs(self) -> dict:
+        from ..ml import meta
+        return {"runs": [] if ml_models.missing() else jsonable(meta.list_runs(self.root))}
+
+    def ml_metalabel_run(self, run_id) -> dict:
+        from ..ml import meta
+        if not isinstance(run_id, str) or not ml_tracking.RUN_ID.match(run_id):
+            raise ValueError(f"bad run id {run_id!r}")
+        ml_models.require()
+        return jsonable(meta.load(self.root, run_id))
+
+    def correlation(self, req: dict) -> dict:
+        """Correlation heatmap of the top-N symbols on a common dollar clock (tgbot/ui/correlation.py)."""
+        return correlation_view(self, req)
+
 
 class Handler(BaseHTTPRequestHandler):
     api: Api = None  # set by make_server
@@ -236,22 +422,53 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, code: int, obj):
         self._send(code, json.dumps(obj, allow_nan=False).encode(), "application/json")
 
+    def _refused(self) -> bool:
+        """403 unless the request is addressed to this server by name (no DNS rebinding), comes from its own page when
+        a browser says where from (Origin), and, for a POST, is JSON (a plain form post from any page is not)."""
+        port = self.server.server_address[1]
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        origin = self.headers.get("Origin")
+        why = ("unknown Host" if self.headers.get("Host") not in hosts
+               else "foreign Origin" if origin is not None and origin not in {f"http://{h}" for h in hosts}
+               else "POST must be application/json" if self.command == "POST"
+               and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json"
+               else None)
+        if why:
+            self._json(403, {"error": f"forbidden: {why}"})
+        return why is not None
+
     def do_GET(self):
-        path = self.path.split("?", 1)[0]
-        if path == "/api/meta":
-            return self._json(200, jsonable(self.api.meta()))
+        if self._refused():
+            return
+        path, _, query = self.path.partition("?")
+        q = {k: v[-1] for k, v in parse_qs(query).items()}
+        routes = {"/api/meta": lambda: jsonable(self.api.meta()), "/api/ml/meta": self.api.ml_meta,
+                  "/api/ml/runs": self.api.ml_runs, "/api/ml/job": lambda: self.api.ml_job(q.get("id")),
+                  "/api/ml/run": lambda: self.api.ml_run(q.get("id")),
+                  "/api/ml/metalabel/runs": self.api.ml_metalabel_runs,
+                  "/api/ml/metalabel/run": lambda: self.api.ml_metalabel_run(q.get("id"))}
+        if path in routes:
+            return self._answer(routes[path])
         if path in FILES:
             name, ctype = FILES[path]
             return self._send(200, (STATIC / name).read_bytes(), ctype)
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
-        routes = {"/api/run": self.api.run, "/api/scan": self.api.scan}
+        if self._refused():
+            return
+        routes = {"/api/run": self.api.run, "/api/scan": self.api.scan, "/api/ml/dataset": self.api.ml_dataset,
+                  "/api/ml/train": self.api.ml_train, "/api/ml/tune": self.api.ml_tune, "/api/ml/stop": self.api.ml_stop,
+                  "/api/ml/register": self.api.ml_register, "/api/correlation": self.api.correlation,
+                  "/api/ml/metalabel": self.api.ml_metalabel}
         if self.path not in routes:
             return self._json(404, {"error": "not found"})
+        self._answer(lambda: routes[self.path](
+            json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")))
+
+    def _answer(self, fn):
         try:
-            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
-            self._json(200, routes[self.path](req))
+            self._json(200, fn())
         except ValueError as e:
             self._json(400, {"error": str(e)})
         except Exception as e:  # keep serving; the traceback goes to the console

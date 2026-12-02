@@ -3,7 +3,9 @@
 
 `-p name=v1,v2,...` with several values runs every combination on the same bars and prints them sorted by Sharpe.
 Many combinations tried on one sample will find something that looks good by chance: check the winner on a range it
-was not picked on. `--symbol all` (or a comma list) runs one parameter set on every recorded symbol instead, each
+was not picked on. The DSR column deflates each Sharpe for the number of combinations tried (`--trials` sets an
+effective number: lower when the combinations are near copies, higher to count earlier tries) and PBO is the chance
+that the in-sample winner is below the median out of sample (tgbot/backtest/overfit.py). `--symbol all` (or a comma list) runs one parameter set on every recorded symbol instead, each
 sized to its own bars-per-day. `--list` prints the strategies and their parameters. The web UI is `python -m tgbot.ui`.
 
 Funding and liquidation use the data of `python -m tgbot.record futures` (run it for the same range first); without
@@ -16,15 +18,18 @@ import math
 import sys
 import time
 
+import numpy as np
+
 from ..replay.__main__ import parse_ts
 from .data import KINDS, LoadStats, load_bars, load_bars_all
-from .engine import EXECUTIONS, MARGINS, backtest
+from .engine import EXECUTIONS, MARGINS, backtest, log_returns
 from .market import load_markets, market_for
+from .overfit import deflate_all, deflated_sharpe, pbo
 from .scan import scan
 from .strategies import SIDES, STRATEGIES
 
 PCT = {"total_return", "benchmark_return", "return_before_costs", "max_drawdown", "win_rate", "avg_trade",
-       "best_trade", "worst_trade", "exposure"}
+       "best_trade", "worst_trade", "exposure", "dsr", "pbo"}
 
 
 def fmt(key: str, v) -> str:
@@ -33,7 +38,7 @@ def fmt(key: str, v) -> str:
     if isinstance(v, float) and not math.isfinite(v):
         return "-" if math.isnan(v) else "inf"
     if key in PCT:
-        return f"{v * 100:+.2f}%" if key not in ("win_rate", "exposure") else f"{v * 100:.1f}%"
+        return f"{v * 100:+.2f}%" if key not in ("win_rate", "exposure", "dsr", "pbo") else f"{v * 100:.1f}%"
     if isinstance(v, int):
         return f"{v:,}"
     return f"{v:,.2f}" if abs(v) >= 100 else f"{v:.3f}"
@@ -80,6 +85,8 @@ def main():
     p.add_argument("--capital", type=float, default=10_000.0)
     p.add_argument("--min-bars", type=int, default=50, help="multi-symbol: skip symbols with fewer bars")
     p.add_argument("--top", type=int, default=40, help="multi-symbol: rows to print (best and worst half each)")
+    p.add_argument("--trials", type=float, help="trials the Deflated Sharpe counts (default: the combinations or "
+                                                "symbols run here)")
     args = p.parse_args()
 
     sys.stdout.reconfigure(errors="replace")  # some symbols are not ASCII (e.g. Chinese names) on a cp125x console
@@ -111,24 +118,30 @@ def main():
     for combo in combos:
         params = strat.resolve(combo)
         res = backtest(bars, strat.run(bars, params, args.side).position, market=market, **opts)
-        runs.append((params, res.metrics))
+        runs.append((params, res.metrics, log_returns(res.equity)))
     print_data_notes(runs[0][1], args)
 
     if len(runs) == 1:
-        params, m = runs[0]
+        params, m, r = runs[0]
+        if args.trials:
+            m["dsr"] = deflated_sharpe(r, args.trials)
         print(f"\n{strat.label} {params} {args.side}, {args.leverage:g}x {args.margin}, size {args.size:g}, "
               f"fee {args.fee_bps:g} bps, slippage {args.slippage_bps:g} bps, fill at {args.execution}")
         for k, v in m.items():
             print(f"  {k:<17}{fmt(k, v):>14}")
         return
 
-    cols = ["total_return", "max_drawdown", "sharpe", "trades", "win_rate", "liquidations"]
+    returns = np.column_stack([r for *_, r in runs])
+    for (_, m, _), d in zip(runs, deflate_all(returns, args.trials)):
+        m["dsr"] = float(d)
+    cols = ["total_return", "max_drawdown", "sharpe", "dsr", "trades", "win_rate", "liquidations"]
     runs.sort(key=lambda r: r[1]["sharpe"] if math.isfinite(r[1]["sharpe"]) else -math.inf, reverse=True)
     names = list(grid)
     print(f"\n{strat.label}, {len(runs)} combinations, sorted by Sharpe "
-          f"(buy & hold {fmt('benchmark_return', runs[0][1]['benchmark_return'])})")
+          f"(buy & hold {fmt('benchmark_return', runs[0][1]['benchmark_return'])}); DSR counts "
+          f"{args.trials or len(runs):g} trials; PBO {fmt('pbo', pbo(returns))}")
     print("  ".join(f"{n:>8}" for n in names) + "  " + "  ".join(f"{c:>14}" for c in cols))
-    for params, m in runs:
+    for params, m, _ in runs:
         print("  ".join(f"{params[n]:>8}" for n in names) + "  " + "  ".join(f"{fmt(c, m[c]):>14}" for c in cols))
 
 
@@ -149,13 +162,14 @@ def run_many(args, strat, opts):
     span = [min((int(b.t_open[0]) for b in bars.values() if len(b)), default=0),
             max((int(b.t_close[-1]) for b in bars.values() if len(b)), default=0)]
     markets = load_markets(args.root, args.exchange, list(bars), *span, funding=not args.no_funding)
-    out = scan(bars, strat, params, args.side, args.min_bars, markets=markets, **opts)
+    out = scan(bars, strat, params, args.side, args.min_bars, markets=markets, n_trials=args.trials, **opts)
     if out["rows"]:
         print_data_notes(out["rows"][0], args)
     rows = sorted(out["rows"], key=lambda r: r["sharpe"] if math.isfinite(r["sharpe"]) else -math.inf, reverse=True)
     if len(rows) > args.top:
         rows = rows[:args.top // 2] + [None] + rows[-(args.top - args.top // 2):]
-    cols = ["bars", "total_return", "benchmark_return", "max_drawdown", "sharpe", "trades", "win_rate", "liquidations"]
+    cols = ["bars", "total_return", "benchmark_return", "max_drawdown", "sharpe", "dsr", "trades", "win_rate",
+            "liquidations"]
     print(f"\n{strat.label} {out['params']} {args.side}, sorted by Sharpe; {len(out['skipped'])} symbol(s) with fewer "
           f"than {args.min_bars} bars skipped")
     print(f"{'symbol':<16}" + "".join(f"{c:>17}" for c in cols))
@@ -167,6 +181,8 @@ def run_many(args, strat, opts):
               f"buy & hold; equal-weight return {fmt('total_return', sm['equal_weight_return'])} (buy & hold "
               f"{fmt('total_return', sm['benchmark_mean_return'])}), median {fmt('total_return', sm['median_return'])}, "
               f"median Sharpe {fmt('sharpe', sm['median_sharpe'])}, {sm['trades']:,} trades")
+        print(f"overfitting: DSR counts {args.trials or sm['symbols']:g} trials; PBO of picking the best symbol "
+              f"{fmt('pbo', sm['pbo'])}")
         print(f"costs: fees {sm['fees']:,.2f}, slippage {sm['slippage']:,.2f}, funding {sm['funding']:+,.2f}; "
               f"{sm['liquidations']} liquidation(s) on {sm['liquidated_symbols']} symbol(s), "
               f"{sm['ruined']} account(s) wiped out")

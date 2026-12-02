@@ -9,7 +9,12 @@
 </head>
 <body>
 <aside>
-  <h1>TGBot <span>bars &amp; backtest</span></h1>
+  <h1>TGBot <span>bars, backtests, ML</span></h1>
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="bt" aria-selected="true">Backtest</button>
+    <button type="button" role="tab" data-tab="ml" aria-selected="false">ML</button>
+  </nav>
+  <p class="hint"><a href="panel.html">Correlation panel →</a></p>
   <form id="form" autocomplete="off">
     <fieldset>
       <legend>Data</legend>
@@ -30,9 +35,9 @@
         <label><span id="size_label">bars / day</span> <input id="size" type="number" step="any" min="0" value="1000"></label>
       </div>
       <p class="hint" id="size_hint"></p>
-      <button type="button" id="show">Show bars</button>
+      <button type="button" id="show" class="bt-only">Show bars</button>
     </fieldset>
-    <fieldset>
+    <fieldset class="bt-only">
       <legend>Strategy</legend>
       <label>Strategy <select id="strategy"></select></label>
       <p class="doc" id="doc"></p>
@@ -45,7 +50,7 @@
         <label>Fill at <select id="execution"></select></label>
       </div>
     </fieldset>
-    <fieldset>
+    <fieldset class="bt-only">
       <legend>Account</legend>
       <div class="grid2">
         <label>Leverage <input id="leverage" type="number" step="any" min="1" value="1"></label>
@@ -56,21 +61,27 @@
       <button type="submit" class="primary" id="run">Run backtest</button>
       <button type="button" id="scan_all">Run on all symbols</button>
     </fieldset>
+    <div id="ml_form" class="ml-only"></div>
   </form>
-  <p class="hint">Root: <span id="root"></span><br>Position notional = margin used × leverage. Fee and slippage apply
+  <p class="hint bt-only">Root: <span id="root"></span><br>Position notional = margin used × leverage. Fee and slippage apply
     to every fill; a signal at a bar's close fills at the next bar's open unless "Fill at" says otherwise. Funding is
     paid at each settlement; positions are liquidated at Binance's maintenance margin, on the mark price. Both need
     <code>python -m tgbot.record futures</code> for the range.</p>
 </aside>
 <main>
-  <div id="status">Loading…</div>
-  <section id="scan"></section>
-  <div id="legend"></div>
-  <div id="chart"><div id="empty"></div></div>
-  <section id="metrics"></section>
-  <p class="hint" id="metrics_note"></p>
-  <section id="trades"></section>
+  <div class="bt-only">
+    <div id="status">Loading…</div>
+    <section id="scan"></section>
+    <div id="legend"></div>
+    <div id="chart"><div id="empty"></div></div>
+    <section id="metrics"></section>
+    <p class="hint" id="metrics_note"></p>
+    <section id="trades"></section>
+  </div>
+  <section id="ml" class="ml-only"></section>
 </main>
 <script src="app.js"></script>
+<script src="meta.js"></script>
+<script src="ml.js"></script>
 </body>
 </html>

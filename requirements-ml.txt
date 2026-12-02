@@ -1,0 +1,7 @@
+-r requirements.txt
+xgboost==3.4.1
+lightgbm==4.7.0
+scikit-learn==1.9.1
+mlflow==3.18.0
+optuna==5.1.0
+optuna-dashboard==0.21.0

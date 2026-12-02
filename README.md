@@ -80,6 +80,46 @@ python -m tgbot.backtest --root E:\tgdata --symbol all --strategy ema_cross --le
 Without that data funding is left out, liquidations are checked on trade prices with a 2.5% maintenance rate, and
 the output says so. "Before costs" in the results adds fees, slippage, funding and liquidation losses back.
 
+### Multi-leg backtests (pairs, baskets)
+
+`tgbot/backtest/multileg.py` backtests several symbols in one account: `backtest_legs(t, symbols, price, weights)`
+takes an aligned panel (`price[T x N]`, NaN while a symbol is not tradable) and target weights per grid point (share
+of equity used as margin per leg, sign = side, a row's |weights| add up to at most 1). Results: equity, per-leg PnL,
+gross/net exposure, turnover, fees, funding and the one-run PSR (deflate across trials in the caller).
+
+- Fills: a target is filled at the next grid point's price, a full grid step after the signal (the single-leg engine
+  fills at the next bar's open). Fees, slippage, funding and brackets work as in the single-leg engine; with one leg
+  on bars whose open is the close it gives the same results (tested on every strategy). Funding settled between two
+  grid points hits the position held before the later fill.
+  `fill_price` (T x N) fills a target decided at row i at its own price instead, e.g. the first trade after that
+  close; NaN there waits.
+- Resizing: when any target in a row changes, every priced leg is resized to its weight on the same equity, so hedge
+  ratios hold. In between, quantities are held and drift with prices; `rebalance=x` (`--rebalance`) also resizes when
+  a leg drifts more than x from its weight x leverage.
+- Margin at the fill: increases are cut to the margin available (cross: equity minus every position's notional /
+  leverage; isolated: the wallet not locked in a leg) and counted in `orders_capped`. An isolated leg's unrealised
+  profit cannot fund another leg.
+- `--margin cross`: one wallet. The account is liquidated when equity falls to the sum of the legs' maintenance
+  margins; then all legs close and the account is gone. Profit on one leg backs the other, so a hedge whose legs offset
+  survives moves that would liquidate either leg on its own.
+- `--margin isolated`: each leg has its own margin. A liquidated leg loses only that margin, and the other legs stay
+  open, now unhedged.
+- Liquidation is checked on the grid prices, not on the wicks between them, so use a fine grid. Mark candles are not
+  used. While a held leg has no price the cross check waits, and `stale_bars` counts those grid points (their equity
+  marks a leg at an old price).
+- Orders are sized on equity marked at the grid point where the fill is booked. With `fill_price` the fill itself
+  happens earlier, just after the previous close (a known, small inconsistency).
+
+```bash
+python -m tgbot.backtest.multileg --root E:\tgdata --long ETHUSDT --short BTCUSDT --start 2026-10-07 --end 2026-10-18 --leverage 10 --margin isolated
+```
+
+That demo holds long ETH / short BTC (equal notional) on a 1-minute grid built from time bars (demo only; the real
+panel is TG-2). Over 7–18 Oct 2026, at 10x: cross ended at -21% with no liquidation; isolated lost the ETH leg to
+liquidation, carried the BTC short alone (net exposure -2.3x) and ended at -37%. Rebalancing cross whenever a leg
+drifted 0.5 from its 5x weight (`--rebalance 0.5`) kept net exposure near 0 (0.02 vs -0.13) for 29% more fees, and
+ended at the same -21%.
+
 Three hours of recordings are too little for most strategies. Binance publishes every day's aggTrades; this imports
 them into `exchange=binance_futures_hist` (same layout, checked against the published SHA-256, about 15 MB/day for BTC):
 
@@ -87,6 +127,320 @@ them into `exchange=binance_futures_hist` (same layout, checked against the publ
 python -m tgbot.record vision --root E:\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-09-01 --end 2026-10-01
 python -m tgbot.backtest --root E:\tgdata --exchange binance_futures_hist --symbol BTCUSDT --strategy donchian
 ```
+
+## Gradient boosting (ML tab)
+
+XGBoost and LightGBM classifiers on our own bars, for learning and for research. They need packages the live recorder
+does not, so they live in a project virtual environment. **Never `pip install` them into the global
+`C:\Python314`**: the supervisor and the hourly compaction run on it. Once, in the repository folder (Python 3.14;
+`py -3.13` works too):
+
+```powershell
+py -3.14 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-ml.txt
+```
+
+Then start the UI from the venv and open the ML tab (the global Python still serves the UI, but its ML tab can only
+build datasets):
+
+```powershell
+.venv\Scripts\python -m tgbot.ui --root E:\tgdata --open
+.venv\Scripts\python -m pytest -q
+```
+
+The same from the command line (runs are tracked in MLflow, studies in Optuna, both under `<root>\ml\`):
+
+```bash
+python -m tgbot.ml dataset --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30
+python -m tgbot.ml train   --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --model xgboost,lightgbm -s max_depth=3
+python -m tgbot.ml tune    --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --model xgboost --trials 30
+python -m tgbot.ml runs --root E:\tgdata
+python -m tgbot.ml show --root E:\tgdata <run_id>
+python -m tgbot.ml register --root E:\tgdata <run_id> --alias champion
+python -m tgbot.ml train ... -s help          # every setting with its explanation
+```
+
+MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and the ML tab links to them:
+
+```powershell
+.venv\Scripts\python -m tgbot.ml mlflow-ui --root E:\tgdata      # http://127.0.0.1:5000
+.venv\Scripts\python -m tgbot.ml dashboard --root E:\tgdata      # http://127.0.0.1:8080
+```
+
+- **MLflow** keeps every run: its settings (params), where the data came from (tags: symbol, bars, range, git commit,
+  package versions), its scores (metrics: per fold with step = fold, CV means, holdout, backtest, the learning curve
+  with step = boosting round) and its files (artifacts: config, importance, backtest summary, out-of-fold predictions,
+  and the model in XGBoost JSON / LightGBM text). Store: `<root>\ml\mlflow.db` (SQLite) and `<root>\ml\mlartifacts\`.
+  One experiment per topic or study. Logging is explicit (no autolog). The **Model Registry** keeps chosen models
+  under a name with versions and aliases: `register` (or the button on a run in the ML tab) points `@champion` at a
+  run's model, and `mlflow.xgboost.load_model("models:/<name>@champion")` loads whichever version holds the alias.
+- **Optuna** searches hyperparameters (`tgbot/ml/tune.py`, search space per model in `SPACE`). TPE (fixed seed)
+  proposes settings, the objective is the mean purged-CV log loss and the holdout is never seen during the search.
+  After each fold a trial reports its running mean, and the MedianPruner stops trials that are worse than the median
+  of earlier ones. The study lives in `<root>\ml\optuna.db`, so running `tune` again with the same `--study` resumes
+  it (with a different sampler seed, so the first session's random startup trials are not replayed; changed data,
+  settings or sample code refuse to resume). Each trial is a nested MLflow run under the study's parent run. When a
+  session completed new trials, the best settings are evaluated once with the holdout on the parent run, which also
+  gets the honest numbers: the Deflated Sharpe counting every try on these data (pruned trials included) and the PBO
+  across all trials' out-of-fold returns. The dashboard shows the optimisation history, parameter importance and
+  slices; the ML tab does not redraw them.
+
+- `tgbot/ml/features.py` – 16 causal features (returns, volatility, flow, aggressor imbalance, bar speed, distance from
+  moving averages, RSI, stochastic); a test rewrites future bars and checks that no past feature changes.
+- `labels.py` – triple-barrier labels (AFML ch. 3): profit take / stop loss in units of rolling volatility over the
+  horizon, vertical barrier in bars; label 1 = the price went up first. Each label keeps its window [t0, t1].
+- `dataset.py` – time-ordered splits, never shuffled: the holdout is the last 20% of the requested time range, and a
+  bars-per-day bar size is derived from the activity before it only (`bar_size`), so nothing upstream sees the
+  holdout; purged k-fold with embargo (default max(100, vol_span) bars) on the rest (`purged_kfold` from TG-4), and
+  inside each training set a purged time-ordered validation block for early stopping.
+- `train.py` – per fold: the boosted model against a majority-class and a logistic-regression baseline (log loss, AUC,
+  Brier, accuracy), TreeSHAP (the libraries' own `pred_contribs`/`pred_contrib`), gain and permutation importance on
+  the test block, learning curves. Then a final model on all development samples, scored once on the holdout, and a
+  strategy check: the predictions as long / short / flat through `tgbot/backtest/engine.py` with fees, slippage and
+  funding. Its Deflated Sharpe counts every model tried on the same data and labels (train runs and study trials,
+  grouped by a data fingerprint, not by experiment name); the holdout's DSR counts every look at that holdout,
+  meta-labeling trials on the same bars and holdout window included.
+- `tracking.py` – MLflow logging and reading (the UI's run table is `MlflowClient.search_runs`), the Model Registry.
+  `tune.py` – Optuna studies. Fixed seeds: the same data and settings give the same model.
+- Training and studies run as background jobs in the UI server (one at a time, a second is refused; on half the CPU
+  cores, so the recorder keeps its share); a study stops after the running trial when asked. On startup the UI marks
+  runs and trials a killed process left RUNNING as FAILED. The server answers only requests addressed to
+  127.0.0.1/localhost on its port, from its own page, and POSTs only as JSON (no cross-site or DNS-rebinding calls). Not in this version: sample weights by label
+  uniqueness and a CUSUM event filter (AFML ch. 3-4) would sharpen the labels. Meta-labeling has its own section below.
+
+### Sample weights and the sequential bootstrap (`tgbot/ml/weights.py`, AFML ch. 4)
+
+Triple-barrier labels overlap: a label decided at bar t0 and ended at t1 is built from bars t0+1 .. t1, and its
+neighbours use many of the same bars. Without weights the model sees one price move several times, grows
+overconfident, and CV scores come out optimistic.
+
+```powershell
+.venv\Scripts\python -m tgbot.ml train --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --weights none,uniqueness,return,seqboot
+.venv\Scripts\python -m tgbot.ml meta  --root E:\tgdata --symbol BTCUSDT ... --primary sma_cross --weights none,uniqueness -s decay=0.5
+```
+
+- Concurrency c_t = labels using bar t. Average uniqueness of a label = mean of 1/c_t over its bars (1 = it shares
+  no bar). `dataset` prints it, and the ML tab shows it as a card.
+- `--weights uniqueness`: each sample weighs its uniqueness. `return`: |sum of its bars' returns, each split among
+  the open labels| (big, rarely shared moves count most). `seqboot`: each training set is a sequential bootstrap
+  (draws favour samples overlapping the drawn ones least; each fold has its own seeded draw). `-s decay=x`: linear
+  time decay over cumulative uniqueness, 1 for the newest; x = 1 none, x < 0 drops the oldest |x| share. The decay
+  and the scaling to mean 1 are applied within each training set, so `min_child_weight` keeps its meaning and no
+  later sample (holdout included) shapes an earlier model's weights. Meta-labeling weighs and bootstraps per
+  instrument.
+- The weights change training only: the boosters, both baselines and the early-stopping block. Every run, whatever
+  its weighting, is scored the same two ways, so weightings compare on one yardstick: unweighted (`cv_*`,
+  `holdout_*`, as before; also the Optuna objective) and by uniqueness (`cv_*_u`, `holdout_*_u`). MLflow logs
+  `weights` / `decay` as params and the mean uniqueness and the training weights' effective sample size
+  ((sum w)^2 / sum w^2) as metrics.
+- A weighting is a model choice: weighted and unweighted runs on the same data share one DSR family. `train` with
+  several weightings (or models) logs the PBO across that command's runs on each of them. Meta runs with several
+  weightings count each as trials of the run (DSR and PBO). A study keeps one weighting.
+
+Real data (BTCUSDT dollar bars 9-30 Nov, xgboost defaults, 20-bar labels; Dec 2026). The mean uniqueness is 0.068:
+each label shares its bars with ~15 others, so only ~1,200 of 17,853 labels are independent. Log loss on the two
+common yardsticks (lower is better; majority = the base rate, trained with the run's weights):
+
+| training weights | CV unweighted (majority) | CV by uniqueness (majority) | holdout unweighted (majority) |
+|---|---|---|---|
+| none | 0.6889 (0.6906) | 0.6890 (0.6907) | 0.7001 (0.6979) |
+| uniqueness | 0.6912 (0.6906) | 0.6905 (0.6908) | 0.6999 (0.6977) |
+| return | 0.6922 (0.6906) | 0.6920 (0.6907) | 0.7122 (0.6963) |
+| seqboot | 0.6893 (0.6905) | 0.6882 (0.6905) | 0.6984 (0.6974) |
+
+- The unweighted model keeps its small CV edge on both yardsticks. Weighting by uniqueness or by return made the
+  model worse; the sequential bootstrap is about as good as no weights (a little better by uniqueness). The gaps are
+  0.001-0.003: noise-sized. On the holdout no model beats the base rate.
+- (An earlier version of this section said weighting removed a false edge: it compared each run on its own weights,
+  i.e. on different yardsticks. It did not.)
+- After costs the weighted models trade about twice as often and lose more (development -65% to -68% vs -43%). PBO
+  across the four is 0% (a stable ranking, unweighted least bad, not a profitable one); DSR 0% (38 tries on these data).
+- Meta-labeling (SMA 10/30, label "profit"): with uniqueness weights the meta model's CV AUC is 0.560 vs 0.547
+  unweighted, but its log loss by uniqueness is still above the base rate's (0.6913 vs 0.6897) and the holdout is
+  worse (10 bets taken, 30% precision vs 29 bets, 55%).
+
+## Cross-sectional panel (common dollar-bar clock)
+
+Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their
+own times, so `tgbot/backtest/panel.py` puts all symbols on one clock: a bar closes when the summed dollar volume of
+the chosen symbols crosses the next multiple of the threshold (the live dollar bars' carry rule, at millisecond
+resolution). At each close every symbol gets its previous-tick price, its last trade at or before the close.
+
+```bash
+python -m tgbot.backtest.panel --root E:\tgdata --start 2026-11-30 --top 50 --bars-per-day 1000 --save
+python -m tgbot.backtest.panel --root E:\tgdata --start 2026-11-30T00:00 --end 2026-12-01 --symbols BTCUSDT,ETHUSDT,SOLUSDT --threshold 5e7
+```
+
+```python
+from tgbot.backtest.panel import Panel, build_panel, corr
+p = build_panel(root, "binance_futures", None, start_ms, end_ms, top=50, bars_per_day=1000)  # or Panel.load(path)
+p.t_close    # [T] int64 ms          p.symbols    # [N], biggest dollar volume first
+p.price      # [T, N] float64, NaN before a symbol's first trade
+p.staleness  # [T, N] ms since that trade        p.returns    # [T, N] log returns, row 0 and gap rows NaN
+p.next_price # [T, N] first trade strictly after the close (p.next_ts: its ms); NaN if none in the range
+p.gap        # [T] the bar spans a recording outage (an unrecorded hour, or > 30x the median bar length)
+p.every(10)  # the clock that closes every 10th bar
+corr(p.returns)                 # pairwise-complete correlation, NaN below max(30, T/10) shared rows
+corr(p.returns, complete=True)  # only rows where every symbol exists: positive semi-definite, for PCA
+```
+
+- `price` is a mark for signals, not a fill price: for a thin symbol it is often a trade printed long before the
+  close (and `price[t+1]` is often the same trade). Fill a decision taken at close t at `next_price[t]` or later.
+  The clock runs on exchange event time; a live system sees trades after a network delay, so even that is
+  optimistic on a fine clock.
+- Trades stream hour by hour (reading only the columns the panel needs), so memory is one hour of the chosen
+  symbols plus the T x N arrays: about 0.65 GB for the busiest recorded hour (7M aggTrades, every symbol).
+- `--save` writes `.npz` (default `ROOT/panel/panel-START-END-nN.npz`); `Panel.load` reads it back.
+- Look-ahead: `--top` ranks symbols over the whole range and `--bars-per-day` sizes the threshold from the whole
+  range's dollar volume. For backtests pass explicit `--symbols` and `--threshold` picked on earlier data.
+- Stale prices bias correlations toward zero (the Epps effect): a thin symbol's price barely moves on a fast clock,
+  so most of its returns are zero and its moves land a bar late. The CLI and the UI page (`/panel.html`, linked from
+  the main page) show each symbol's median staleness and the correlation again on a coarser clock.
+- The UI endpoint runs on the recorder's machine, so it takes at most 31 days and 10 million T x N cells and builds
+  one panel at a time.
+
+### Stat-arb: pairs and PCA residuals (`tgbot/backtest/statarb.py`)
+
+```bash
+python -m tgbot.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2026-10-18 --top 40   # or pairs / pca
+```
+
+- Panel: built one UTC day at a time (cached in `ROOT/statarb/panel/<exchange>/`). The universe (top N by dollar volume) and
+  the clock size come from the first day only, which is never traded. Strategies trade on every 5th panel bar.
+- Fills: at the first trade after each decision's close (`next_price`), when it comes within `--max-fill-delay` (60 s)
+  and before the next close; otherwise the fill waits a row. Never at the previous-tick `price`, which for a thin
+  symbol can be the trade the decision already saw.
+- Recording gaps: the return across an outage is NaN. Such rows never open or close a position, and they are left out
+  of ADF regressions, volatilities, betas and PCA windows. PCA fits only rows where every symbol has a return.
+- Walk-forward: 2 formation days, then 1 trading day, rolling daily. A fold's universe, pairs and hedge ratios come
+  from its formation rows only. Each fold starts flat. Tests check that changing trading-window data leaves the
+  formation choices and earlier targets unchanged.
+- Pairs: Engle-Granger in formation (OLS hedge ratio; our own ADF, lags by AIC up to Schwert's maximum, against
+  MacKinnon's 5% value, both directions), z-score entry/exit bands and a stop. Taking the better of two directions
+  lets unrelated random walks pass 8-16% of the time in simulation, so the gate barely filters: selection is
+  effectively the top n pairs by ADF statistic. One fixed lag would be worse with noisy levels (about 18% one-way).
+- PCA residuals (Avellaneda-Lee): rolling PCA of standardized returns, residuals against the top k eigenportfolios,
+  AR(1) s-scores, positions hedged to be factor-neutral when they open, $1 each out of the fold's universe size. A
+  long closes once s >= -exit, a short once s <= exit.
+- Costs and margin: the multi-leg engine's fees, slippage and funding, cross margin, 1x by default. Targets change only
+  when positions open or close. The engine then resizes every leg, so hedge ratios hold at each change and drift in
+  between (`--rebalance` resizes on drift). Every run is flat on the last row, and its exits pay costs.
+- Overfitting: every parameter combination (12 pairs + 12 PCA) is a trial. DSR counts all of them, and PBO runs on
+  their aligned per-bar returns. All metrics use the same sample, the trading span. Baselines (equal weight long;
+  alts long against BTC short by formation beta) are not trials.
+- After costs every Sharpe here is <= 0, so DSR is ~0 by construction and says nothing. The report therefore also
+  deflates the same trials run without fees and slippage (funding kept).
+- Output: a trial table (after- and before-cost return, Sharpe, one-trial PSR, DSR, turnover, fees, funding, gross
+  exposure, realized beta to BTC and to the first principal component), PBO, a falling-market breakdown, and the
+  BTC-hedged baseline's formation vs realized beta per day. Saved to `ROOT/statarb/run-START-END-WHICH/`
+  (`report.json`, `trials.csv`, `returns.npz`).
+
+Run on 7–18 Oct 2026: top 40 by dollar volume on 7 Oct, trading 9–17 Oct (9 folds), 278 bars/day, 1x cross, 5 bps fee
++ 1 bps slippage, funding included. One gap row; 0.15% of fills waited a row.
+
+- After costs no trial makes money. The best by Sharpe (PCA k=1, window 400, entry 1.25) lost 0.41%, and the
+  smallest loss was 0.19%. Every DSR is 0.0%.
+  PBO is 29% (pairs 23%, PCA 3%; PCA's low value only says the low-turnover variants keep losing least).
+- Before fees and slippage, 17 of 24 trials made money (all 12 PCA, 5 of 12 pairs). The best (PCA k=3, window 400,
+  entry 1.25) had Sharpe 19.1 and a deflated DSR of 84%. That is below 95% over 24 trials on 9 days: suggestive, not
+  evidence. Pre-cost PBO is 25%. Pairs were weaker (best pre-cost DSR 9%). Turnover of 19–167x gives all of it to
+  fees.
+- Both strategies stayed neutral: realized beta to BTC and to the first principal component was within ±0.03.
+
+Why a beta-neutral portfolio can lose while the market falls, from this run. BTC fell on 4 of the 9 days (−5.20%).
+The BTC-hedged baseline (alts long, BTC short by the formation beta) had a realized bar-level beta of −0.05 on those
+days, yet lost 5.4%. Per $1 of alt basket, the hedged return on those days was −11.8%:
+- +0.4% came from the beta drifting (formation vs realized bar beta);
+- −12.2% was residual: the basket fell 18.1% against BTC's 5.20%.
+
+The basket's beta to BTC depends on the horizon (`horizon_betas`; non-overlapping UTC buckets, gap buckets dropped,
+95% t intervals):
+
+| horizon | n | beta | 95% CI |
+|---|---|---|---|
+| bar (~5 min) | 2,326 | 1.20 | 1.16–1.24 |
+| bar, Dimson ±2 bars | 2,318 | 1.31 | 1.22–1.41 |
+| 1 h | 213 | 1.44 | 1.31–1.57 |
+| 4 h | 53 | 1.56 | 1.25–1.86 |
+| 1 day | 8 | 2.32 | 1.49–3.15 |
+
+- About half of the step from the bar beta to the hourly one is asynchrony on the common clock: stale prices and
+  moves a few bars apart, which the Dimson beta adds back. The hourly beta is higher still.
+- 8 daily points support only that the daily beta exceeds the bar beta (the intervals do not overlap). They do not
+  pin it down (anything from 1.5 to 3.1 fits), and half of those days were sell-offs, so a crash beta may be mixed in.
+- Either way, a hedge sized on bar returns covers less than a day's co-movement, and on falling days the long alt
+  side loses more than the BTC short gains.
+- Hedging against the eigenportfolios instead (the PCA strategy, with the alt factor in them) lost 0.8% on those days
+  for the best trial.
+- The per-day drift table uses the mean of the alts' log returns, not the held basket (a small Jensen difference),
+  and leaves out moves across recording outages.
+
+## Meta-labeling and the ETF trick
+
+### ETF trick (`tgbot/backtest/etf.py`, AFML §2.4.1)
+
+`etf(t, price, weights)` turns a multi-leg position into one total-return series: what $1 put into the basket is
+worth after every row. Models can then treat a pair or a basket like a single symbol's price.
+
+- `weights[i]` = dollar weight of each leg per $1 of basket value, decided after row i and filled at the next row's
+  price (or at `fill_price[i]`, as in `multileg.backtest_legs`).
+- Holdings are re-set only on rebalance rows: by default where the target row changes, or the rows of `rebalance`.
+  In between, units are held and weights drift.
+- Costs: fee + slippage bps of every traded notional, taken from the value on the fill row. Funding (`markets` from
+  `market.load_markets`) hits the units held before each settlement; longs pay positive rates.
+- A leg without a price is marked at its last one, never trades and keeps its units; its target fills at its next price.
+- Legs are sized on the prices known at the fill: each leg's fill price, else its last price before the fill.
+- Without costs and without `fill_price` it matches `multileg.backtest_legs` at 1x to rounding. With costs the two
+  differ in the second order: multileg sizes new positions on the equity left after a row's closing fees, the ETF
+  trick on the value before costs. With `fill_price` multileg sizes on the next close, after the fill (a small
+  look-ahead), so the two differ by the moves in between (tests/test_etf.py bounds both gaps).
+- `pair_baskets`: each TG-8 pair as a spread series ($1/(1+b) long against $b/(1+b) short, the fold's formation hedge,
+  re-set to those weights at each entry as TG-8 sizes it, held in between). `residual_baskets`: each symbol's
+  factor-neutral PCA residual portfolio, re-hedged when a bet opens. Both pay funding. `python -m tgbot.ml etf` saves
+  both as CSV under `<root>\ml\etf\`.
+
+### Meta-labeling (`tgbot/ml/meta.py`, AFML §3.6-3.7 and ch. 10)
+
+A primary model picks the side; a second model learns which of its bets to take and how big.
+
+```powershell
+.venv\Scripts\python -m tgbot.ml meta --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --primary sma_cross --primary zscore
+.venv\Scripts\python -m tgbot.ml meta --panel --root E:\tgdata --start 2026-10-07 --end 2026-10-18 -s max_bars=50 --primary pairs:entry=1.5 --primary pca:k=1,window=400,entry=1.25
+.venv\Scripts\python -m tgbot.ml etf --root E:\tgdata --start 2026-10-07 --end 2026-10-18
+```
+
+The ML tab has a Meta-labeling mode with the same choices, a confusion matrix of primary vs meta, the three equity
+curves after costs and a histogram of bet sizes.
+
+- Primaries: any rule strategy on one symbol's bars (`sma_cross`, `zscore`, ...), or on the TG-8 panel
+  (`--panel`, cached per day under `<root>\ml\panel\<exchange>\`): `pairs` and `pca` (`statarb.py` rules, defaults as there),
+  each pair or residual portfolio one ETF-trick series. A bet starts where the primary opens or flips a position.
+- Labels: triple barrier in the bet's direction (a short's profit take is below the entry), barriers in volatility
+  units as in `labels.py`, a pair's bets end with its trading day. `--label take` (default): 1 = the profit take was
+  hit first and the return there beats the round-trip costs; a bet that runs out of time is a 0. `--label profit`
+  (AFML Snippet 3.7): 1 = the bet made money after costs when it ended, whichever barrier ended it.
+- Features at the decision close: the 16 bar features (or the price-only ones on an ETF series), the primary's own
+  state (z or s-score, distance from its moving averages), the side and the rows since its previous bet. Same purged
+  k-fold, embargo and time holdout as the classifier; the holdout bets reach only the final model's predictions.
+- Three ways to trade the same bets, each a trial: every bet at size 1 (primary), only those with p > 0.5 (filter),
+  every bet at max(0, 2 Phi(z) - 1) with z = (p - 0.5) / sqrt(p (1 - p)) (sized). A bet is held until its barrier
+  touch; overlapping bets on one instrument are averaged, and `--step` rounds that average (AFML ch. 10). Backtests with fees, slippage and funding
+  (`engine.backtest` for a symbol, `etf` for baskets).
+- Reported per segment (out-of-fold development, holdout): precision, recall and F1 of "take the bet", bets taken,
+  return after and before costs, Sharpe, and the Deflated Sharpe counting every trial on the same data across runs,
+  whatever its primary, settings, label rule, barriers or costs (MLflow child runs `meta_trial`, grouped by a
+  fingerprint of the data only); the holdout's DSR also counts the classifier's looks at the same holdout. PBO across
+  the run's trials. Panel parameters are range-checked and the panel's T x N x N arrays are capped (25M cells).
+
+Real data (Dec 2026, after costs, xgboost, pt = sl = 1):
+- BTCUSDT dollar bars, 9-30 Nov (17,973 bars), SMA cross 10/30 and z-score 50/2, 20-bar barrier: both primaries lose
+  (development -53% and -32%). With the strict label only 24-29% of bets win and the meta model almost never says
+  p > 0.5, so "filter" and "sized" take next to nothing. With `--label profit` (37-44% win) the SMA meta filter keeps
+  151 of 590 development bets: precision 45.7% vs 43.2%, recall 27%, -17% instead of -53%, mostly because it trades
+  less. Holdout: 29 of 84 bets, +1.4% vs -1.5%. Meta AUC 0.55 in CV and 0.46 on the holdout; no DSR above 5%.
+- TG-8 panel, 7-18 Oct, 50-row barrier: the pair rules give too few bets for a second model (13 for the best pair,
+  89 for five pairs at entry 1.5) and are skipped. PCA residuals give ~800 bets; the meta model has no skill (CV AUC
+  0.43-0.51) and takes almost nothing. The best DSR is 29% (PCA k=1 alone, holdout): not evidence of an edge.
 
 ## Record and replay
 

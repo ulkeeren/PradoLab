@@ -320,7 +320,7 @@ function render(data, keepRange) {
 const METRICS = [
   ['total_return', 'Return', 'pct', true], ['return_before_costs', 'Before costs', 'pct', true],
   ['benchmark_return', 'Buy & hold', 'pct', true], ['max_drawdown', 'Max drawdown', 'pct', true],
-  ['sharpe', 'Sharpe', 'num'], ['sortino', 'Sortino', 'num'], ['trades', 'Trades', 'int'],
+  ['sharpe', 'Sharpe', 'num'], ['sortino', 'Sortino', 'num'], ['dsr', 'P(Sharpe > 0)', 'pct1'], ['trades', 'Trades', 'int'],
   ['win_rate', 'Win rate', 'pct1'], ['profit_factor', 'Profit factor', 'num'], ['avg_trade', 'Avg trade', 'pct', true],
   ['avg_bars_held', 'Avg bars held', 'num1'], ['exposure', 'Exposure', 'pct1'],
   ['fees', 'Fees paid', 'money'], ['slippage', 'Slippage', 'money'], ['funding', 'Funding paid', 'money'],
@@ -358,7 +358,9 @@ function renderMetrics(data) {
   const params = Object.entries(s.params).map(([k, v]) => `${k}=${v}`).join(', ');
   $('metrics_note').textContent = `${$('strategy').selectedOptions[0].text} (${params}), ${SIDE_LABELS[$('side').value]}, `
     + `${m.leverage}× ${$('margin').value} margin. ${m.bars.toLocaleString('en-US')} bars over ${fmtNum(m.days, 2)} days; `
-    + 'Sharpe/Sortino are annualised from per-bar returns. Buy & hold has no costs. "Before costs" adds back fees, '
+    + 'Sharpe/Sortino are annualised from per-bar returns; P(Sharpe > 0) is the probabilistic Sharpe ratio, which '
+    + 'allows for skew and fat tails (the scan deflates it for the number of symbols tried: DSR). '
+    + 'Buy & hold has no costs. "Before costs" adds back fees, '
     + `slippage, funding and liquidation losses.${m.open_trade ? ' The last trade is still open (marked at the last close, not counted in the trade stats).' : ''}`
     + dataNotes(m);
 }
@@ -417,7 +419,7 @@ function renderTrades(data) {
 const SCAN_COLS = [
   ['symbol', 'Symbol', 'text'], ['bars', 'Bars', 'int'], ['total_return', 'Return', 'pct'],
   ['benchmark_return', 'Buy & hold', 'pct'], ['max_drawdown', 'Max DD', 'pct'], ['sharpe', 'Sharpe', 'num'],
-  ['trades', 'Trades', 'int'], ['win_rate', 'Win rate', 'pct1'], ['profit_factor', 'PF', 'num'],
+  ['dsr', 'DSR', 'pct1'], ['trades', 'Trades', 'int'], ['win_rate', 'Win rate', 'pct1'], ['profit_factor', 'PF', 'num'],
   ['fees', 'Fees', 'num'], ['funding', 'Funding', 'num'], ['liquidations', 'Liq', 'int'],
   ['exposure', 'Exposure', 'pct1'], ['agg_trades', 'aggTrades', 'int'],
 ];
@@ -484,6 +486,7 @@ function renderScan() {
     ['Buy & hold (mean)', fmtPct(sm.benchmark_mean_return), sm.benchmark_mean_return],
     ['Median return', fmtPct(sm.median_return), sm.median_return],
     ['Median Sharpe', fmtNum(sm.median_sharpe, 2)],
+    ['PBO (best symbol)', fmtCell(sm.pbo, 'pct1'), sm.pbo >= 0.5 ? -1 : 0],
     ['Trades', sm.trades.toLocaleString('en-US')],
     ['Fees + slippage', fmtNum(sm.fees + sm.slippage, 0)],
     ['Funding paid', fmtNum(sm.funding, 0)],
@@ -575,11 +578,14 @@ async function init() {
   $('defaults').addEventListener('click', () => { delete paramValues[$('strategy').value]; renderParams(); saveForm(); });
   $('show').addEventListener('click', () => run(false));
   $('scan_all').addEventListener('click', runScan);
-  $('form').addEventListener('submit', (e) => { e.preventDefault(); run(true); });
+  $('form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!document.body.classList.contains('ml')) run(true);  // Enter in an ML input must not start a backtest
+  });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (lastData) render(lastData, true); });
 
   if ($('symbol').value) run(false);
   else setStatus('Pick a symbol.');
 }
 
-init();
+const APP_READY = init(); // ml.js waits for META (the strategy list) before drawing its forms

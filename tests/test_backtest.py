@@ -231,6 +231,8 @@ def test_scan_runs_every_symbol_and_summarizes():
     sm = out["summary"]
     assert sm["symbols"] == 2 and sm["profitable"] == 0.5
     assert sm["equal_weight_return"] == pytest.approx((rows["UP"]["total_return"] + 0) / 2)
+    # UP wins in and out of sample on every split; DOWN never trades, so it has no Sharpe to deflate
+    assert sm["pbo"] == 0 and 0.5 < rows["UP"]["dsr"] <= 1 and np.isnan(rows["DOWN"]["dsr"])
 
 
 # --- vision import -------------------------------------------------------------------------------------------------
@@ -297,7 +299,8 @@ def test_api_and_http_server(tmp_path):
     try:
         assert b"lightweight-charts" in urllib.request.urlopen(base + "/").read()
         assert EX in json.load(urllib.request.urlopen(base + "/api/meta"))["exchanges"]
-        post = urllib.request.Request(base + "/api/run", json.dumps({**req, "size": -1}).encode(), method="POST")
+        post = urllib.request.Request(base + "/api/run", json.dumps({**req, "size": -1}).encode(), method="POST",
+                                      headers={"Content-Type": "application/json"})
         with pytest.raises(urllib.error.HTTPError) as e:
             urllib.request.urlopen(post)
         assert e.value.code == 400 and "positive" in json.load(e.value)["error"]
