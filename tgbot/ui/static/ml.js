@@ -110,7 +110,8 @@ function weightsField() {
   return `<label>Weights <select id="ml_weights">${ML.weights.map((w) => `<option${w.name === cur.name ? ' selected' : ''}>${w.name}</option>`).join('')}</select></label>
     <p class="pdoc" id="ml_weights_doc">${esc(cur.doc)}</p>
     <p class="pdoc">Labels that share bars repeat the same price move; weighting by uniqueness counts each move about
-      once. Training and every CV and holdout score use the weights.</p>`;
+      once. The weights change training only: every run is scored the same two ways, unweighted and by uniqueness,
+      so weightings compare on one yardstick.</p>`;
 }
 function bindWeights() {
   $('ml_weights').addEventListener('change', () => {
@@ -366,6 +367,10 @@ function renderRun() {
     ['CV log loss', `${num(o.model.logloss)} <small>base ${num(o.majority.logloss)}</small>`, better(o.model.logloss, o.majority.logloss)],
     ['Holdout AUC', `${num(h.model.auc, 3)} <small>logistic ${num(h.logistic.auc, 3)}</small>`, h.model.auc > 0.5 ? 1 : -1],
     ['Holdout log loss', `${num(h.model.logloss)} <small>base ${num(h.majority.logloss)}</small>`, better(h.model.logloss, h.majority.logloss)],
+    ['CV log loss by uniqueness', r.cv_u ? `${num(r.cv_u.model.logloss)} <small>base ${num(r.cv_u.majority.logloss)}</small>` : '–',
+      r.cv_u ? better(r.cv_u.model.logloss, r.cv_u.majority.logloss) : 0],
+    ['Holdout log loss by uniqueness', r.holdout_u ? `${num(r.holdout_u.model.logloss)} <small>base ${num(r.holdout_u.majority.logloss)}</small>` : '–',
+      r.holdout_u ? better(r.holdout_u.model.logloss, r.holdout_u.majority.logloss) : 0],
     ['Trees (final)', String(r.final.trees)],
     ['CV return', fmtPct(sd.metrics.total_return), sd.metrics.total_return],
     ['CV Sharpe / DSR', `${fmtNum(sd.metrics.sharpe, 2)} / ${pct1(sd.dsr)}`],

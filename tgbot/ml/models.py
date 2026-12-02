@@ -108,6 +108,7 @@ def scores(y, p, w=None) -> dict:
     error of the probability) and accuracy at p > 0.5; weighted by the sample weights w when given."""
     from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
     y, p = np.asarray(y), np.clip(np.asarray(p, dtype=float), 1e-7, 1 - 1e-7)
+    w = None if w is None or not np.sum(w) > 0 else np.asarray(w, dtype=float)  # all-zero weights: unweighted
     if not len(y):
         return {"logloss": None, "auc": None, "brier": None, "accuracy": None, "n": 0}
     return {"logloss": float(log_loss(y, p, labels=[0, 1], sample_weight=w)),

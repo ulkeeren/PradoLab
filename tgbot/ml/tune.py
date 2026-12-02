@@ -52,7 +52,7 @@ SPACE = {
 STARTUP_TRIALS = 5  # trials that always run to the end, so the pruner has a median to compare with
 WARMUP_FOLDS = 1  # no pruning on the first fold: one block says little
 NAME = re.compile(r"^[0-9A-Za-z_.-]{1,80}$")
-CODE = [Path(__file__).with_name(f) for f in ("features.py", "labels.py", "dataset.py")]  # what defines the samples
+CODE = [Path(__file__).with_name(f) for f in ("features.py", "labels.py", "dataset.py", "weights.py")]  # samples, weights
 
 
 def code_hash() -> str:
@@ -148,7 +148,8 @@ def run_study(bars, cfg: dict, root, study_name: str | None = None, n_trials: in
         except BaseException:
             tracking.end_run(root, run, "FAILED")
             raise
-        tracking.log(root, run, metrics={**train.flat_scores(cv["cv"], "cv"), **train.flat_strategy(s, "dev")})
+        tracking.log(root, run, metrics={**train.flat_scores(cv["cv"], "cv"), **train.flat_scores(cv["cv_u"], "cv", "_u"),
+                                         **train.flat_strategy(s, "dev")})
         tracking.log_table(root, run, "returns.parquet", {"log_return": s["returns"]})
         tracking.log_table(root, run, "oof.parquet", {"bar": ds.t0[sp.dev], "y": ds.y[sp.dev],
                                                       "fold": cv["fold_of"][sp.dev], "p_model": cv["p"]["model"][sp.dev]})

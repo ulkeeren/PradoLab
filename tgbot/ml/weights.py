@@ -12,8 +12,10 @@ several times, grows overconfident, and its CV scores come out optimistic. The t
   decay gives the oldest |decay| share no weight at all (decay = 1: none);
 - sequential bootstrap: draws samples one at a time, each with probability proportional to the uniqueness it would
   have among the samples already drawn, so a bootstrap sample holds fewer copies of the same move.
-Weights are normalised to mean 1, so tree settings such as min_child_weight keep their meaning. `group` keeps labels
-of different instruments apart: they use different price paths, so they do not dilute each other.
+`sample_weights` normalises to mean 1; training (train.fit_weights) applies the mode, the decay and that scaling
+within each training set, so min_child_weight keeps its meaning there and no later sample shapes an earlier model's
+weights. `group` keeps labels of different instruments apart: they use different price paths, so they do not dilute
+each other.
 """
 import numpy as np
 
@@ -56,8 +58,8 @@ def uniqueness(t0, t1, group=None) -> np.ndarray:
 
 def attribution(t0, t1, r, group=None) -> np.ndarray:
     """|sum over each label's bars of r_t / c_t|: r = per-bar log returns [T], or [T x instruments] with `group`
-    holding each label's instrument column; NaN counts as 0."""
-    r = np.nan_to_num(np.asarray(r, dtype=float))
+    holding each label's instrument column; NaN and +-inf count as 0."""
+    r = np.nan_to_num(np.asarray(r, dtype=float), nan=0.0, posinf=0.0, neginf=0.0)  # a 0 value gives log r = -inf
     f0, f1, n = _flat(t0, t1, group, len(r))
     if group is None:
         per = np.r_[r, np.zeros(n - len(r))]
@@ -94,17 +96,20 @@ def sample_weights(t0, t1, r=None, mode: str = "uniqueness", decay: float = 1.0,
 def sequential_bootstrap(t0, t1, n_draws: int | None = None, rng=None, group=None) -> np.ndarray:
     """Indices of `n_draws` samples (default: as many as there are) drawn one at a time, each with probability
     proportional to its average uniqueness among the samples drawn so far (AFML snippet 4.5), in O(draws x (N +
-    label length x concurrency)): the uniqueness sums are updated only for labels sharing a bar with the new draw."""
+    label length x concurrency)): the uniqueness sums are updated only for labels sharing a bar with the new draw.
+    `group` keeps instruments apart, as in uniqueness()."""
+    # shortcut: the cumulative sum per draw makes it O(N^2) (~1 s at 14k samples, ~1 min at 100k); switch to a
+    # Fenwick tree (O(log N) sampling and updates) when training sets reach ~50k samples
     rng = rng if rng is not None else np.random.default_rng()
     f0, f1, n = _flat(t0, t1, group)
     m = len(f0)
     n_draws = m if n_draws is None else int(n_draws)
     length = (f1 - f0).astype(float)
-    on_bar = [[] for _ in range(n)]  # labels using each bar
+    on_bar = {}  # labels using each bar, only for bars some label uses (rows x instruments can be millions)
     for i, (a, b) in enumerate(zip(f0.tolist(), f1.tolist())):
         for t in range(a + 1, b + 1):
-            on_bar[t].append(i)
-    on_bar = [np.array(x, dtype=np.int64) for x in on_bar]
+            on_bar.setdefault(t, []).append(i)
+    on_bar = {t: np.array(x, dtype=np.int64) for t, x in on_bar.items()}
     drawn = np.zeros(n)  # copies drawn so far using each bar
     s = length.copy()  # sum over each label's bars of 1 / (drawn + 1): its uniqueness x length if drawn next
     out = np.empty(n_draws, dtype=np.int64)

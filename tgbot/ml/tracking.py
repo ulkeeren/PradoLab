@@ -44,6 +44,7 @@ FINGERPRINT = (("tags", "symbol"), ("tags", "bar_kind"), ("tags", "bar_threshold
                ("tags", "data_end"), ("params", "holdout_from"), ("params", "pt"), ("params", "sl"),
                ("params", "max_bars"), ("params", "vol_span"))
 TABLE = ("samples", "cv_logloss", "cv_logloss_majority", "cv_logloss_logistic", "cv_auc", "cv_auc_logistic",
+         "cv_logloss_u", "cv_logloss_u_majority", "holdout_logloss_u", "holdout_logloss_u_majority", "weight_ess",
          "holdout_logloss", "holdout_logloss_majority", "holdout_auc", "dev_return", "dev_sharpe", "dev_dsr",
          "holdout_return", "holdout_sharpe", "holdout_dsr", "dsr_trials", "pbo", "n_trials", "pruned", "best_value",
          "trees")

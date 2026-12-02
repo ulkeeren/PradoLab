@@ -1,8 +1,10 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from test_ml import FAST, needs_ml, synthetic_bars
 
-from tgbot.ml import config, dataset, weights
+from tgbot.ml import config, dataset, train, weights
 
 
 # --- AFML ch. 4 on hand-made label windows (numpy only) --------------------------------------------------------------
@@ -91,13 +93,87 @@ def test_config_takes_the_weight_mode_and_decay():
             config.resolve(bad)
 
 
-def test_dataset_carries_scoring_weights():
+def test_dataset_carries_uniqueness_groups_and_base_weights():
     bars = synthetic_bars(1500, seed=3)
     none = dataset.build(bars, **config.resolve({"max_bars": 10}))
-    assert none.w is None
-    ds = dataset.build(bars, **config.resolve({"max_bars": 10, "weights": "uniqueness", "decay": 0.5}))
-    assert ds.w.shape == ds.y.shape and ds.w.mean() == pytest.approx(1.0) and ds.decay[-1] == pytest.approx(1.0)
-    np.testing.assert_allclose(ds.w, weights.sample_weights(ds.t0, ds.t1, mode="uniqueness", decay=0.5))
+    assert none.w is None and none.u is not None and none.group is None
+    ds = dataset.build(bars, **config.resolve({"max_bars": 10, "weights": "return"}))
+    r = np.r_[np.nan, np.diff(np.log(bars.close))]
+    np.testing.assert_allclose(ds.w, weights.attribution(ds.t0, ds.t1, r))  # decay and scale come per training set
+    np.testing.assert_allclose(ds.u, weights.uniqueness(ds.t0, ds.t1))
+
+
+def _prepared(mode, decay=1.0, scale_holdout=1.0, n=3000):
+    bars = synthetic_bars(n, seed=8)
+    if scale_holdout != 1:  # a more volatile holdout: rewrite the closes after the holdout starts
+        k = int(n * 0.8)
+        c = bars.close.copy()
+        c[k:] = c[k] * np.exp(np.cumsum(np.diff(np.log(bars.close[k - 1:])) * scale_holdout))
+        bars = replace(bars, close=c)
+    cfg = config.resolve({**FAST, "max_bars": 10, "weights": mode, "decay": decay, "folds": 5, "embargo": 5})
+    ds, sp = dataset.prepare(bars, cfg)
+    return ds, sp, cfg
+
+
+def test_training_weights_are_scaled_and_decayed_within_each_training_set():
+    ds, sp, cfg = _prepared("return")
+    w = train.fit_weights(ds, sp.dev, cfg, (0, 0))
+    assert w.mean() == pytest.approx(1.0)
+    for tr, _ in sp.folds:  # mean 1 in every training set, so min_child_weight keeps its meaning
+        assert train.fit_weights(ds, tr, cfg, (0, 0)).mean() == pytest.approx(1.0)
+    ds2, sp2, _ = _prepared("return", scale_holdout=3.0)  # the holdout's returns never reach development weights
+    np.testing.assert_allclose(train.fit_weights(ds2, sp2.dev, cfg, (0, 0)), w)
+    ds, sp, cfg = _prepared("none", decay=-0.5)
+    w = train.fit_weights(ds, sp.dev, cfg, (0, 0))
+    assert np.mean(w == 0) == pytest.approx(0.5, abs=0.05)  # the oldest half of what this model trains on
+
+
+def test_unweighted_runs_have_no_training_weights():
+    ds, sp, cfg = _prepared("none")
+    assert train.fit_weights(ds, sp.dev, cfg, (0, 0)) is None
+
+
+def test_seqboot_draws_per_instrument():
+    # two instruments with the same windows: their bets do not share a price path
+    t0 = np.r_[np.arange(0, 200, 10), np.arange(0, 200, 10)]
+    t1, g = t0 + 10, np.r_[np.zeros(20, int), np.ones(20, int)]
+    plain = np.mean([weights.bootstrap_uniqueness(t0, t1, weights.sequential_bootstrap(
+        t0, t1, rng=np.random.default_rng(k)), g) for k in range(10)])
+    grouped = np.mean([weights.bootstrap_uniqueness(t0, t1, weights.sequential_bootstrap(
+        t0, t1, rng=np.random.default_rng(k), group=g), g) for k in range(10)])
+    assert grouped > plain
+    ds = dataset.Dataset(np.zeros((40, 1)), np.zeros(40, np.int64), t0, t1, np.zeros(40, np.int8), np.zeros(40), 220,
+                         ["x"])
+    ds = dataset.weigh(ds, None, "seqboot", group=g)
+    cfg = {**config.resolve({"weights": "seqboot"}), "seed": 3}
+    idx = np.arange(40)
+    want = np.bincount(weights.sequential_bootstrap(t0, t1, rng=np.random.default_rng([3, 2, 0]), group=g), minlength=40)
+    np.testing.assert_allclose(train.fit_weights(ds, idx, cfg, (2, 0)), want * 40 / want.sum())
+
+
+def test_infinite_and_grouped_returns_in_attribution():
+    r = np.array([np.nan, 0.01, np.inf, 0.02, -np.inf, 0.01])  # a value of 0 in a series gives log returns of -inf
+    w = weights.attribution([0, 2, 3], [2, 4, 5], r)
+    assert np.isfinite(w).all() and w.max() < 1
+    cols = np.zeros((6, 8))
+    cols[1:, 3], cols[1:, 7] = 0.01, -0.02  # instruments 3 and 7: each label uses its own column
+    np.testing.assert_allclose(weights.attribution([0, 0], [2, 2], cols, group=[3, 7]), [0.02, 0.04])
+
+
+def test_tune_resume_check_covers_the_weights_code():
+    from tgbot.ml import tune
+    assert "weights.py" in [p.name for p in tune.CODE]
+
+
+def test_cli_weightings():
+    from types import SimpleNamespace
+
+    from tgbot.ml.__main__ import weightings
+    assert weightings(SimpleNamespace(weights="none, uniqueness,seqboot", cmd="train")) == ["none", "uniqueness", "seqboot"]
+    assert weightings(SimpleNamespace(weights="", cmd="meta")) == ["none"]
+    for bad in (SimpleNamespace(weights="none,bogus", cmd="train"), SimpleNamespace(weights="none,return", cmd="tune")):
+        with pytest.raises(SystemExit):
+            weightings(bad)
 
 
 # --- weighted training and scoring (needs the ML packages) ----------------------------------------------------------
@@ -133,17 +209,100 @@ def test_weighted_cross_validation_runs_and_differs_from_unweighted(mode):
 
 
 @needs_ml
-def test_train_run_logs_the_weights_and_cli_pbo(tmp_path):
-    from tgbot.ml import tracking, train
-    bars = synthetic_bars(2500, seed=6)
-    cfg = config.resolve({**FAST, "max_bars": 10, "weights": "uniqueness", "decay": 0.8})
-    r = train.run(bars, cfg, tmp_path, {"exchange": "ex"})
-    run = tracking.client(tmp_path).get_run(r["id"])
-    assert run.data.params["weights"] == "uniqueness" and run.data.params["decay"] == "0.8"
-    assert 0 < run.data.metrics["weight_mean_uniqueness"] < 1 and run.data.metrics["weight_ess"] < r["dataset"]["samples"]
-    assert len(tracking.load_table(tmp_path, r["id"], "returns.parquet")["log_return"]) > 100
-    r0 = train.run(bars, {**cfg, "weights": "none", "decay": 1.0}, tmp_path, {"exchange": "ex"})
-    value = train.log_pbo(tmp_path, [r["id"], r0["id"]])  # the CLI does this across the runs of one command
-    assert 0 <= value <= 1
-    rows = {x["id"]: x for x in tracking.list_runs(tmp_path)}
-    assert rows[r["id"]]["pbo"] == pytest.approx(value) and rows[r0["id"]]["dsr_trials"] == 2  # one family of trials
+@pytest.mark.parametrize("mode,decay", [("none", -0.2), ("uniqueness", -0.5), ("seqboot", 0.3)])
+def test_time_decay_trains_and_scores_end_to_end(mode, decay):
+    ds, sp, cfg = _prepared(mode, decay)  # 5 folds: the oldest share of the data falls in fold 1's test block
+    out = train.cross_validate(ds, sp, cfg, explain=True)
+    assert np.isfinite(out["cv"]["model"]["logloss"]) and np.isfinite(out["cv_u"]["model"]["logloss"])
+
+
+@needs_ml
+def test_zero_weights_score_as_unweighted():
+    from tgbot.ml import models
+    y, p = np.array([0, 1, 1, 0]), np.array([0.2, 0.7, 0.6, 0.4])
+    assert models.scores(y, p, np.zeros(4)) == models.scores(y, p)
+    assert train._logloss(y, p, np.zeros(4)) == pytest.approx(train._logloss(y, p))
+
+
+@needs_ml
+@pytest.mark.parametrize("mode", ["none", "uniqueness", "seqboot"])
+def test_every_run_is_scored_on_the_same_two_yardsticks(mode):
+    from tgbot.ml import models
+    ds, sp, cfg = _prepared(mode)
+    out = train.cross_validate(ds, sp, cfg, explain=False)
+    for f, (_, te) in zip(out["folds"], sp.folds):
+        p = out["p"]["model"][te]
+        assert f["scores"]["model"] == models.scores(ds.y[te], p)  # unweighted, whatever the training weights
+        assert f["scores_u"]["model"] == models.scores(ds.y[te], p, ds.u[te])  # by uniqueness
+    assert set(out["cv_u"]) == set(out["cv"])
+
+
+@needs_ml
+def test_seqboot_does_not_depend_on_explain():
+    ds, sp, cfg = _prepared("seqboot")
+    a = train.cross_validate(ds, sp, cfg, explain=False)["p"]["model"]
+    b = train.cross_validate(ds, sp, cfg, explain=True)["p"]["model"]
+    np.testing.assert_array_equal(a, b)  # an Optuna trial (no importance) equals the train run that repeats it
+
+
+@needs_ml
+def test_train_runs_log_both_yardsticks_and_the_cli_pbo(tmp_path, monkeypatch):
+    import sys
+
+    from test_ml import record
+
+    from tgbot.ml import tracking
+    from tgbot.ml.__main__ import main
+    record(tmp_path, n=6000)
+    args = ["tgbot.ml", "train", "--root", str(tmp_path), "--exchange", "testex", "--symbol", "BTCUSDT", "--bars",
+            "tick", "--threshold", "2", "--weights", "none,uniqueness", "-s", "decay=0.8",
+            *[x for k, v in {**FAST, "max_bars": 5}.items() for x in ("-s", f"{k}={v}")]]
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    rows = tracking.list_runs(tmp_path)
+    assert len(rows) == 2 and rows[0]["pbo"] == rows[1]["pbo"] and 0 <= rows[0]["pbo"] <= 1
+    c = tracking.client(tmp_path)
+    for row in rows:
+        run = c.get_run(row["id"])
+        m = run.data.metrics
+        for k in ("cv_logloss", "cv_logloss_u", "cv_logloss_u_majority", "holdout_logloss_u", "weight_mean_uniqueness"):
+            assert k in m, (run.data.params["weights"], k)
+        assert run.data.params["decay"] == "0.8" and m["weight_ess"] <= m["dev"]
+    assert {c.get_run(r["id"]).data.params["weights"] for r in rows} == {"none", "uniqueness"}
+    assert rows[0]["dsr_trials"] == 2  # one family of trials
+
+
+@needs_ml
+def test_meta_runs_several_weightings_as_trials(tmp_path):
+    from test_meta import synthetic_panel
+
+    from tgbot.ml import meta
+    pd = synthetic_panel(days=5)
+    cfg = {**config.resolve({**FAST, "max_bars": 15}), "step": 0.0, "holdout_from": int(pd.t[int(len(pd.t) * 0.85)])}
+    pr = meta.make_primary("pca", {"window": 200}, cfg, panel=pd)
+    out = meta.run([pr], cfg, tmp_path, {"source": "panel", "exchange": "ex", "top": 6, "bars_per_day": 1, "every": 1,
+                                         "start": int(pd.t[0]), "end": int(pd.t[-1])}, weightings=["none", "uniqueness"])
+    assert out["n_trials"] == 6 and [p["weights"] for p in out["primaries"]] == ["none", "uniqueness"]
+    assert out["primaries"][1]["name"].endswith("w=uniqueness") and "cv_u" in out["primaries"][1]
+
+
+def test_meta_weighs_bets_per_instrument(monkeypatch):
+    from test_meta import synthetic_panel
+
+    from tgbot.ml import meta
+    seen = {}
+
+    class Stop(Exception):
+        pass
+
+    def spy(ds, r, mode="none", decay=1.0, group=None):
+        seen.update(group=group, r=r)
+        raise Stop
+
+    monkeypatch.setattr(meta.dataset, "weigh", spy)
+    pd = synthetic_panel(days=4)
+    cfg = config.resolve({"weights": "uniqueness"})
+    pr = meta.make_primary("pca", {"window": 200}, cfg, panel=pd)
+    with pytest.raises(Stop):
+        meta.evaluate(pr, cfg, int(pd.t[-300]))
+    assert seen["group"] is not None and len(np.unique(seen["group"])) > 1 and seen["r"].shape == pr.value.shape

@@ -25,38 +25,52 @@ CHART_POINTS = 1500
 
 def _logloss(y, p, w=None) -> float:
     p = np.clip(p, 1e-7, 1 - 1e-7)
+    w = None if w is None or not np.sum(w) > 0 else w
     return float(-np.average(y * np.log(p) + (1 - y) * np.log(1 - p), weights=w))
 
 
-def fit_weights(ds, idx, cfg, rng):
-    """Training weights of the samples `idx`: None unweighted; for seqboot the copies a sequential bootstrap of
-    them draws (weights.sequential_bootstrap, one draw per sample) times the time decay; else the dataset's weights."""
-    if ds.w is None:
+def fit_weights(ds, idx, cfg, key, draw: bool = True):
+    """Training weights of the samples `idx` (time-ordered), or None when unweighted. The weighting's base weights
+    (uniqueness, return attribution, ones for none; for seqboot the copies a sequential bootstrap of them draws,
+    per instrument, with its own generator seeded by (seed, *key)), times the time decay over these samples, scaled
+    to mean 1 here: no sample outside the training set shapes them. draw=False (an early-stopping block) uses
+    uniqueness instead of a bootstrap."""
+    mode, decay = cfg.get("weights", "none"), cfg.get("decay", 1.0)
+    if mode == "none" and decay == 1:
         return None
-    if cfg.get("weights") == "seqboot":
-        draws = weights.sequential_bootstrap(ds.t0[idx], ds.t1[idx], rng=rng)
-        return np.bincount(draws, minlength=len(idx)) * ds.decay[idx]
-    return ds.w[idx]
+    if mode == "seqboot" and draw:
+        rng = np.random.default_rng([cfg["seed"], *key])
+        group = None if ds.group is None else ds.group[idx]
+        base = np.bincount(weights.sequential_bootstrap(ds.t0[idx], ds.t1[idx], rng=rng, group=group),
+                           minlength=len(idx)).astype(float)
+    elif mode == "none":
+        base = np.ones(len(idx))
+    else:
+        base = (ds.u if mode == "seqboot" else ds.w)[idx]
+    w = base * weights.time_decay(ds.u[idx], decay)
+    return w * len(w) / w.sum() if w.sum() > 0 else None
 
 
-def score_weights(ds, idx):
-    return None if ds.w is None else ds.w[idx]
+def _scores(y, p, idx, ds) -> tuple[dict, dict]:
+    """The two yardsticks every run is scored on, whatever its training weights: unweighted, and by uniqueness."""
+    return {k: models.scores(y[idx], v[idx]) for k, v in p.items()}, \
+        {k: models.scores(y[idx], v[idx], None if ds.u is None else ds.u[idx]) for k, v in p.items()}
 
 
 def _base_rate(y, w):
     return float(np.average(y, weights=w)) if w is not None and w.sum() > 0 else float(y.mean())
 
 
-def importance(model, X, y, rng, repeats: int = 3, w=None) -> tuple[np.ndarray, np.ndarray]:
-    """(mean |SHAP| per feature, permutation importance per feature) on test samples, weighted by w."""
+def importance(model, X, y, rng, repeats: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    """(mean |SHAP| per feature, permutation importance per feature) on test samples."""
     shap = np.abs(model.contribs(X)[:, :-1]).mean(axis=0)
-    base = _logloss(y, model.predict(X), w)
+    base = _logloss(y, model.predict(X))
     perm = np.zeros(X.shape[1])
     for j in range(X.shape[1]):
         Xp = X.copy()
         for _ in range(repeats):
             Xp[:, j] = rng.permutation(X[:, j])
-            perm[j] += (_logloss(y, model.predict(Xp), w) - base) / repeats
+            perm[j] += (_logloss(y, model.predict(Xp)) - base) / repeats
     return shap, perm
 
 
@@ -94,9 +108,11 @@ def strategy_check(bars, ds, idx, p, cfg, market=None) -> dict:
             "chart": {"t": seg.t_close[keep], "equity": res.equity[keep], "benchmark": res.benchmark[keep]}}
 
 
-def flat_scores(scores: dict, prefix: str) -> dict:
-    """{"model": {...}, "logistic": {...}} -> {prefix_logloss, prefix_logloss_logistic, ...}."""
-    return {f"{prefix}_{s}{'' if name == 'model' else '_' + name}": v[s] for name, v in scores.items() for s in SCORES}
+def flat_scores(scores: dict, prefix: str, tag: str = "") -> dict:
+    """{"model": {...}, "logistic": {...}} -> {prefix_logloss<tag>, prefix_logloss<tag>_logistic, ...}; tag "_u" for
+    the scores by uniqueness."""
+    return {f"{prefix}_{s}{tag}{'' if name == 'model' else '_' + name}": v[s] for name, v in scores.items()
+            for s in SCORES}
 
 
 def flat_strategy(s: dict, seg: str) -> dict:
@@ -106,7 +122,7 @@ def flat_strategy(s: dict, seg: str) -> dict:
 
 
 def fold_metrics(f: dict) -> dict:
-    return {**flat_scores(f["scores"], "fold"), "fold_trees": f["trees"]}
+    return {**flat_scores(f["scores"], "fold"), **flat_scores(f["scores_u"], "fold", "_u"), "fold_trees": f["trees"]}
 
 
 def cross_validate(ds, sp, cfg, progress=None, report=None, explain: bool = True) -> dict:
@@ -116,35 +132,35 @@ def cross_validate(ds, sp, cfg, progress=None, report=None, explain: bool = True
     X, y, n = ds.X, ds.y, len(ds)
     p = {k: np.full(n, np.nan) for k in ("model", *BASELINES)}
     fold_of = np.zeros(n, dtype=np.int64)
-    rng = np.random.default_rng(cfg["seed"])
+    rng = np.random.default_rng(cfg["seed"])  # permutation importance only: the weights have their own generators
     folds, curves, shap, gain, perm = [], [], [], [], []
     for k, (tr, te) in enumerate(sp.folds):
         progress(f"fold {k + 1}/{len(sp.folds)}: {cfg['model']} + baselines", 0.1 + 0.7 * k / len(sp.folds))
         fit_i, val_i = dataset.inner_split(tr, ds.t0, ds.t1)
         m = models.fit(cfg["model"], X[fit_i], y[fit_i], X[val_i], y[val_i], cfg, ds.names,
-                       fit_weights(ds, fit_i, cfg, rng), score_weights(ds, val_i))
+                       fit_weights(ds, fit_i, cfg, (k, 0)), fit_weights(ds, val_i, cfg, (k, 1), draw=False))
         p["model"][te] = m.predict(X[te])
-        w_tr = fit_weights(ds, tr, cfg, rng)
+        w_tr = fit_weights(ds, tr, cfg, (k, 2))
         p["logistic"][te] = models.logistic(X[tr], y[tr], X[te], w_tr)
         p["majority"][te] = _base_rate(y[tr], w_tr)
         fold_of[te] = k + 1
         curves.append(m.curve)
         folds.append({"fold": k + 1, "train": len(tr), "fit": len(fit_i), "valid": len(val_i), "test": len(te),
-                      "trees": m.curve["trees"],
-                      "scores": {name: models.scores(y[te], v[te], score_weights(ds, te)) for name, v in p.items()}})
+                      "trees": m.curve["trees"], **dict(zip(("scores", "scores_u"), _scores(y, p, te, ds)))})
         if explain:
-            s, q = importance(m, X[te], y[te], rng, w=score_weights(ds, te))
+            s, q = importance(m, X[te], y[te], rng)
             g = m.gain()
             shap.append(s)
             perm.append(q)
             gain.append(g / g.sum() if g.sum() > 0 else g)
         if report is not None:
             report(k, folds)
-    cv = {name: {s: float(np.mean([f["scores"][name][s] if f["scores"][name][s] is not None else np.nan
-                                   for f in folds])) for s in SCORES} for name in p}
+    mean = lambda key: {name: {s: float(np.mean([f[key][name][s] if f[key][name][s] is not None else np.nan  # noqa: E731
+                                                for f in folds])) for s in SCORES} for name in p}
     imp = {"features": ds.names, "shap": np.mean(shap, axis=0), "gain": np.mean(gain, axis=0),
            "permutation": np.mean(perm, axis=0)} if explain else None
-    return {"p": p, "fold_of": fold_of, "folds": folds, "curves": curves, "cv": cv, "importance": imp}
+    return {"p": p, "fold_of": fold_of, "folds": folds, "curves": curves, "cv": mean("scores"), "cv_u": mean("scores_u"),
+            "importance": imp}
 
 
 def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=None, run_id: str | None = None,
@@ -166,25 +182,25 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
         X, y, p = ds.X, ds.y, cv["p"]
         progress("final model on all development samples", 0.82)
         fit_i, val_i = dataset.inner_split(sp.dev, ds.t0, ds.t1)
-        rng = np.random.default_rng(cfg["seed"] + 1)  # seqboot draws of the final model
+        k = len(sp.folds)  # the final model's generators come after the folds'
         final = models.fit(kind, X[fit_i], y[fit_i], X[val_i], y[val_i], cfg, ds.names,
-                           fit_weights(ds, fit_i, cfg, rng), score_weights(ds, val_i))
+                           fit_weights(ds, fit_i, cfg, (k, 0)), fit_weights(ds, val_i, cfg, (k, 1), draw=False))
         dev, h = sp.dev, sp.holdout
         p["model"][h] = final.predict(X[h])
-        w_dev = fit_weights(ds, dev, cfg, rng)
+        w_dev = fit_weights(ds, dev, cfg, (k, 2))
         p["logistic"][h] = models.logistic(X[dev], y[dev], X[h], w_dev)
         p["majority"][h] = _base_rate(y[dev], w_dev)
 
         progress("strategy check: backtest with costs", 0.9)
         strat = {seg: strategy_check(bars, ds, idx, p["model"][idx], cfg, market)
                  for seg, idx in (("dev", dev), ("holdout", h))}
-        holdout = {name: models.scores(y[h], v[h], score_weights(ds, h)) for name, v in p.items()}
+        holdout, holdout_u = _scores(y, p, h, ds)
         summary = dataset.summary(ds, sp, bars)
         details = {
             "created": int(time.time() * 1000), "model": kind, "features": ds.names,
             "data": {**(data or {}), "symbol": bars.symbol, "kind": bars.kind, "threshold": bars.threshold,
                      "bars": len(bars), "start": int(bars.t_open[0]), "end": int(bars.t_close[-1])},
-            "dataset": summary, "cv": cv["cv"], "oof": {name: models.scores(y[dev], v[dev], score_weights(ds, dev)) for name, v in p.items()},
+            "dataset": summary, "cv": cv["cv"], "cv_u": cv["cv_u"], **dict(zip(("oof", "oof_u"), _scores(y, p, dev, ds))), "holdout_u": holdout_u,
             "holdout": holdout, "final": {"trees": final.curve["trees"], "fit": len(fit_i), "valid": len(val_i)},
             "folds": cv["folds"], "curves": [*cv["curves"], final.curve],
             "calibration": {"oof": calibration(y[dev], p["model"][dev]), "holdout": calibration(y[h], p["model"][h])},
@@ -198,8 +214,9 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
             tracking.log(root, run_id, metrics=fold_metrics(f), step=f["fold"])
         tracking.log(root, run_id, metrics={
             **flat_scores(cv["cv"], "cv"), **flat_scores(holdout, "holdout"),
+            **flat_scores(cv["cv_u"], "cv", "_u"), **flat_scores(holdout_u, "holdout", "_u"),
             **{k: v for seg, s in strat.items() for k, v in flat_strategy(s, seg).items()},
-            **weights.stats(ds.w if ds.w is not None else np.ones(len(ds)), ds.u),
+            **weights.stats(w_dev if w_dev is not None else np.ones(len(dev)), ds.u[dev] if ds.u is not None else []),
             "samples": len(ds), "dev": len(dev), "holdout": len(h), "trees": final.curve["trees"],
             "seconds": details["seconds"]},
             series={"curve_train_logloss": final.curve["train"], "curve_valid_logloss": final.curve["valid"]})

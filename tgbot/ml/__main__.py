@@ -117,11 +117,14 @@ def print_run(r: dict, details: bool = False):
           f"weights {c.get('weights', 'none')} (decay {c.get('decay', 1):g}); "
           f"final model {r['final']['trees']} trees; {r.get('seconds', '-')} s")
     print(f"{'':<14}{'':<10}{'log loss':>10}{'AUC':>8}{'Brier':>8}{'accuracy':>10}")
-    for seg, label in (("cv", "CV (fold mean)"), ("holdout", "holdout")):
+    for seg, label in (("cv", "CV (fold mean)"), ("holdout", "holdout"), ("cv_u", "CV by uniq."),
+                       ("holdout_u", "holdout uniq.")):
         for k, name in (("model", r["model"]), ("logistic", "logistic"), ("majority", "majority")):
-            s = r[seg][k]
-            print(f"{label if k == 'model' else '':<14}{name:<10}{num(s['logloss']):>10}{num(s['auc'], 3):>8}"
-                  f"{num(s['brier']):>8}{pct(s['accuracy']):>10}")
+            s = r.get(seg, {}).get(k)  # runs from before TG-26 have no _u scores
+            if s:
+                print(f"{label if k == 'model' else '':<14}{name:<10}{num(s['logloss']):>10}{num(s['auc'], 3):>8}"
+                      f"{num(s['brier']):>8}{pct(s['accuracy']):>10}")
+    print("(every run is scored unweighted and by uniqueness, whatever its training weights)")
     print(f"strategy (band {c['band']:g}, fee {c['fee_bps']:g} bps, slippage {c['slippage_bps']:g} bps):")
     for seg in tracking.SEGMENTS:
         s = r["strategy"][seg]
@@ -363,7 +366,9 @@ def print_meta(r: dict):
               f"{p['holdout_bets']:,}); {pct(p['winners'])} won (label 1); barrier hit: profit take "
               f"{pct(p['touch']['upper'])}, stop {pct(p['touch']['lower'])}, time {pct(p['touch']['vertical'])}")
         print(f"  meta model ({p['trees']} trees): CV AUC {num(p['cv']['model']['auc'], 3)} (logistic "
-              f"{num(p['cv']['logistic']['auc'], 3)}), holdout AUC {num(p['holdout']['model']['auc'], 3)}")
+              f"{num(p['cv']['logistic']['auc'], 3)}), holdout AUC {num(p['holdout']['model']['auc'], 3)}; by uniqueness "
+              f"CV log loss {num(p.get('cv_u', {}).get('model', {}).get('logloss'))} vs majority "
+              f"{num(p.get('cv_u', {}).get('majority', {}).get('logloss'))}")
         print(f"  {'':<9}{'':<9}{'bets':>6}{'precision':>11}{'recall':>8}{'F1':>7}{'return':>10}{'before costs':>14}"
               f"{'Sharpe':>8}{'DSR':>6}")
         rows = {(t["primary"], t["variant"]): t for t in r["trials"]}

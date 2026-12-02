@@ -56,7 +56,7 @@ PARAMS = (
           "prediction less."),
     Param("decay", 1.0, -0.99, 1, False, "weights", "Time decay of the sample weights: 1 = none; 0.5 = the oldest "
           "sample weighs half as much as the newest (linear in cumulative uniqueness); below 0 = the oldest share "
-          "(e.g. -0.3: 30%) gets no weight. Applies to every weighting, including none."),
+          "(e.g. -0.3: 30%) gets no weight. Training only, over each training set; with every weighting, none included."),
     Param("seed", 42, 0, 2 ** 31 - 1, True, "model", "Seed of the row and feature sampling: same data + settings + "
           "seed = the same model."),
     Param("band", 0.05, 0, 0.49, False, "strategy", "Long when P(up) > 0.5 + band, short when < 0.5 - band, flat "
@@ -113,6 +113,5 @@ WEIGHT_DOCS = {  # one line each, next to the UI's weights choice (weights.py ha
     "uniqueness": "Each sample weighs its average uniqueness: the mean of 1 / (labels open) over its bars.",
     "return": "Each sample weighs |sum of its bars' returns, each split among the labels open on it|: big, rarely "
               "shared moves count most.",
-    "seqboot": "Each training set is a sequential bootstrap (draws favour samples that overlap the drawn ones least); "
-               "scores are weighted by uniqueness.",
+    "seqboot": "Each training set is a sequential bootstrap: draws favour samples that overlap the drawn ones least.",
 }

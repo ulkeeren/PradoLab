@@ -366,17 +366,18 @@ def predict(ds, sp, cfg, progress=None) -> dict:
     and the baselines' scores."""
     cv = train.cross_validate(ds, sp, cfg, progress, explain=False)
     p = cv["p"]
-    rng = np.random.default_rng(cfg["seed"] + 1)  # seqboot draws of the final model
+    k = len(sp.folds)  # the final model's generators come after the folds'
     fit_i, val_i = dataset.inner_split(sp.dev, ds.t0, ds.t1)
     final = models.fit(cfg["model"], ds.X[fit_i], ds.y[fit_i], ds.X[val_i], ds.y[val_i], cfg, ds.names,
-                       train.fit_weights(ds, fit_i, cfg, rng), train.score_weights(ds, val_i))
+                       train.fit_weights(ds, fit_i, cfg, (k, 0)), train.fit_weights(ds, val_i, cfg, (k, 1), draw=False))
     dev, h = sp.dev, sp.holdout
     p["model"][h] = final.predict(ds.X[h])
-    w_dev = train.fit_weights(ds, dev, cfg, rng)
+    w_dev = train.fit_weights(ds, dev, cfg, (k, 2))
     p["logistic"][h] = models.logistic(ds.X[dev], ds.y[dev], ds.X[h], w_dev)
     p["majority"][h] = train._base_rate(ds.y[dev], w_dev)
-    return {"p": p["model"], "cv": cv["cv"],
-            "holdout": {k: models.scores(ds.y[h], v[h], train.score_weights(ds, h)) for k, v in p.items()},
+    holdout, holdout_u = train._scores(ds.y, p, h, ds)
+    return {"p": p["model"], "cv": cv["cv"], "cv_u": cv["cv_u"], "holdout": holdout, "holdout_u": holdout_u,
+            "w_dev": w_dev,
             "trees": final.curve["trees"], "gain": dict(zip(ds.names, (final.gain() / max(final.gain().sum(), 1e-12)).tolist()))}
 
 
@@ -414,7 +415,7 @@ def evaluate(pr: Primary, cfg: dict, cut_ms: int, progress=None) -> dict:
     ds = dataset.Dataset(pr.X[keep], y[keep], pr.t0[keep], t1[keep], touch[keep], ret[keep], n_rows, pr.names)
     inst, side = pr.inst[keep], pr.side[keep]
     mode = cfg.get("weights", "none")
-    ds = dataset.weigh(ds, r, mode, cfg.get("decay", 1.0), group=inst)  # per instrument: each has its own path
+    ds = dataset.weigh(ds, r, mode, group=inst)  # per instrument: each has its own price path
     cut = int(np.searchsorted(pr.t[ds.t0], cut_ms))
     try:
         sp = dataset.split(ds.t0, ds.t1, cfg["folds"], cfg["embargo"], cut)
@@ -424,12 +425,14 @@ def evaluate(pr: Primary, cfg: dict, cut_ms: int, progress=None) -> dict:
     p = out["p"]
     cut_row = int(np.searchsorted(pr.t, cut_ms))
     res = {"name": pr.name + ("" if mode == "none" else f" w={mode}"), "kind": pr.kind, "params": pr.params,
-           "weights": mode, **weights.stats(ds.w if ds.w is not None else np.ones(len(ds)), ds.u),
+           "weights": mode, **weights.stats(out["w_dev"] if out["w_dev"] is not None else np.ones(len(sp.dev)),
+                                            ds.u[sp.dev]),
            "instruments": n_inst, "bets": len(pr.t0),
            "labelled": len(ds), "dev": len(sp.dev), "holdout_bets": len(sp.holdout),
            "winners": float(ds.y.mean()), "touch": {k: float(np.mean(ds.touch == v)) for k, v in
                                                      (("upper", UPPER), ("lower", LOWER), ("vertical", VERTICAL))},
-           "cv": out["cv"], "holdout": out["holdout"], "trees": out["trees"], "gain": out["gain"],
+           "cv": out["cv"], "holdout": out["holdout"], "cv_u": out["cv_u"], "holdout_u": out["holdout_u"],
+           "trees": out["trees"], "gain": out["gain"],
            "segments": {}, "returns": {}, "returns_gross": {}, "confusion": {}, "equity": {}, "sizes": {}}
     for seg, idx, a, b in (("dev", sp.dev, 0, cut_row), ("holdout", sp.holdout, cut_row, n_rows)):
         yy, pp = ds.y[idx], p[idx]
@@ -541,6 +544,8 @@ def run(primaries: list, cfg: dict, root, data: dict, progress=None, experiment:
             tracking.log(root, child, metrics={**seg_m, "cv_auc": r["cv"]["model"]["auc"],
                                                **{k: r[k] for k in ("weight_mean_uniqueness", "weight_ess")},
                                                "cv_logloss": r["cv"]["model"]["logloss"],
+                                               "cv_auc_u": r["cv_u"]["model"]["auc"],
+                                               "cv_logloss_u": r["cv_u"]["model"]["logloss"],
                                                "holdout_auc": r["holdout"]["model"]["auc"]})
             tracking.end_run(root, child)
             r.setdefault("runs", {})[v] = child
