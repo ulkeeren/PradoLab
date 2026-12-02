@@ -4,7 +4,8 @@
 // extra library; Optuna's own plots are in optuna-dashboard, MLflow's run comparison in the MLflow UI (linked).
 
 const ML_STORE = 'tgbot-ml-v1';
-const GROUPS = [['label', 'Labels · triple barrier'], ['weights', 'Sample weights'], ['cv', 'Validation'], ['model', 'Model'],
+const GROUPS = [['label', 'Labels · triple barrier'], ['weights', 'Sample weights'], ['features', 'Extra features'],
+  ['cv', 'Validation'], ['model', 'Model'],
   ['strategy', 'Strategy check']];
 let ML = null; // /api/ml/meta
 let mlState = { tab: 'bt', mode: 'clf', model: 'xgboost', weights: 'none', experiment: '', values: {}, study: '', trials: 20, timeout: 0 };
@@ -467,7 +468,7 @@ function foldTable(r) {
 
 function importanceTable(r) {
   const imp = r.importance;
-  const docs = Object.fromEntries(ML.features);
+  const docs = Object.fromEntries(ML.feature_docs || ML.features);
   const top = (a) => Math.max(...a.map((v) => Math.abs(v)), 1e-12);
   const tops = { shap: top(imp.shap), gain: top(imp.gain), permutation: top(imp.permutation) };
   const bar = (k, v, text) => `<td class="bars"><div class="bar" title="${esc(text)}"><i style="width:${Math.max(0, (v / tops[k]) * 100).toFixed(1)}%"></i><span${v < 0 ? ' class="neg"' : ''}>${text}</span></div></td>`;

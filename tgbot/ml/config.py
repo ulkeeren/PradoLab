@@ -16,7 +16,7 @@ class Param:
     lo: float
     hi: float
     is_int: bool
-    group: str  # label | weights | cv | model | strategy
+    group: str  # label | weights | features | cv | model | strategy
     doc: str
     models: tuple = MODELS  # model params: the libraries that have it
 
@@ -29,6 +29,9 @@ PARAMS = (
           "barrier was hit; it is then 1 if the return is positive."),
     Param("vol_span", 50, 5, 1000, True, "label", "Bars of 1-bar returns behind the rolling volatility that sizes "
           "the barriers."),
+    Param("micro_window", 0, 0, 100, True, "features", "Adds the microstructure features (Roll and Corwin-Schultz "
+          "spreads, Kyle's lambda, Amihud illiquidity, VPIN) over this many bars; 0 = off. At most 100, the feature "
+          "warm-up the default embargo already covers."),
     Param("folds", 5, 2, 20, True, "cv", "Purged k-fold: the samples before the holdout are cut into this many time "
           "blocks; each block is predicted by a model trained on the others."),
     Param("embargo", None, 0, 5000, True, "cv", "Bars after each test block left out of training: their features and "

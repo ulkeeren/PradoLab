@@ -16,7 +16,7 @@ from ..backtest.data import activity, recorded_range, suggest_threshold
 from ..backtest.indicators import rolling_std
 from ..backtest.overfit import purged_kfold
 from .config import HOLDOUT, VALID
-from .features import NAMES, features
+from .features import feature_names, features
 from .labels import LOWER, UPPER, VERTICAL, triple_barrier
 from .weights import attribution, uniqueness
 
@@ -40,12 +40,13 @@ class Dataset:
         return len(self.y)
 
 
-def build(bars, pt=1.0, sl=1.0, max_bars=20, vol_span=50, weights="none", decay=1.0, **_) -> Dataset:
-    X = features(bars)
+def build(bars, pt=1.0, sl=1.0, max_bars=20, vol_span=50, weights="none", decay=1.0, micro_window=0, **_) -> Dataset:
+    X = features(bars, micro_window)
     r1 = np.r_[np.nan, np.diff(np.log(bars.close))]
     y, t1, touch, ret = triple_barrier(bars.close, rolling_std(r1, vol_span), pt, sl, max_bars)
     keep = np.flatnonzero(np.isfinite(X).all(axis=1) & (t1 >= 0))
-    ds = Dataset(X[keep], y[keep].astype(np.int64), keep, t1[keep], touch[keep], ret[keep], len(bars), list(NAMES))
+    ds = Dataset(X[keep], y[keep].astype(np.int64), keep, t1[keep], touch[keep], ret[keep], len(bars),
+                 feature_names(micro_window))
     return weigh(ds, r1, weights)
 
 

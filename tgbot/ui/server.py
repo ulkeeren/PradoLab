@@ -25,6 +25,7 @@ from ..backtest.scan import scan
 from ..backtest.strategies import SIDES, STRATEGIES
 from ..ml import config as ml_config, dataset as ml_dataset, models as ml_models, tracking as ml_tracking
 from ..ml import tune as ml_tune
+from ..ml import micro as ml_micro
 from ..ml.features import FEATURES
 from ..ml.jobs import Jobs
 from .correlation import correlation_view
@@ -238,7 +239,7 @@ class Api:
         root = ml_tracking.ml_dir(self.root)
         return jsonable({
             "missing": gone, "setup": ml_models.SETUP, "versions": None if gone else ml_tracking.versions(),
-            "models": list(ml_config.MODELS), "params": ml_config.meta(), "features": list(FEATURES),
+            "models": list(ml_config.MODELS), "params": ml_config.meta(), "features": list(FEATURES), "feature_docs": [*FEATURES, *ml_micro.DOCS.items()],
             "weights": [{"name": k, "doc": ml_config.WEIGHT_DOCS[k]} for k in ml_config.WEIGHTS],
             "holdout": ml_config.HOLDOUT, "valid": ml_config.VALID, "jobs": self.jobs.active(),
             "space": ml_tune.space_meta(), "startup_trials": ml_tune.STARTUP_TRIALS, "warmup_folds": ml_tune.WARMUP_FOLDS,

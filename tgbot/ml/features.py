@@ -36,8 +36,15 @@ def _logret(logc: np.ndarray, k: int) -> np.ndarray:
     return out
 
 
-def features(bars) -> np.ndarray:
-    """bars x len(FEATURES) matrix in FEATURES order."""
+def feature_names(micro_window: int = 0) -> list:
+    """Column names of features(bars, micro_window)."""
+    from .micro import NAMES as MICRO
+    return [*NAMES, *MICRO] if micro_window else list(NAMES)
+
+
+def features(bars, micro_window: int = 0) -> np.ndarray:
+    """bars x len(FEATURES) matrix in FEATURES order; with micro_window > 0 the microstructure features of micro.py
+    (Roll and Corwin-Schultz spreads, Kyle's lambda, Amihud, VPIN) over that many bars follow."""
     logc = np.log(bars.close)
     r1 = _logret(logc, 1)
     dollar = np.log(np.maximum(bars.dollar, 1e-12))
@@ -58,4 +65,10 @@ def features(bars) -> np.ndarray:
         "rsi_14": rsi(bars.close, 14),
         "stoch_20": np.where(hi > lo, (bars.close - lo) / np.where(hi > lo, hi - lo, 1.0), 0.5),
     }
-    return np.column_stack([cols[n] for n in NAMES]) if len(logc) else np.zeros((0, len(NAMES)))
+    if not len(logc):
+        return np.zeros((0, len(feature_names(micro_window))))
+    X = np.column_stack([cols[n] for n in NAMES])
+    if micro_window:
+        from .micro import all_features
+        X = np.column_stack([X, all_features(bars, micro_window)])
+    return X
