@@ -125,6 +125,12 @@ def print_run(r: dict, details: bool = False):
                 print(f"{label if k == 'model' else '':<14}{name:<10}{num(s['logloss']):>10}{num(s['auc'], 3):>8}"
                       f"{num(s['brier']):>8}{pct(s['accuracy']):>10}")
     print("(every run is scored unweighted and by uniqueness, whatever its training weights)")
+    if r.get("cpcv"):
+        cp = r["cpcv"]
+        sh = sorted(x["sharpe"] for x in cp["paths"])
+        print(f"CPCV {cp['n_groups']} groups, {cp['k']} tested: {cp['splits']} splits, {len(sh)} backtest paths; Sharpe "
+              f"after costs per path {', '.join(f'{v:.1f}' for v in sh)}; log loss "
+              f"{', '.join(num(x['logloss']) for x in cp['paths'])}")
     print(f"strategy (band {c['band']:g}, fee {c['fee_bps']:g} bps, slippage {c['slippage_bps']:g} bps):")
     for seg in tracking.SEGMENTS:
         s = r["strategy"][seg]

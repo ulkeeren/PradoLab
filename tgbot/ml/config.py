@@ -34,6 +34,10 @@ PARAMS = (
     Param("embargo", None, 0, 5000, True, "cv", "Bars after each test block left out of training: their features and "
           "barrier volatility still contain the test block's prices. Empty = max(100, vol_span): the longest feature "
           "window or the volatility window."),
+    Param("cpcv_groups", 0, 0, 30, True, "cv", "Combinatorial purged CV (AFML ch. 12) on top: the development samples "
+          "in this many groups, every choice of cpcv_k of them tested once; gives C(N-1, k-1) full backtest paths and "
+          "the spread of their Sharpe ratios instead of one number. 0 = off."),
+    Param("cpcv_k", 2, 1, 29, True, "cv", "Test groups per CPCV split (N = 6, k = 2: 15 splits, 5 paths)."),
     Param("learning_rate", 0.05, 0.001, 1, False, "model", "Shrinkage: each tree adds only this share of its fit. "
           "Lower needs more trees but usually generalises better."),
     Param("n_estimators", 1000, 1, 20000, True, "model", "Most boosting rounds (trees). A ceiling: early stopping "
@@ -90,6 +94,8 @@ def resolve(req: dict) -> dict:
     for k in DATA_KEYS:
         if k in req:
             out[k] = req[k]
+    if out["cpcv_groups"] and not 1 <= out["cpcv_k"] < out["cpcv_groups"]:
+        raise ValueError(f"CPCV needs 1 <= cpcv_k < cpcv_groups, got {out['cpcv_k']} of {out['cpcv_groups']}")
     out["weights"] = req.get("weights") or "none"
     if out["weights"] not in WEIGHTS:
         raise ValueError(f"weights must be one of {WEIGHTS}, got {out['weights']!r}")

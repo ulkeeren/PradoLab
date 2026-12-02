@@ -413,6 +413,12 @@ function renderRun() {
       <div class="panel"><h3>Confusion matrix (P(up) > 0.5)</h3>${confusionTables(r)}
         <p class="hint">Rows: what happened; columns: what the model said. Accuracy alone misleads when the classes are
           unbalanced: compare it with the majority baseline in the table above.</p></div>
+      ${r.cpcv ? `<div class="panel wide"><h3>CPCV · Sharpe after costs on each backtest path</h3>${cpcvPlot(r.cpcv)}
+        <p class="hint">Combinatorial purged CV: the development samples in ${r.cpcv.n_groups} groups, every choice of
+          ${r.cpcv.k} tested once (${r.cpcv.splits} splits, each trained on the rest, purged and embargoed). Putting the
+          splits back together gives ${r.cpcv.paths.length} complete out-of-sample histories instead of walk-forward's one.
+          A spread that crosses 0 means the one number from a single path could have been luck. Log loss per path:
+          ${esc(r.cpcv.paths.map((x) => num(x.logloss)).join(', '))}.</p></div>` : ''}
       <div class="panel"><h3>Out-of-sample equity after costs</h3>${equityPlot(r)}
         <p class="hint">Long when P(up) > ${0.5 + c.band}, short below ${(0.5 - c.band).toFixed(2)}, else flat; filled at
           the next bar's open with fees, slippage${sh.metrics.funding_data ? ' and funding' : ' (no funding data for the range: left out)'}.
@@ -488,6 +494,16 @@ function confusionTables(r) {
       <tr><th>went down</th>${cell(m[0][0], true)}${cell(m[0][1])}</tr><tr><th>went up</th>${cell(m[1][0])}${cell(m[1][1], true)}</tr></tbody></table>`;
   };
   return t('out-of-fold', r.confusion.oof) + t('holdout', r.confusion.holdout);
+}
+
+function cpcvPlot(c) {
+  const sh = c.paths.map((x) => x.sharpe).filter((v) => v !== null).sort((x, y) => x - y);
+  const xs = sh.map((_, i) => i + 1);
+  const mean = sh.reduce((a, v) => a + v, 0) / Math.max(sh.length, 1);
+  return legend([['path Sharpe (sorted)', 'var(--s1)'], ['mean', 'var(--bench)', true]])
+    + plot({ series: [{ x: [1, Math.max(sh.length, 2)], y: [mean, mean], color: 'var(--bench)', dash: true, width: 1 },
+      { x: xs, y: sh, color: 'var(--s1)', dots: sh.map((v, i) => [i + 1, v, `path ${i + 1}: Sharpe ${v.toFixed(2)}`]) }],
+    xFmt: (v) => `#${Math.round(v)}`, yFmt: (v) => v.toFixed(1), label: 'CPCV Sharpe by path' });
 }
 
 function equityPlot(r) {

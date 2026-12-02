@@ -571,6 +571,7 @@ def main():
     p.add_argument("--no-funding", action="store_true")
     p.add_argument("--rebalance", type=float, help="also resize the legs when one drifts this far from its weight")
     p.add_argument("--out", help="result folder (default ROOT/statarb/run-START-END-WHICH)")
+    p.add_argument("--cpcv", help="N,k: CPCV of picking the best trial on the training rows (overfit.cpcv_select)")
     args = p.parse_args()
     sys.stdout.reconfigure(errors="replace")
 
@@ -596,6 +597,8 @@ def main():
           f"; {rep['n_trials']} trials in {time.perf_counter() - t0:.0f} s; funding "
           f"{'included' if all(m.funding_known for m in markets.values()) else 'not available, left out'}")
     print_report(rep, fmt)
+    if args.cpcv:
+        rep["cpcv"] = print_cpcv(rep, *map(int, args.cpcv.split(",")))
     out = args.out or os.path.join(args.root, "statarb", f"run-{_stamp(start)}-{_stamp(end)}-{args.which}")
     save(rep, out, t, symbols, vars(args))
     print(f"\nsaved {out}")
@@ -656,6 +659,20 @@ def print_report(rep: dict, fmt):
               + " ".join(str(len(p)) for p in rep["pairs"]))
 
 
+def print_cpcv(rep: dict, n_groups: int, k: int) -> dict:
+    """CPCV of "pick the trial with the best Sharpe on the training rows": the out-of-sample Sharpe of each backtest
+    path (per row, as the report's), embargo 1% of the rows."""
+    from .overfit import cpcv_select
+    out = cpcv_select(rep["returns"], n_groups, k, embargo=max(1, len(rep["returns"]) // 100))
+    names = [m["strategy"] + " " + " ".join(f"{a}={b:g}" for a, b in m["params"].items()) for m in rep["trials"]]
+    sh = [p["sharpe"] for p in out["paths"]]
+    print(f"\nCPCV ({n_groups} groups, {k} tested): {len(out['picks'])} splits, {len(sh)} paths. Out-of-sample Sharpe "
+          f"per row of picking the best trial: {', '.join(f'{v:.3f}' for v in sorted(sh))}; picked: "
+          + ", ".join(f"{names[i]} x{out['picks'].count(i)}" for i in sorted(set(out["picks"]))))
+    return {"n_groups": n_groups, "k": k, "sharpe": sh, "total": [p["total"] for p in out["paths"]],
+            "picks": out["picks"]}
+
+
 def save(rep: dict, out: str, t, symbols, args: dict):
     os.makedirs(out, exist_ok=True)
     clean = lambda v: None if isinstance(v, float) and not math.isfinite(v) else v  # noqa: E731
@@ -664,7 +681,7 @@ def save(rep: dict, out: str, t, symbols, args: dict):
         json.dump({"args": args, "symbols": symbols, "folds": rep["folds"], "n_trials": rep["n_trials"],
                    "pbo": clean(rep["pbo"]), "pbo_by_strategy": {k: clean(v) for k, v in rep["pbo_by_strategy"].items()},
                    "pairs": rep.get("pairs"), "trials": rows[:rep["n_trials"]], "baselines": rows[rep["n_trials"]:],
-                   "beta_folds": rep.get("beta_folds"), "horizon_betas": rep.get("horizon_betas"),
+                   "beta_folds": rep.get("beta_folds"), "horizon_betas": rep.get("horizon_betas"), "cpcv": rep.get("cpcv"),
                    "pbo_gross": clean(rep["pbo_gross"]),
                    **{k: rep[k] for k in ("btc_return", "btc_down_return", "down_days") if k in rep}}, f, indent=1)
     keys = list(dict.fromkeys(k for r in rows for k in r if k != "params"))
