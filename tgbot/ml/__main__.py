@@ -57,7 +57,7 @@ def settings(items, args) -> dict:
             raise SystemExit(f"bad -s {item!r}: expected name=value with a name from `-s help`")
         req[name.strip()] = value.strip()
     req.update(symbol=args.symbol, kind=args.bars, experiment=getattr(args, "experiment", None),
-               weights=weightings(args)[0])
+               weights=weightings(args)[0], sampling=args.sampling)
     try:
         return config.resolve(req)
     except ValueError as e:
@@ -91,6 +91,8 @@ def load(args):
 
 def print_dataset(s: dict):
     t = s["touch"]
+    if s.get("events") is not None:
+        print(f"{s['sampling']}: {s['events']:,} CUSUM events in {s['bars']:,} bars")
     print(f"{s['samples']:,} samples from {s['bars']:,} bars, {s['features']} features; label up {pct(s['up_share'])} "
           f"(barrier hit: upper {pct(t['upper'])}, lower {pct(t['lower'])}, vertical {pct(t['vertical'])}); "
           f"{s['mean_bars_to_touch']:.1f} bars to the touch on average; average uniqueness {num(s.get('uniqueness'), 3)} "
@@ -113,7 +115,7 @@ def print_run(r: dict, details: bool = False):
               f"{pct(r['strategy']['dev']['dsr'])} (as one try: {pct(r['dev_psr'])})")
     print(f"{r['data']['symbol']} {r['data']['kind']} bars, {time.strftime('%Y-%m-%d %H:%M', time.gmtime(r['data']['start'] / 1000))}"
           f" .. {time.strftime('%Y-%m-%d %H:%M', time.gmtime(r['data']['end'] / 1000))} UTC; {d['samples']:,} samples "
-          f"(dev {d['dev']:,}, holdout {d['holdout']:,}); labels pt {c['pt']:g} sl {c['sl']:g} max_bars {c['max_bars']}; "
+          f"(dev {d['dev']:,}, holdout {d['holdout']:,}); labels pt {c['pt']:g} sl {c['sl']:g} max_bars {c['max_bars']}, sampling {c.get('sampling', 'every')}; "
           f"weights {c.get('weights', 'none')} (decay {c.get('decay', 1):g}); "
           f"final model {r['final']['trees']} trees; {r.get('seconds', '-')} s")
     print(f"{'':<14}{'':<10}{'log loss':>10}{'AUC':>8}{'Brier':>8}{'accuracy':>10}")
@@ -173,6 +175,9 @@ def main():
     size.add_argument("--bars-per-day", type=float, default=1000.0)
     size.add_argument("--threshold", type=float, help="explicit bar threshold (time bars: seconds)")
     data.add_argument("-s", "--set", action="append", default=[], metavar="NAME=VALUE", help="a setting; -s help")
+    data.add_argument("--sampling", default="every", choices=config.SAMPLINGS,
+                      help="which bars become samples (classifier) or bets (meta): every bar / the primary's entries, "
+                      "or CUSUM events (thresholds -s cusum_k=2 / -s cusum_h=0.005)")
     data.add_argument("--weights", default="none", help="sample weights (AFML ch. 4): none, uniqueness, return or "
                       "seqboot; train and meta take a comma list and run each (time decay: -s decay=0.5)")
     root = argparse.ArgumentParser(add_help=False)

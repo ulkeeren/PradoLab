@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 from .features import LOOKBACK
+from .events import SAMPLINGS
 from .weights import MODES as WEIGHTS
 
 MODELS = ("xgboost", "lightgbm")
@@ -29,6 +30,10 @@ PARAMS = (
           "barrier was hit; it is then 1 if the return is positive."),
     Param("vol_span", 50, 5, 1000, True, "label", "Bars of 1-bar returns behind the rolling volatility that sizes "
           "the barriers."),
+    Param("cusum_k", 2.0, 0.1, 50, False, "label", "Event sampling cusum_vol: a CUSUM event fires once the summed "
+          "bar log returns move this many rolling volatilities (vol_span) up or down since the last event."),
+    Param("cusum_h", 0.005, 1e-5, 1, False, "label", "Event sampling cusum_fixed: the same with a fixed threshold, as a "
+          "log return (0.005 = about 0.5%)."),
     Param("folds", 5, 2, 20, True, "cv", "Purged k-fold: the samples before the holdout are cut into this many time "
           "blocks; each block is predicted by a model trained on the others."),
     Param("embargo", None, 0, 5000, True, "cv", "Bars after each test block left out of training: their features and "
@@ -90,6 +95,9 @@ def resolve(req: dict) -> dict:
     for k in DATA_KEYS:
         if k in req:
             out[k] = req[k]
+    out["sampling"] = req.get("sampling") or "every"
+    if out["sampling"] not in SAMPLINGS:
+        raise ValueError(f"sampling must be one of {SAMPLINGS}, got {out['sampling']!r}")
     out["weights"] = req.get("weights") or "none"
     if out["weights"] not in WEIGHTS:
         raise ValueError(f"weights must be one of {WEIGHTS}, got {out['weights']!r}")
@@ -114,4 +122,11 @@ WEIGHT_DOCS = {  # one line each, next to the UI's weights choice (weights.py ha
     "return": "Each sample weighs |sum of its bars' returns, each split among the labels open on it|: big, rarely "
               "shared moves count most.",
     "seqboot": "Each training set is a sequential bootstrap: draws favour samples that overlap the drawn ones least.",
+}
+
+SAMPLING_DOCS = {  # one line each, next to the UI's sampling choice (events.py has the details)
+    "every": "Every bar is a sample (classifier); in meta-labeling, every entry or flip of the primary is a bet.",
+    "cusum_vol": "Only bars where a CUSUM filter fires: the price moved cusum_k rolling volatilities since the last "
+                 "event. Meta-labeling: those events while the primary holds a position.",
+    "cusum_fixed": "The same with a fixed threshold cusum_h (a log return).",
 }

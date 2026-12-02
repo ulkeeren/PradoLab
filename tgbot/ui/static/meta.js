@@ -107,7 +107,8 @@ function renderMetaForm() {
         money after the round-trip fee and slippage; a bet that ran out of time is a 0 even in profit. "Made money": the
         return when the bet ended, whichever barrier ended it, beat the costs (AFML's own rule). The first is stricter:
         fewer bets win, and the meta model must be surer to say yes.</p>
-      ${['pt', 'sl', 'max_bars', 'vol_span'].map((k) => field(byName[k], labelDocs[k])).join('')}</fieldset>
+      ${['pt', 'sl', 'max_bars', 'vol_span'].map((k) => field(byName[k], labelDocs[k])).join('')}
+      ${samplingField()}${field(byName.cusum_k)}${field(byName.cusum_h)}</fieldset>
     <fieldset><legend>Sample weights</legend>${weightsField()}${field(byName.decay)}</fieldset>
     <fieldset><legend>Validation and costs</legend>
       ${['folds', 'embargo', 'fee_bps', 'slippage_bps'].map((k) => field(byName[k])).join('')}
@@ -138,6 +139,7 @@ function renderMetaForm() {
   $('meta_model').addEventListener('change', () => { mlState.model = $('meta_model').value; save(); });
   $('meta_run').addEventListener('click', metaStart);
   bindWeights();
+  bindSampling();
   setMlBusy(mlPolling);
 }
 
@@ -166,7 +168,7 @@ function metaRequest() {
   $('ml_form').querySelectorAll('input[data-name]').forEach((el) => { req[el.dataset.name] = el.value; });
   const params = {};
   $('ml_form').querySelectorAll('input[data-mparam]').forEach((el) => { params[el.dataset.mparam] = el.value; });
-  return { ...req, model: mlState.model, weights: mlState.weights, family: ms.family, strategy: ms.family === 'rule' ? $('meta_strategy').value : undefined,
+  return { ...req, model: mlState.model, weights: mlState.weights, sampling: mlState.sampling, family: ms.family, strategy: ms.family === 'rule' ? $('meta_strategy').value : undefined,
     params, top: Number(ms.top), every: Number(ms.every), step: Number(ms.step) || 0, label_rule: ms.label_rule };
 }
 

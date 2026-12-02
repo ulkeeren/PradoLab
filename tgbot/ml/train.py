@@ -14,7 +14,7 @@ import numpy as np
 
 from ..backtest.engine import backtest, log_returns
 from ..backtest.overfit import moments, pbo
-from . import config, dataset, models, tracking, weights
+from . import config, dataset, events, models, tracking, weights
 
 BASELINES = ("logistic", "majority")
 SCORES = ("logloss", "auc", "brier", "accuracy")
@@ -94,17 +94,25 @@ def signal(p, band: float) -> np.ndarray:
 
 def strategy_check(bars, ds, idx, p, cfg, market=None) -> dict:
     """Backtest of the predictions on the bars they span: long/short/flat by the band, filled at the next bar's open
-    with fees, slippage and (with a Market) funding. `returns` = per-bar log returns of the equity."""
+    with fees, slippage and (with a Market) funding. Sampling every bar re-decides on every bar; with event sampling
+    each event's bet is held until its barrier touch, overlapping bets averaged. `returns` = per-bar log returns of
+    the equity, `t` their bars' close times."""
     bar = ds.t0[idx]
-    a, b = int(bar[0]), int(bar[-1]) + 1
-    pos = np.zeros(b - a)
-    pos[bar - a] = signal(p, cfg["band"])
+    if cfg.get("sampling", "every") == "every":
+        a, b = int(bar[0]), int(bar[-1]) + 1
+        pos = np.zeros(b - a)
+        pos[bar - a] = signal(p, cfg["band"])
+    else:
+        a, b = int(bar[0]), int(max(bar[-1], ds.t1[idx].max())) + 1
+        pos = events.average_active(b - a, 1, bar - a, ds.t1[idx] - a, np.zeros(len(idx), np.int64),
+                                    signal(p, cfg["band"]))[:, 0]
     seg = bars[a:b]
     res = backtest(seg, pos, fee_bps=cfg["fee_bps"], slippage_bps=cfg["slippage_bps"], market=market)
     r = log_returns(res.equity)
     sr, skew, kurt = moments(r)
     keep = np.unique(np.r_[np.arange(0, len(seg), max(1, math.ceil(len(seg) / CHART_POINTS))), len(seg) - 1])
     return {"metrics": res.metrics, "sr": sr, "skew": skew, "kurt": kurt, "t": len(r), "returns": r,
+            "times": seg.t_close[1:],
             "chart": {"t": seg.t_close[keep], "equity": res.equity[keep], "benchmark": res.benchmark[keep]}}
 
 
@@ -221,7 +229,8 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
             "seconds": details["seconds"]},
             series={"curve_train_logloss": final.curve["train"], "curve_valid_logloss": final.curve["valid"]})
         rows = np.r_[dev, h]
-        tracking.log_table(root, run_id, "returns.parquet", {"log_return": strat["dev"]["returns"]})  # for log_pbo
+        tracking.log_table(root, run_id, "returns.parquet", {"t": strat["dev"]["times"],  # for log_pbo
+                                                             "log_return": strat["dev"]["returns"]})
         tracking.log_table(root, run_id, "oof.parquet", {
             "bar": ds.t0[rows], "t_close": bars.t_close[ds.t0[rows]], "t1_bar": ds.t1[rows], "y": y[rows],
             "touch": ds.touch[rows], "ret": ds.ret[rows], "fold": cv["fold_of"][rows],
@@ -245,9 +254,17 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
 
 
 def log_pbo(root, run_ids: list) -> float:
-    """PBO across train runs on the same data (e.g. one command's models x weightings) from their out-of-fold
-    strategy returns; logged as `pbo` on each run. Returns it (NaN with fewer than two runs)."""
-    cols = [tracking.load_table(root, r, "returns.parquet")["log_return"] for r in run_ids]
+    """PBO across train runs on the same data (e.g. one command's models x weightings x samplings) from their
+    out-of-fold strategy returns on the bars they all span (event-sampled runs start and end on other bars); logged
+    as `pbo` on each run. Returns it (NaN with fewer than two runs)."""
+    tables = [tracking.load_table(root, r, "returns.parquet") for r in run_ids]
+    if all("t" in x for x in tables):
+        common = tables[0]["t"]
+        for x in tables[1:]:
+            common = np.intersect1d(common, x["t"])
+        cols = [x["log_return"][np.isin(x["t"], common)] for x in tables]
+    else:  # runs from before the close times were kept
+        cols = [x["log_return"] for x in tables]
     n = min(map(len, cols), default=0)
     value = pbo(np.column_stack([c[:n] for c in cols])) if len(cols) > 1 and n else math.nan
     for r in run_ids:
