@@ -1,0 +1,250 @@
+"""The paper loop: closed klines -> strategy signal -> volatility-targeted size -> limits -> order (tgbot.exec).
+
+One `step()` per tick: kill switch, market data age, account and positions, daily loss and position limits, then on a
+newly closed bar the strategy's last position, sized and clipped, and one market order per symbol whose target
+moved enough. Anything unexpected raises `Halt`; `run()` then cancels the open orders of its symbols, flattens them
+with reduce-only market orders and writes the reason to <dir>/status.json. The loop owns the symbols it trades.
+"""
+import asyncio
+import json
+import logging
+import os
+import threading
+import time
+import uuid
+
+import numpy as np
+from websockets.asyncio.client import connect
+
+from ..backtest.data import Bars
+from ..backtest.strategies import STRATEGIES
+from ..exec import binance as bn
+from .core import Halt, Limits, check_loss, check_positions, clip_targets, vol_target_qty
+
+log = logging.getLogger(__name__)
+KILL, STATUS, EVENTS = "KILL", "status.json", "events.jsonl"
+INTERVAL_S = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600}
+YEAR_S = 365 * 86_400  # crypto trades every day
+
+
+def write_kill(out_dir: str, reason: str = ""):
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, KILL), "w", encoding="utf-8") as f:
+        f.write(reason)
+
+
+def read_status(out_dir: str) -> dict | None:
+    try:
+        with open(os.path.join(out_dir, STATUS), encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def bars_from_klines(symbol: str, interval: str, rows: list) -> Bars:
+    """Binance kline payloads ({"t", "T", "o", "h", "l", "c", "n", "v", "V", "q", "Q"}, strings or numbers) -> Bars."""
+    col = lambda k, t=float: np.array([t(r[k]) for r in rows], dtype=np.int64 if t is int else np.float64)  # noqa: E731
+    v, V, q, Q = col("v"), col("V"), col("q"), col("Q")
+    return Bars(symbol, "kline", INTERVAL_S[interval], col("t", int), col("T", int), col("o"), col("h"), col("l"),
+                col("c"), col("n", int), V, v - V, Q, q - Q)
+
+
+class KlineFeed:
+    """Closed klines per symbol from a public market stream, the latest price, and the local receive time (ms)."""
+
+    def __init__(self, ws_base: str, symbols: list[str], interval: str, keep: int = 1000):
+        streams = "/".join(f"{s.lower()}@kline_{interval}" for s in symbols)
+        self.url, self.interval, self.keep = f"{ws_base}/market/stream?streams={streams}", interval, keep
+        self.rows, self.last, self.recv = {s: [] for s in symbols}, {}, {}
+        self._stop = threading.Event()
+
+    def start(self):
+        threading.Thread(target=lambda: asyncio.run(self._run()), daemon=True, name="klines").start()
+        return self
+
+    def handle(self, d: dict):
+        if d.get("e") != "kline":
+            return
+        k, s = d["k"], d["s"]
+        self.last[s], self.recv[s] = float(k["c"]), round(time.time() * 1000)
+        rows = self.rows.setdefault(s, [])
+        if k["x"] and (not rows or rows[-1]["t"] < k["t"]):
+            rows.append(k)
+            del rows[:-self.keep]
+
+    async def _run(self):
+        while not self._stop.is_set():
+            try:
+                async with connect(self.url, open_timeout=10, max_size=None) as ws:
+                    while not self._stop.is_set():
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), 1.0)
+                        except asyncio.TimeoutError:
+                            continue
+                        self.handle(json.loads(raw).get("data") or {})
+            except Exception as e:  # a reconnect; a long gap shows up as stale data and halts the loop
+                log.warning("kline stream: %s; reconnecting", type(e).__name__)
+                await asyncio.sleep(2)
+
+    def bars(self, sym: str) -> Bars:
+        return bars_from_klines(sym, self.interval, list(self.rows.get(sym, [])))
+
+    def last_recv(self, sym: str):
+        return self.recv.get(sym)
+
+    def price(self, sym: str):
+        return self.last.get(sym)
+
+    def close(self):
+        self._stop.set()
+
+
+class Loop:
+    def __init__(self, ex, feed, strategy: str, params: dict, symbols: list[str], limits: Limits, target_vol: float,
+                 out_dir: str, clock=time.time, side: str = "long_short", interval: str = "1m", lookback: int = 60,
+                 band: float = 0.25, min_notional: float = 10.0, flatten: bool = True):
+        self.ex, self.feed, self.symbols, self.lim, self.target_vol = ex, feed, symbols, limits, target_vol
+        self.strategy, self.side, self.interval, self.lookback = STRATEGIES[strategy], side, interval, lookback
+        self.params = self.strategy.resolve(params)  # a bad parameter fails here, not on the first bar
+        self.band, self.min_notional, self.flatten, self.clock, self.dir = band, min_notional, flatten, clock, out_dir
+        os.makedirs(out_dir, exist_ok=True)
+        self.started, self.done, self.signals, self.orders, self.ack_ms = clock(), {}, {}, 0, None
+        old = read_status(out_dir) or {}
+        today = int(clock() // 86_400)
+        same_day = old.get("day") == today
+        self.day, self.day_start = (today, old["day_start"]) if same_day else (None, None)  # a restart keeps the day
+        self.start_equity, self.curve, self.view = None, old.get("curve", []) if same_day else [], {}
+
+    # --- output ------------------------------------------------------------------------------------------------
+    def _event(self, row: dict):
+        with open(os.path.join(self.dir, EVENTS), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": round(self.clock() * 1000), **row}) + "\n")
+
+    def _write(self, **kw):
+        self.view.update(kw, updated=round(self.clock() * 1000), pid=os.getpid())
+        path = os.path.join(self.dir, STATUS)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(self.view, f)
+        os.replace(path + ".tmp", path)
+
+    # --- one tick ------------------------------------------------------------------------------------------------
+    def step(self):
+        t0 = now = self.clock()
+        kill = os.path.join(self.dir, KILL)
+        if os.path.exists(kill):
+            with open(kill, encoding="utf-8") as f:
+                raise Halt(f"kill switch: {f.read().strip() or 'file present'}")
+        ages = {}
+        for s in self.symbols:
+            t = self.feed.last_recv(s)
+            age = now - (t / 1000 if t else self.started)  # before the first message: time since start
+            ages[s] = round(age * 1000) if t else None
+            if age > self.lim.stale_s:
+                raise Halt(f"no market data for {s} for {age:.0f} s (limit {self.lim.stale_s:g} s)")
+        try:
+            acct, rows = self.ex.account(), self.ex.positions()
+        except bn.BinanceError as e:
+            raise Halt(f"account or positions unreadable: {type(e).__name__}: {e}") from None
+        equity = float(acct["totalMarginBalance"])
+        day = int(now // 86_400)
+        if day != self.day:
+            self.day, self.day_start, self.curve = day, equity, []
+        if self.start_equity is None:
+            self.start_equity = equity
+        prices = {s: self.feed.price(s) for s in self.symbols}
+        held = {r["symbol"]: float(r["positionAmt"]) for r in rows if float(r["positionAmt"])}
+        marks = {r["symbol"]: float(r.get("markPrice") or 0) for r in rows}
+        px = {s: prices.get(s) or marks.get(s) or 0.0 for s in held}
+        check_loss(equity, self.day_start, self.lim)
+        check_positions(held, px, self.lim)
+
+        if all(prices.values()):
+            self._decide(held, prices, equity)
+        self.curve = (self.curve + [[round(now * 1000), equity]])[-720:]
+        self._write(state="running", reason=None, equity=equity, start_equity=self.start_equity, day=self.day,
+                    day_start=self.day_start, pnl_day=equity - self.day_start, pnl_run=equity - self.start_equity,
+                    realized=acct.get("realizedPnl"), fees=acct.get("fees"), orders=self.orders,
+                    positions=[{"symbol": r["symbol"], "qty": float(r["positionAmt"]),
+                                "entry": float(r.get("entryPrice") or 0), "mark": px.get(r["symbol"]),
+                                "notional": abs(float(r["positionAmt"])) * px.get(r["symbol"], 0.0),
+                                "upnl": float(r.get("unRealizedProfit") or 0)} for r in rows
+                               if float(r["positionAmt"])],
+                    signals=self.signals, curve=self.curve,
+                    latency={"order_ack_ms": self.ack_ms, "data_age_ms": ages,
+                             "step_ms": round((self.clock() - t0) * 1000)})
+
+    def _decide(self, held: dict, prices: dict, equity: float):
+        bars = {s: self.feed.bars(s) for s in self.symbols}
+        new = [s for s in self.symbols if len(bars[s]) and bars[s].t_open[-1] != self.done.get(s)]
+        if not new:
+            return
+        per_year = YEAR_S / INTERVAL_S[self.interval]
+        targets = {}
+        for s in self.symbols:
+            b = bars[s]
+            sig = float(self.strategy.run(b, self.params, self.side).position[-1]) if len(b) else 0.0
+            targets[s] = vol_target_qty(sig, b.close, equity, self.target_vol, per_year, self.lookback)
+            self.signals[s] = {"signal": sig, "bar": int(b.t_open[-1]) if len(b) else None, "bars": len(b)}
+        targets = clip_targets(targets, prices, self.lim)
+        for s in new:
+            self.signals[s]["target"] = targets[s]
+            self._trade(s, held.get(s, 0.0), targets[s], prices[s])
+            self.done[s] = int(bars[s].t_open[-1])
+
+    def _trade(self, s: str, cur: float, tgt: float, price: float):
+        delta = tgt - cur
+        flip = np.sign(tgt) != np.sign(cur)
+        if abs(delta) * price < self.min_notional or (not flip and abs(delta) <= self.band * max(abs(tgt), abs(cur))):
+            return  # inside the rebalance band: vol targeting alone would trade every bar
+        side, qty, cid = ("BUY" if delta > 0 else "SELL"), round(abs(delta), 8), uuid.uuid4().hex
+        reduce = tgt * cur >= 0 and abs(tgt) < abs(cur)
+        t0 = self.clock()
+        try:
+            ack = self.ex.place(s, side, qty, reduce_only=reduce, newClientOrderId=cid)
+        except bn.ExecutionUnknown as e:
+            self._event({"kind": "order", "symbol": s, "side": side, "qty": qty, "clientOrderId": cid,
+                         "unknown": True, "error": str(e)})
+            raise Halt(f"order outcome unknown: {s} {side} {qty:g} clientOrderId {cid} ({e})") from None
+        except bn.BinanceError as e:
+            raise Halt(f"order rejected: {s} {side} {qty:g}: {type(e).__name__}: {e}") from None
+        self.ack_ms, self.orders = round((self.clock() - t0) * 1000), self.orders + 1
+        self._event({"kind": "order", "symbol": s, "side": side, "qty": qty, "clientOrderId": cid, "from": cur,
+                     "to": tgt, "price": price, "ack_ms": self.ack_ms, "orderId": ack.get("orderId"),
+                     "status": ack.get("status")})
+
+    # --- stopping ------------------------------------------------------------------------------------------------
+    def halt(self, err: Halt) -> str:
+        """Cancel this loop's open orders, flatten its symbols (reduce-only), record why. Returns the reason."""
+        reason, notes = str(err), []
+        try:
+            for o in self.ex.open_orders():
+                if o["symbol"] in self.symbols:
+                    self.ex.cancel(o["symbol"], o["orderId"])
+        except bn.BinanceError as e:
+            notes.append(f"cancel failed: {type(e).__name__}: {e}")
+        if self.flatten:
+            try:
+                for r in self.ex.positions():
+                    q = float(r["positionAmt"])
+                    if q and r["symbol"] in self.symbols:
+                        self.ex.place(r["symbol"], "SELL" if q > 0 else "BUY", abs(q), reduce_only=True)
+            except bn.BinanceError as e:
+                notes.append(f"flatten failed, positions may be open: {type(e).__name__}: {e}")
+        full = "; ".join([reason, *notes])
+        self._event({"kind": "halt", "reason": full})
+        self._write(state="halted", reason=full)
+        log.error("halted: %s", full)
+        return full
+
+    def run(self, tick_s: float = 2.0) -> str:
+        try:
+            while True:
+                self.step()
+                time.sleep(tick_s)
+        except Halt as e:
+            return self.halt(e)
+        except KeyboardInterrupt:
+            return self.halt(Halt("stopped with Ctrl+C"))
+        except Exception as e:  # a bug is unexpected too: stop flat rather than keep trading blind
+            log.exception("loop crashed")
+            return self.halt(Halt(f"unexpected error: {type(e).__name__}: {e}"))

@@ -1,0 +1,296 @@
+"""Risk layer and paper loop (TG-38): volatility sizing, every limit and every halt path. No network: a fake
+execution backend and a fake bar feed."""
+import json
+import math
+import os
+
+import numpy as np
+import pytest
+
+from tgbot.exec import binance as bn
+from tgbot.risk.core import Halt, Limits, check_loss, check_positions, clip_targets, vol_target_qty
+from tgbot.risk.loop import KILL, Loop, bars_from_klines
+
+DAY = 86_400_000
+T0 = 1_780_000_000_000 // DAY * DAY + 3_600_000  # 01:00 UTC on some day
+
+
+def closes(n=80, drift=0.001, seed=1):
+    r = np.random.default_rng(seed).normal(drift, 0.002, n)
+    return 100 * np.exp(np.cumsum(r))
+
+
+def kline_rows(c, t0=T0):
+    return [{"t": t0 + i * 60_000, "T": t0 + i * 60_000 + 59_999, "o": x, "h": x * 1.001, "l": x * 0.999, "c": x,
+             "n": 10, "v": 2.0, "V": 1.0, "q": 2 * x, "Q": x} for i, x in enumerate(c)]
+
+
+class FakeFeed:
+    def __init__(self, series: dict, clock):
+        self.rows = {s: kline_rows(c) for s, c in series.items()}
+        self.recv = {s: clock() * 1000 for s in series}
+        self.clock = clock
+
+    def bars(self, sym):
+        return bars_from_klines(sym, "1m", self.rows[sym])
+
+    def last_recv(self, sym):
+        return self.recv.get(sym)
+
+    def price(self, sym):
+        return self.rows[sym][-1]["c"]
+
+
+class FakeEx:
+    name, offset_ms = "fake", 0
+
+    def __init__(self, equity=10_000.0):
+        self.pos, self.equity, self.sent, self.fail, self.fail_account = {}, equity, [], None, None
+        self.cancelled = 0
+
+    def place(self, symbol, side, quantity, reduce_only=False, **kw):
+        self.sent.append((symbol, side, float(quantity), reduce_only, kw.get("newClientOrderId")))
+        if self.fail:
+            raise self.fail
+        q = float(quantity) * (1 if side == "BUY" else -1)
+        self.pos[symbol] = self.pos.get(symbol, 0.0) + q
+        return {"orderId": len(self.sent), "status": "FILLED", "origQty": quantity}
+
+    def positions(self):
+        return [{"symbol": s, "positionAmt": q, "entryPrice": 100.0, "markPrice": 100.0, "unRealizedProfit": 0.0}
+                for s, q in self.pos.items() if q]
+
+    def account(self):
+        if self.fail_account:
+            raise self.fail_account
+        return {"totalMarginBalance": self.equity, "totalWalletBalance": self.equity, "totalUnrealizedProfit": 0.0,
+                "realizedPnl": 0.0, "fees": 0.0}
+
+    def open_orders(self, symbol=None):
+        return [{"symbol": "BTCUSDT", "orderId": 99}]
+
+    def cancel(self, symbol, order_id):
+        self.cancelled += 1
+
+
+class Clock:
+    def __init__(self, t=T0 / 1000 + 61 * 80):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+LIM = Limits(symbol_notional=5_000, total_notional=8_000, daily_loss=300, stale_s=10)
+
+
+def make(tmp_path, series=None, ex=None, limits=LIM, **kw):
+    clock = Clock()
+    feed = FakeFeed(series or {"BTCUSDT": closes()}, clock)
+    ex = ex or FakeEx()
+    loop = Loop(ex, feed, "sma_cross", {"fast": 3, "slow": 10}, list(feed.rows), limits, target_vol=0.5,
+                out_dir=str(tmp_path), clock=clock, **kw)
+    return loop, ex, feed, clock
+
+
+def status(tmp_path):
+    with open(tmp_path / "status.json", encoding="utf-8") as f:
+        return json.load(f)
+
+
+# --- sizing and limits (pure) ----------------------------------------------------------------------------------
+
+def test_vol_target_qty_scales_with_equity_and_inverse_vol():
+    c = closes(200)
+    r = np.diff(np.log(c))
+    sigma = r.std(ddof=1) * math.sqrt(525_600)
+    q = vol_target_qty(1.0, c, equity=10_000, target_vol=0.2, bars_per_year=525_600, lookback=len(r))
+    assert q == pytest.approx(10_000 * 0.2 / sigma / c[-1])
+    assert vol_target_qty(-1.0, c, 10_000, 0.2, 525_600, len(r)) == pytest.approx(-q)
+    assert vol_target_qty(1.0, c, 20_000, 0.2, 525_600, len(r)) == pytest.approx(2 * q)
+    assert vol_target_qty(0.0, c, 10_000, 0.2, 525_600) == 0.0
+
+
+def test_vol_target_needs_enough_history_and_nonzero_vol():
+    assert vol_target_qty(1.0, closes(5), 10_000, 0.2, 525_600, lookback=60) == 0.0  # not warm: no position
+    assert vol_target_qty(1.0, np.full(100, 50.0), 10_000, 0.2, 525_600) == 0.0  # flat price: no vol estimate
+
+
+def test_clip_per_symbol():
+    out = clip_targets({"BTCUSDT": 1.0, "ETHUSDT": -10.0}, {"BTCUSDT": 10_000, "ETHUSDT": 100}, LIM)
+    assert out["BTCUSDT"] == pytest.approx(0.5)  # 10k notional cut to the 5k symbol cap
+    assert out["ETHUSDT"] == pytest.approx(-10.0)  # 1k: under the cap
+
+
+def test_clip_total_scales_every_symbol():
+    out = clip_targets({"A": 50.0, "B": -50.0}, {"A": 100, "B": 100}, LIM)  # 5k + 5k = 10k > 8k total cap
+    assert out["A"] == pytest.approx(40.0) and out["B"] == pytest.approx(-40.0)
+
+
+def test_check_positions_symbol_breach():
+    check_positions({"A": 50.0}, {"A": 105}, LIM)  # 5.25k: inside the 10 % drift slack
+    with pytest.raises(Halt, match="A position .* over the 5,000 USDT symbol limit"):
+        check_positions({"A": 60.0}, {"A": 100}, LIM)
+
+
+def test_check_positions_total_breach():
+    with pytest.raises(Halt, match="total position .* over the 8,000 USDT limit"):
+        check_positions({"A": 45.0, "B": -45.0}, {"A": 100, "B": 100}, LIM)  # 9k
+
+
+def test_check_loss():
+    check_loss(9_701, 10_000, LIM)
+    with pytest.raises(Halt, match="daily loss"):
+        check_loss(9_700, 10_000, LIM)
+
+
+# --- the loop ----------------------------------------------------------------------------------------------------
+
+def test_happy_path_buys_once_per_bar_sized_and_clipped(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    loop.step()
+    assert len(ex.sent) == 1
+    sym, side, qty, reduce_only, cid = ex.sent[0]
+    assert (sym, side, reduce_only) == ("BTCUSDT", "BUY", False) and cid
+    assert qty * feed.price("BTCUSDT") <= LIM.symbol_notional + 1e-6
+    loop.step()  # same bar: no new decision
+    assert len(ex.sent) == 1
+    s = status(tmp_path)
+    assert s["state"] == "running" and s["positions"][0]["symbol"] == "BTCUSDT"
+    assert s["latency"]["order_ack_ms"] is not None and s["latency"]["data_age_ms"]["BTCUSDT"] is not None
+    assert "pnl_day" in s and s["equity"]
+
+
+def test_signal_flip_sells_through_zero(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    loop.step()
+    falling = closes(drift=-0.003, seed=2)
+    feed.rows["BTCUSDT"] = kline_rows(falling, T0 + 60_000)  # a new last bar: the signal turns short
+    loop.step()
+    assert ex.sent[-1][1] == "SELL" and ex.pos["BTCUSDT"] < 0
+
+
+def test_kill_file_halts_and_flattens(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    loop.step()
+    (tmp_path / KILL).write_text("button", encoding="utf-8")
+    with pytest.raises(Halt, match="kill switch"):
+        loop.step()
+    loop.halt(Halt("kill switch: button"))
+    assert ex.pos["BTCUSDT"] == pytest.approx(0) and ex.cancelled == 1
+    assert ex.sent[-1][3] is True  # the flatten is reduce-only
+    s = status(tmp_path)
+    assert s["state"] == "halted" and "kill switch" in s["reason"]
+
+
+def test_run_returns_the_halt_reason(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    (tmp_path / KILL).write_text("", encoding="utf-8")
+    assert "kill switch" in loop.run(tick_s=0)
+    assert status(tmp_path)["state"] == "halted"
+
+
+def test_no_data_halts(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    clock.t += 11  # last message 11 s ago, limit 10 s
+    with pytest.raises(Halt, match="no market data for BTCUSDT"):
+        loop.step()
+
+
+def test_never_any_data_halts(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    feed.recv.clear()
+    loop.step()  # just started: give the stream stale_s to connect
+    clock.t += 11
+    with pytest.raises(Halt, match="no market data for BTCUSDT"):
+        loop.step()
+
+
+def test_order_outcome_unknown_halts_with_client_id(tmp_path):
+    ex = FakeEx()
+    ex.fail = bn.ExecutionUnknown(0, -1007, "timeout")
+    loop, ex, feed, clock = make(tmp_path, ex=ex)
+    with pytest.raises(Halt, match="order outcome unknown") as e:
+        loop.step()
+    assert ex.sent[0][4] in str(e.value)
+
+
+def test_rejected_order_halts(tmp_path):
+    ex = FakeEx()
+    ex.fail = bn.InsufficientMargin(400, -2019, "Margin is insufficient.")
+    loop, ex, feed, clock = make(tmp_path, ex=ex)
+    with pytest.raises(Halt, match="order rejected"):
+        loop.step()
+
+
+def test_account_unreadable_halts(tmp_path):
+    ex = FakeEx()
+    ex.fail_account = bn.ExecutionUnknown(0, -1007, "timeout")
+    loop, ex, feed, clock = make(tmp_path, ex=ex)
+    with pytest.raises(Halt, match="account"):
+        loop.step()
+
+
+def test_daily_loss_halts(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    loop.step()
+    ex.equity -= 300
+    with pytest.raises(Halt, match="daily loss"):
+        loop.step()
+
+
+def test_daily_loss_resets_on_a_new_utc_day(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    loop.step()
+    ex.equity -= 250
+    loop.step()
+    clock.t += 86_400
+    feed.recv["BTCUSDT"] = clock() * 1000
+    loop.step()  # new day: start = 9,750
+    ex.equity -= 250
+    loop.step()  # down 250 today, not 500
+
+
+def test_day_start_survives_a_restart(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    loop.step()
+    ex.equity -= 250
+    loop2, _, _, _ = make(tmp_path, ex=ex)
+    ex.equity -= 60
+    with pytest.raises(Halt, match="daily loss"):
+        loop2.step()
+
+
+def test_position_over_limit_halts(tmp_path):
+    ex = FakeEx()
+    ex.pos["BTCUSDT"] = 1_000.0  # a position the loop did not size (by hand, or a late fill)
+    loop, ex, feed, clock = make(tmp_path, ex=ex)
+    with pytest.raises(Halt, match="symbol limit"):
+        loop.step()
+
+
+def test_halt_reports_a_failed_flatten(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    loop.step()
+    ex.fail = bn.ExecutionUnknown(0, -1007, "timeout")
+    loop.halt(Halt("test"))
+    s = status(tmp_path)
+    assert s["state"] == "halted" and "flatten failed" in s["reason"]
+
+
+def test_bars_from_klines():
+    b = bars_from_klines("X", "1m", kline_rows([1.0, 2.0]))
+    assert len(b) == 2 and b.close.tolist() == [1.0, 2.0] and b.t_open[1] - b.t_open[0] == 60_000
+
+
+def test_kill_cli_and_ui_write_the_file(tmp_path):
+    from tgbot.risk.__main__ import main
+    main(["kill", "--dir", str(tmp_path), "--reason", "manual"])
+    assert (tmp_path / KILL).read_text(encoding="utf-8") == "manual"
+    os.remove(tmp_path / KILL)
+    from tgbot.ui.server import Api
+    api = Api(str(tmp_path))
+    api.loop_dir = str(tmp_path)
+    assert api.loop_status() == {"state": "not started"}
+    api.loop_kill({})
+    assert (tmp_path / KILL).exists()
