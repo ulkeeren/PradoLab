@@ -398,15 +398,12 @@ Every recorded trade says whether the buyer or the seller crossed the spread. `-
 - Order flow imbalance itself has been in the features since TG-17: `imb_1` and `imb_20`, (buy - sell) / (buy +
   sell) over 1 and 20 bars.
 
-Real data (BTCUSDT dollar bars 9-30 Nov, window 50, same 17,853 samples with and without):
-- Log loss out of fold 0.6884 with vs 0.6889 without (base rate 0.6906; AUC 0.546 vs 0.537), but on the holdout
-  0.7039 vs 0.7001 (base 0.6979): the CV gain does not carry over. The strategy trades more (785 vs 631 trades) and
-  loses more after costs (-52% vs -43% in development). PBO across the two 11%, DSR 0% (45 tries on these data).
-- Which features say something, on two common yardsticks: permutation importance (out-of-fold log loss increase
-  when shuffled) ranks `kyle` 0.0015, `roll` 0.0012, `amihud` 0.0007, `cs` 0.0001 and `vpin` -0.0001 (vol_100 0.0017
-  and ma_100 0.0018 for scale). Alone, as a score against the label, `amihud` has AUC 0.523, second only to vol_100
-  (0.527); `roll` 0.487, `cs` 0.509, `vpin` 0.506, `kyle` 0.495. On dollar bars Amihud is mostly volatility (|return|
-  per a fixed dollar amount); VPIN carries nothing here.
+Real data (BTCUSDT dollar bars 9-30 Nov, window 50, same 17,853 samples with and without): no microstructure
+feature beats noise. Out of fold the log loss is 0.6884 with vs 0.6889 without (base rate 0.6906), a gap smaller
+than the spread between folds, and on the holdout the model gets worse (0.7039 vs 0.7001; base 0.6979). The strategy
+trades more (785 vs 631 trades) and loses more after costs (-52% vs -43% in development). DSR 0% over 45 tries on
+these data. The permutation importances of the five features differ by 1e-4 to 1e-3, three shuffles each, so they
+do not rank them. `vpin` is VPIN only on dollar bars like these.
 
 ## Cross-sectional panel (common dollar-bar clock)
 

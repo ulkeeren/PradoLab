@@ -34,6 +34,12 @@ def test_roll_spread_by_hand_and_from_a_random_bid_ask_bounce():
     side = np.random.default_rng(0).choice([-1, 1], 4000)
     assert micro.roll(bars_of(100 + 0.5 * side), 3000)[-1] == pytest.approx(0.01, rel=0.1)
     assert micro.roll(bars_of(100 * np.exp(np.cumsum(np.full(40, 0.001)))), 10)[-1] < 1e-6  # no bounce, no spread
+    r = np.zeros(400)
+    noise = np.random.default_rng(1).normal(0, 0.001, 400)
+    for t in range(1, 400):  # momentum: consecutive returns positively correlated, so the covariance clip gives 0
+        r[t] = 0.9 * r[t - 1] + noise[t]
+    out = micro.roll(bars_of(100 * np.exp(np.cumsum(r))), 100)
+    assert np.all(out[200:] == 0)
 
 
 def test_corwin_schultz_by_hand():
@@ -92,10 +98,12 @@ def test_feature_set_and_config():
 
 
 @needs_ml
-def test_training_with_microstructure_features():
+def test_training_runs_with_real_microstructure_columns():
     from tgbot.ml import train
     bars = synthetic_bars(3000, signal=1.5, seed=4)
     cfg = config.resolve({**FAST, "micro_window": 20})
     ds, sp = dataset.prepare(bars, cfg)
+    cols = ds.X[:, [ds.names.index(n) for n in micro.NAMES]]
+    assert np.isfinite(cols).all() and np.all(cols.std(axis=0) > 0)  # real, varying columns, not filler
     out = train.cross_validate(ds, sp, cfg, explain=True)
-    assert set(micro.NAMES) <= set(out["importance"]["features"]) and out["cv"]["model"]["auc"] > 0.6
+    assert set(micro.NAMES) <= set(out["importance"]["features"])

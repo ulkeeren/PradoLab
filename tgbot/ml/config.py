@@ -31,7 +31,8 @@ PARAMS = (
           "the barriers."),
     Param("micro_window", 0, 0, 100, True, "features", "Adds the microstructure features (Roll and Corwin-Schultz "
           "spreads, Kyle's lambda, Amihud illiquidity, VPIN) over this many bars; 0 = off. At most 100, the feature "
-          "warm-up the default embargo already covers."),
+          "warm-up the default embargo already covers. vpin is VPIN only on dollar bars (one volume bucket per bar); "
+          "on other bars it is the one-sided share of the volume over the window."),
     Param("folds", 5, 2, 20, True, "cv", "Purged k-fold: the samples before the holdout are cut into this many time "
           "blocks; each block is predicted by a model trained on the others."),
     Param("embargo", None, 0, 5000, True, "cv", "Bars after each test block left out of training: their features and "

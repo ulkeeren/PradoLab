@@ -9,7 +9,8 @@ Each is a rolling estimate over the last `w` bars, causal (row t uses bars up to
   the price moves for each $1M of net buying.
 - amihud: Amihud illiquidity, mean of |r| / dollar volume, per $1M traded.
 - vpin: volume-synchronised probability of informed trading, sum |buy - sell| / sum (buy + sell) over w bars: the
-  share of the volume that was one-sided. On dollar bars every bar is about one volume bucket.
+  share of the volume that was one-sided. Only on dollar bars is every bar about one volume bucket, so only there
+  is it VPIN; on time or tick bars it is the plain one-sided share of the window's volume.
 Order flow imbalance itself is imb_1 / imb_20 (features.py: (buy - sell) / (buy + sell) over 1 and 20 bars).
 """
 import numpy as np
