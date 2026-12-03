@@ -36,14 +36,17 @@ def _logret(logc: np.ndarray, k: int) -> np.ndarray:
     return out
 
 
-def feature_names(ffd_d: float = 0.0) -> list:
-    """Column names of features(bars, ffd_d)."""
-    return [*NAMES, "ffd"] if ffd_d > 0 else list(NAMES)
+def feature_names(ffd_d: float = 0.0, micro_window: int = 0) -> list:
+    """Column names of features(bars, ffd_d, micro_window)."""
+    from .micro import NAMES as MICRO
+    return [*NAMES, *(["ffd"] if ffd_d > 0 else []), *(MICRO if micro_window else [])]
 
 
-def features(bars, ffd_d: float = 0.0) -> np.ndarray:
+def features(bars, ffd_d: float = 0.0, micro_window: int = 0) -> np.ndarray:
     """bars x len(FEATURES) matrix in FEATURES order; with ffd_d > 0 one more column, "ffd": the log close
-    fractionally differenced by ffd_d (fracdiff.py), stationary yet remembering the price level."""
+    fractionally differenced by ffd_d (fracdiff.py), stationary yet remembering the price level; with micro_window > 0
+    the microstructure features of micro.py (Roll and Corwin-Schultz spreads, Kyle's lambda, Amihud, VPIN) over that
+    many bars follow."""
     logc = np.log(bars.close)
     r1 = _logret(logc, 1)
     dollar = np.log(np.maximum(bars.dollar, 1e-12))
@@ -67,5 +70,11 @@ def features(bars, ffd_d: float = 0.0) -> np.ndarray:
     if ffd_d > 0:
         from .fracdiff import ffd
         cols["ffd"] = ffd(logc, ffd_d)
-    names = feature_names(ffd_d)
-    return np.column_stack([cols[n] for n in names]) if len(logc) else np.zeros((0, len(names)))
+    names = [n for n in feature_names(ffd_d) if n in cols]
+    if not len(logc):
+        return np.zeros((0, len(feature_names(ffd_d, micro_window))))
+    X = np.column_stack([cols[n] for n in names])
+    if micro_window:
+        from .micro import all_features
+        X = np.column_stack([X, all_features(bars, micro_window)])
+    return X

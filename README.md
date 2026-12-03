@@ -490,6 +490,29 @@ Real data (N = 6, k = 2: 15 splits, 5 paths):
   the same PCA trial (k = 3, entry 1.25) in 19 of 36 splits: the pre-cost edge holds on every path, costs remove it
   on every path.
 
+### Microstructure features (`tgbot/ml/micro.py`, AFML ch. 19)
+
+Every recorded trade says whether the buyer or the seller crossed the spread. `-s micro_window=w` (0 = off, at most
+100) adds five rolling estimates over the last w bars to the classifier's features:
+
+- `roll`: Roll's spread, 2 sqrt(-cov(r_t, r_{t-1})): trades bouncing between bid and ask make consecutive price
+  changes negatively correlated.
+- `cs`: the Corwin-Schultz spread from the high-low ranges of one and of two bars (two bars hold twice the
+  volatility but the spread once).
+- `kyle`: Kyle's lambda, the return per $1M of net aggressor buying (slope of the bar return on buy - sell dollars).
+- `amihud`: Amihud illiquidity, the mean |return| per $1M traded.
+- `vpin`: sum |buy - sell| / sum volume: the share of the flow that was one-sided (on dollar bars each bar is about
+  one volume bucket).
+- Order flow imbalance itself has been in the features since TG-17: `imb_1` and `imb_20`, (buy - sell) / (buy +
+  sell) over 1 and 20 bars.
+
+Real data (BTCUSDT dollar bars 9-30 Nov, window 50, same 17,853 samples with and without): no microstructure
+feature beats noise. Out of fold the log loss is 0.6884 with vs 0.6889 without (base rate 0.6906), a gap smaller
+than the spread between folds, and on the holdout the model gets worse (0.7039 vs 0.7001; base 0.6979). The strategy
+trades more (785 vs 631 trades) and loses more after costs (-52% vs -43% in development). DSR 0% over 45 tries on
+these data. The permutation importances of the five features differ by 1e-4 to 1e-3, three shuffles each, so they
+do not rank them. `vpin` is VPIN only on dollar bars like these.
+
 ## Cross-sectional panel (common dollar-bar clock)
 
 Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their

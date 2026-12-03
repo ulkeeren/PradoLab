@@ -53,7 +53,7 @@ STARTUP_TRIALS = 5  # trials that always run to the end, so the pruner has a med
 WARMUP_FOLDS = 1  # no pruning on the first fold: one block says little
 NAME = re.compile(r"^[0-9A-Za-z_.-]{1,80}$")
 CODE = [Path(__file__).with_name(f) for f in ("features.py", "labels.py", "dataset.py", "weights.py", "events.py",
-                                              "fracdiff.py")]  # what defines the samples and their weights
+                                              "fracdiff.py", "micro.py")]  # what defines the samples and their weights
 
 
 def code_hash() -> str:

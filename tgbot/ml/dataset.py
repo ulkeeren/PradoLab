@@ -44,8 +44,8 @@ class Dataset:
 
 
 def build(bars, pt=1.0, sl=1.0, max_bars=20, vol_span=50, weights="none", decay=1.0, sampling="every", cusum_k=2.0,
-          cusum_h=0.005, ffd_d=0.0, **_) -> Dataset:
-    X = features(bars, ffd_d)
+          cusum_h=0.005, ffd_d=0.0, micro_window=0, **_) -> Dataset:
+    X = features(bars, ffd_d, micro_window)
     r1 = np.r_[np.nan, np.diff(np.log(bars.close))]
     y, t1, touch, ret = triple_barrier(bars.close, rolling_std(r1, vol_span), pt, sl, max_bars)
     ok = np.isfinite(X).all(axis=1) & (t1 >= 0)
@@ -54,7 +54,7 @@ def build(bars, pt=1.0, sl=1.0, max_bars=20, vol_span=50, weights="none", decay=
         ok &= np.isin(np.arange(len(ok)), ev)
     keep = np.flatnonzero(ok)
     ds = Dataset(X[keep], y[keep].astype(np.int64), keep, t1[keep], touch[keep], ret[keep], len(bars),
-                 feature_names(ffd_d), sampling=sampling, n_events=None if ev is None else len(ev))
+                 feature_names(ffd_d, micro_window), sampling=sampling, n_events=None if ev is None else len(ev))
     return weigh(ds, r1, weights)
 
 

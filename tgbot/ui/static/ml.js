@@ -495,7 +495,7 @@ function foldTable(r) {
 
 function importanceTable(r) {
   const imp = r.importance;
-  const docs = Object.fromEntries(ML.features);
+  const docs = Object.fromEntries(ML.feature_docs || ML.features);
   const top = (a) => Math.max(...a.map((v) => Math.abs(v)), 1e-12);
   const tops = { shap: top(imp.shap), gain: top(imp.gain), permutation: top(imp.permutation) };
   const bar = (k, v, text) => `<td class="bars"><div class="bar" title="${esc(text)}"><i style="width:${Math.max(0, (v / tops[k]) * 100).toFixed(1)}%"></i><span${v < 0 ? ' class="neg"' : ''}>${text}</span></div></td>`;
