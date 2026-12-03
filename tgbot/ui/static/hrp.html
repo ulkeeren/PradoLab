@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PradoLab – HRP</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  #tree { padding: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
+  #tree svg { display: block; font: 11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #tree[hidden] { display: none; }
+  .note { max-width: 860px; margin: 6px 0 10px; font-size: 12px; color: var(--muted); }
+  h2 { font-size: 13px; margin: 16px 0 6px; }
+  #trials .tablewrap, #weights .tablewrap { max-height: 420px; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>PradoLab <span>hierarchical risk parity</span></h1>
+  <p class="hint"><a href="./">← bars &amp; backtest</a> · <a href="panel.html">correlation panel</a></p>
+  <form autocomplete="off">
+    <fieldset>
+      <legend>Saved run</legend>
+      <label>Run <select id="run"></select></label>
+      <label>Fold (first trading day) <select id="fold"></select></label>
+    </fieldset>
+  </form>
+  <p class="hint">Runs are made by the CLI and saved under ROOT/ml/hrp:<br>
+    <code>python -m tgbot.backtest.hrp --root E:\tgdata --start 2026-10-07 --end 2026-10-18</code></p>
+  <p class="hint">Each fold's weights come only from its formation days (the covariance of the last lookback days)
+    and are held through its trading day; the tree and weights here use the longest lookback.</p>
+</aside>
+<main>
+  <div id="status">Loading…</div>
+  <section id="cards" class="cards"></section>
+  <p class="note">HRP clusters the coins by correlation (the dendrogram), orders them so similar ones sit together,
+    then splits the money down the tree by inverse variance. It never inverts the covariance matrix, which is why it
+    reacts less to estimation noise than minimum-variance or mean-variance. Compare the rules on out-of-sample
+    volatility first: over a few weeks the return of a long-only book is mostly the market's.</p>
+  <h2>Out-of-sample comparison</h2>
+  <section id="trials"></section>
+  <h2 id="tree_title">Dendrogram and HRP weights</h2>
+  <div id="tree" hidden></div>
+  <h2>Weights of every rule (dendrogram order)</h2>
+  <section id="weights"></section>
+</main>
+<script src="hrp.js"></script>
+</body>
+</html>

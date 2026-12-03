@@ -19,6 +19,7 @@ from urllib.parse import parse_qs
 import numpy as np
 
 from ..backtest.data import DAY_MS, KINDS, LoadStats, exchanges, load_bars, load_bars_all, recorded_range, recorded_symbols
+from ..backtest import hrp
 from ..backtest.engine import EXECUTIONS, MARGINS, backtest
 from ..backtest.market import load_markets, market_for
 from ..backtest.scan import scan
@@ -40,6 +41,8 @@ FILES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/panel.html": ("panel.html", "text/html; charset=utf-8"),
     "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
+    "/hrp.html": ("hrp.html", "text/html; charset=utf-8"),
+    "/hrp.js": ("hrp.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -405,6 +408,13 @@ class Api:
         """Correlation heatmap of the top-N symbols on a common dollar clock (tgbot/ui/correlation.py)."""
         return correlation_view(self, req)
 
+    def hrp_runs(self) -> dict:
+        """Saved HRP comparisons (python -m tgbot.backtest.hrp), newest first."""
+        return {"runs": hrp.list_runs(self.root)}
+
+    def hrp_run(self, run_id) -> dict:
+        return jsonable(hrp.load_run(self.root, run_id))
+
 
 class Handler(BaseHTTPRequestHandler):
     api: Api = None  # set by make_server
@@ -447,7 +457,8 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/ml/runs": self.api.ml_runs, "/api/ml/job": lambda: self.api.ml_job(q.get("id")),
                   "/api/ml/run": lambda: self.api.ml_run(q.get("id")),
                   "/api/ml/metalabel/runs": self.api.ml_metalabel_runs,
-                  "/api/ml/metalabel/run": lambda: self.api.ml_metalabel_run(q.get("id"))}
+                  "/api/ml/metalabel/run": lambda: self.api.ml_metalabel_run(q.get("id")),
+                  "/api/hrp/runs": self.api.hrp_runs, "/api/hrp/run": lambda: self.api.hrp_run(q.get("id"))}
         if path in routes:
             return self._answer(routes[path])
         if path in FILES:
