@@ -238,6 +238,24 @@ def test_unknown_order_is_resolved_before_the_flatten(tmp_path):
     assert "resolved: FILLED" in reason
 
 
+def test_flatten_retries_and_covers_every_symbol(tmp_path):
+    ex = FakeEx()
+    ex.pos = {"BTCUSDT": 0.01, "ETHUSDT": 0.5}
+    real, thin = ex.place, {"BTCUSDT": 2}  # BTC's book is too thin twice, then refills
+
+    def place(symbol, side, quantity, reduce_only=False, **kw):
+        if thin.get(symbol):
+            thin[symbol] -= 1
+            raise bn.OrderRejected(400, -2020, "Book too thin")
+        return real(symbol, side, quantity, reduce_only, **kw)
+    ex.place = place
+    loop, ex, feed, clock = make(tmp_path, series={"BTCUSDT": closes(), "ETHUSDT": closes(seed=3)}, ex=ex,
+                                 sleep=lambda s: None)
+    reason = loop.halt(Halt("test"))
+    assert ex.pos == {"BTCUSDT": pytest.approx(0), "ETHUSDT": pytest.approx(0)}, reason
+    assert "still open" not in reason
+
+
 def test_halt_reports_what_is_still_open(tmp_path):
     ex = FakeEx()
     loop, ex, feed, clock = make(tmp_path, ex=ex, flatten=False)
@@ -301,7 +319,7 @@ def test_position_over_limit_halts(tmp_path):
 
 
 def test_halt_reports_a_failed_flatten(tmp_path):
-    loop, ex, feed, clock = make(tmp_path)
+    loop, ex, feed, clock = make(tmp_path, sleep=lambda s: None)
     loop.step()
     ex.fail = bn.ExecutionUnknown(0, -1007, "timeout")
     loop.halt(Halt("test"))

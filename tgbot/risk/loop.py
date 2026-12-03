@@ -228,13 +228,7 @@ class Loop:
         except bn.BinanceError as e:
             notes.append(f"cancel failed: {type(e).__name__}: {e}")
         if self.flatten:
-            try:
-                for r in self.ex.positions():
-                    q = float(r["positionAmt"])
-                    if q and r["symbol"] in self.symbols:
-                        self.ex.place(r["symbol"], "SELL" if q > 0 else "BUY", abs(q), reduce_only=True)
-            except bn.BinanceError as e:
-                notes.append(f"flatten failed, positions may be open: {type(e).__name__}: {e}")
+            notes += self._flatten()
         try:
             left = [r for r in self.ex.positions() if float(r["positionAmt"])]
             mine = [f"{r['symbol']} {float(r['positionAmt']):g}" for r in left if r["symbol"] in self.symbols]
@@ -251,6 +245,30 @@ class Loop:
         self._write(state="halted", reason=full)
         log.error("halted: %s", full)
         return full
+
+    def _flatten(self, rounds: int = 5) -> list:
+        """Reduce-only market orders for every symbol of the loop; a failed one (a thin book, a timeout) is retried
+        from freshly read positions 2 s later, so a reduce-only order whose outcome was unknown cannot overshoot."""
+        errors = {}
+        for i in range(rounds):
+            if i:
+                self.sleep(2)
+            try:
+                open_ = [(r["symbol"], float(r["positionAmt"])) for r in self.ex.positions()
+                         if r["symbol"] in self.symbols and float(r["positionAmt"])]
+            except bn.BinanceError as e:
+                errors["positions"] = f"{type(e).__name__}: {e}"
+                continue
+            if not open_:
+                return []
+            errors = {}
+            for sym, q in open_:
+                try:
+                    self.ex.place(sym, "SELL" if q > 0 else "BUY", abs(q), reduce_only=True)
+                except bn.BinanceError as e:
+                    errors[sym] = f"{type(e).__name__}: {e}"
+        return [f"flatten failed after {rounds} tries, positions may be open: " +
+                "; ".join(f"{k}: {v}" for k, v in errors.items())] if errors else []
 
     def _resolve(self, sym: str, cid: str) -> str:
         """Ask for the order by clientOrderId once a second until the exchange knows it (an order still in flight is
