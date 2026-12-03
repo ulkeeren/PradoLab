@@ -40,6 +40,9 @@ result goes through the same overfitting checks, so what it reports can be trust
 - **Execution layer.** Paper and Binance futures testnet backends with idempotent client order IDs. An order whose
   outcome is unknown is never resent. A paper-trading loop sizes positions by volatility target, enforces
   per-symbol, total and daily-loss limits, and has a kill switch that cancels and flattens.
+- **News service.** A separate process collects central bank, news, Telegram and Bluesky sources into one schema
+  with arrival-time latency, deduplication across sources, symbol and topic tagging, a swappable sentiment scorer,
+  full-text search and a live stream.
 - **Web UI.** Charts, strategy backtests, a correlation panel, and ML and meta-labeling runs from the browser.
 
 ## Results so far
