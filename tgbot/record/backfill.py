@@ -392,9 +392,35 @@ def inventory(root, gate, max_age_h: float = 12) -> dict[str, dict[str, int]]:
 
 # --- aggTrades -----------------------------------------------------------------------------------------------------
 
-def hour_tables(path, block_size: int = 1 << 20):
+class OutOfOrder(ValueError):
+    """The file's rows go back in time: read it whole with hour_tables(path, sort=True)."""
+
+
+def _sorted_hours(path, block_size: int = 1 << 20):
+    # some Vision files interleave two runs of trades (SOLUSDT 2023-12): bucket the rows by hour, then sort each
+    # hour (dedupe sorts by agg_id). Holds the month in memory once (~2 GB for 45 M rows), never the CSV text.
+    buckets = {}
+    with zipfile.ZipFile(path) as z, z.open(z.namelist()[0]) as f:
+        header = not f.peek(1)[:1].isdigit()
+        reader = pacsv.open_csv(f, read_options=pacsv.ReadOptions(column_names=CSV_COLS, skip_rows=int(header),
+                                                                  block_size=block_size),
+                                convert_options=pacsv.ConvertOptions(column_types=CSV_TYPES))
+        for batch in reader:
+            t = to_millis(pa.Table.from_batches([batch]))
+            hours = t["ts"].to_numpy() // HOUR_MS * HOUR_MS
+            for h in np.unique(hours):
+                buckets.setdefault(int(h), []).append(t.filter(pa.array(hours == h)))
+    for h in sorted(buckets):
+        yield h, dedupe(pa.concat_tables(buckets.pop(h)))
+
+
+def hour_tables(path, block_size: int = 1 << 20, sort: bool = False):
     """Yield (hour_ms, CSV_COLS table) for each UTC hour of an aggTrades zip, streaming: a month of BTCUSDT is
-    ~30 M rows and never sits in memory at once. Rows sorted by agg_id without duplicates, ts in ms."""
+    ~30 M rows and never sits in memory at once. Rows sorted by agg_id without duplicates, ts in ms. A file whose
+    rows go back in time raises OutOfOrder; sort=True reads such a file whole and sorts it."""
+    if sort:
+        yield from _sorted_hours(path)
+        return
     with zipfile.ZipFile(path) as z, z.open(z.namelist()[0]) as f:
         header = not f.peek(1)[:1].isdigit()
         reader = pacsv.open_csv(f, read_options=pacsv.ReadOptions(column_names=CSV_COLS, skip_rows=int(header),
@@ -411,7 +437,7 @@ def hour_tables(path, block_size: int = 1 << 20):
                 h = int(hours[a])
                 if cur is not None and h != cur:
                     if h < cur:
-                        raise ValueError(f"{path}: trades out of time order")
+                        raise OutOfOrder(f"{path}: trades out of time order")
                     yield cur, dedupe(pa.concat_tables(parts))
                     parts = []
                 cur = h
@@ -434,40 +460,46 @@ def merge_month(root, sources: dict, start_ms: int, end_ms: int, exchange: str =
     the next month must not overwrite that hour. An hour file that cannot be read is replaced by these symbols'
     rows. Returns ({symbol: days with trades}, rows, bytes the files grew, hours whose other rows were lost).
     """
-    heads = {}
+    # an unfinished pyarrow CSV reader still reads its zip from a background thread: left open, an exception
+    # here crashed or hung the interpreter's shutdown (pythonw sat idle for 14 h after the SOLUSDT error)
+    try:
+        heads = {}
 
-    def advance(s):
-        nxt = next(sources[s], None)
-        if nxt is None:
-            heads.pop(s, None)
-        else:
-            heads[s] = nxt
+        def advance(s):
+            nxt = next(sources[s], None)
+            if nxt is None:
+                heads.pop(s, None)
+            else:
+                heads[s] = nxt
 
-    for s in sources:
-        advance(s)
-    days, rows, grew, lost = {}, 0, 0, []
-    while heads:
-        if gate is not None:  # disk writes pause with the downloads: the recorder's WAL is on the same disk
-            gate.check()
-        h = min(v[0] for v in heads.values())
-        parts = {s: v[1] for s, v in heads.items() if v[0] == h}
-        for s in parts:
+        for s in sources:
             advance(s)
-        if not start_ms <= h < end_ms:
-            log.warning("dropping %d trades outside the month at hour %d", sum(len(t) for t in parts.values()), h)
-            continue
-        try:
-            grew += write_hour(root, h, parts, exchange)
-        except CorruptSegment as e:
-            log.error("%s cannot be read (%s): replacing it", e.path, e.__cause__)
-            os.remove(e.path)
-            lost.append(h)
-            grew += write_hour(root, h, parts, exchange)
-        day = datetime.fromtimestamp(h / 1000, tz=timezone.utc).date().isoformat()
-        for s, t in parts.items():
-            days.setdefault(s, set()).add(day)
-            rows += len(t)
-    return days, rows, grew, lost
+        days, rows, grew, lost = {}, 0, 0, []
+        while heads:
+            if gate is not None:  # disk writes pause with the downloads: the recorder's WAL is on the same disk
+                gate.check()
+            h = min(v[0] for v in heads.values())
+            parts = {s: v[1] for s, v in heads.items() if v[0] == h}
+            for s in parts:
+                advance(s)
+            if not start_ms <= h < end_ms:
+                log.warning("dropping %d trades outside the month at hour %d", sum(len(t) for t in parts.values()), h)
+                continue
+            try:
+                grew += write_hour(root, h, parts, exchange)
+            except CorruptSegment as e:
+                log.error("%s cannot be read (%s): replacing it", e.path, e.__cause__)
+                os.remove(e.path)
+                lost.append(h)
+                grew += write_hour(root, h, parts, exchange)
+            day = datetime.fromtimestamp(h / 1000, tz=timezone.utc).date().isoformat()
+            for s, t in parts.items():
+                days.setdefault(s, set()).add(day)
+                rows += len(t)
+        return days, rows, grew, lost
+    finally:
+        for g in sources.values():
+            g.close()
 
 
 def backfill_trades(root, inv: dict, symbols: list[str], gate, state: dict, budget: float, min_free: float,
@@ -503,8 +535,19 @@ def backfill_trades(root, inv: dict, symbols: list[str], gate, state: dict, budg
 
         with ThreadPoolExecutor(workers) as pool:
             paths = {s: p for s, p in pool.map(get, syms) if p}
-        days, rows, grew, lost = merge_month(root, {s: hour_tables(p) for s, p in paths.items()},
-                                             *month_bounds(month), gate=gate)
+        unsorted = set()
+        while True:  # write_hour replaces a symbol's rows in an hour, so the month can be merged again
+            try:
+                days, rows, grew, lost = merge_month(
+                    root, {s: hour_tables(p, sort=s in unsorted) for s, p in paths.items()}, *month_bounds(month),
+                    gate=gate)
+                break
+            except OutOfOrder as e:
+                bad = next(s for s, p in paths.items() if str(p) in str(e))
+                if bad in unsorted:
+                    raise
+                unsorted.add(bad)
+                log.warning("%s %s: rows out of time order, merging the month again with it sorted", bad, month)
         manifest = load_manifest(root)
         for s, d in days.items():
             manifest[s] = sorted(set(manifest.get(s, [])) | d)

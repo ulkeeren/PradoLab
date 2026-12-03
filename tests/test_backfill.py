@@ -221,6 +221,48 @@ def test_hour_tables_streams_a_monthly_file_hour_by_hour(tmp_path, header, micro
     assert got[0][1]["is_sell"].to_pylist()[:2] == [False, True] and got[0][1]["last_id"].to_pylist()[0] == 11
 
 
+def interleaved(rows):
+    """Like Vision's SOLUSDT 2023-12: the late half of the month interleaved row by row with the early half."""
+    half = len(rows) // 2
+    out = []
+    for a, b in zip(rows[:half], rows[half:]):
+        out += [a, b]
+    return out
+
+
+def test_hour_tables_sorts_a_file_whose_rows_go_back_in_time(tmp_path):
+    rows = month_rows()
+    path = tmp_path / "m.zip"
+    path.write_bytes(agg_zip(interleaved(rows)))
+    with pytest.raises(backfill.OutOfOrder):
+        list(hour_tables(path, block_size=4096))
+    got = list(hour_tables(path, sort=True))
+    assert [h for h, _ in got] == [T0, T0 + HOUR_MS, T0 + 2 * HOUR_MS]
+    agg = np.concatenate([t["agg_id"].to_numpy() for _, t in got])
+    assert len(agg) == 3000 and (np.diff(agg) == 1).all()
+
+
+def test_trades_backfill_merges_an_out_of_order_month_again_sorted(tmp_path):
+    inv = {"AAA": {"2023-12": 1}, "BBB": {"2023-12": 1}}
+    t0 = T0 + 30 * 24 * HOUR_MS
+    data = {"AAA": month_rows(600, 3, 1, t0), "BBB": interleaved(month_rows(900, 3, 5, t0))}
+
+    def fake_fetch(url, dest, gate):
+        with open(dest, "wb") as f:
+            f.write(agg_zip(data[url.rsplit("/", 1)[1].split("-aggTrades-")[0]]))
+        return True
+
+    state = {}
+    backfill.backfill_trades(tmp_path, inv, ["AAA", "BBB"], NoGate(), state, budget=10**12, min_free=0, fetch=fake_fetch)
+    assert state["trades"] == {"AAA": ["2023-12"], "BBB": ["2023-12"]}
+    got = {"AAA": [], "BBB": []}
+    for groups in iter_trades(tmp_path, backfill.HIST, stats=LoadStats()):
+        for s, c in groups.items():
+            got[s].append(c["agg_id"])
+    assert {s: len(np.concatenate(v)) for s, v in got.items()} == {"AAA": 600, "BBB": 900}  # each trade once
+    assert (np.diff(np.concatenate(got["BBB"])) == 1).all()
+
+
 # --- resume -------------------------------------------------------------------------------------------------------
 
 def test_trades_backfill_resumes_after_an_interruption(tmp_path):
