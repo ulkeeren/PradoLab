@@ -194,11 +194,13 @@ def test_kill_file_halts_and_flattens(tmp_path):
     (tmp_path / KILL).write_text("button", encoding="utf-8")
     with pytest.raises(Halt, match="kill switch"):
         loop.step()
+    ex.equity -= 4.0  # the flatten pays fees
     loop.halt(Halt("kill switch: button"))
     assert ex.pos["BTCUSDT"] == pytest.approx(0) and ex.cancelled == 1
     assert ex.sent[-1][3] is True  # the flatten is reduce-only
     s = status(tmp_path)
     assert s["state"] == "halted" and "kill switch" in s["reason"]
+    assert s["equity"] == ex.equity and s["pnl_day"] == pytest.approx(-4.0)  # after the flatten, not the last tick
 
 
 def test_run_returns_the_halt_reason(tmp_path):

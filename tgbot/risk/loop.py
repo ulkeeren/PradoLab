@@ -301,6 +301,16 @@ class Loop:
                                        "upnl": float(r.get("unRealizedProfit") or 0)} for r in left]
         except bn.BinanceError as e:
             notes.append(f"positions unreadable after the halt: {type(e).__name__}")
+        try:  # equity after the flatten's fills, not the last tick's
+            acct = self.ex.account()
+            equity = float(acct["totalMarginBalance"])
+            self.view.update(equity=equity, realized=acct.get("realizedPnl"), fees=acct.get("fees"))
+            if self.day_start is not None:
+                self.view["pnl_day"] = equity - self.day_start
+            if self.start_equity is not None:
+                self.view["pnl_run"] = equity - self.start_equity
+        except bn.BinanceError:
+            pass  # the last tick's figures stay; the halt reason already says why the account failed, if it did
         full = "; ".join([reason, *notes])
         self._event({"kind": "halt", "reason": full})
         self._write(state=state, reason=full, day=self.day, day_start=self.day_start, **extra)
