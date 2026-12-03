@@ -772,6 +772,40 @@ python -m tgbot.exec report --root E:\tgdata [--backend testnet] [--symbol ORDIU
   ignores the `/public`, `/market`, `/private` routes mainnet now requires, and `/private/ws/<key>` accepts any key
   without error, so only real keys can prove the user stream.
 
+## Paper loop with risk limits (`tgbot/risk/`)
+
+A strategy from `tgbot/backtest/strategies.py` runs on its own against the paper server (or the testnet, once keys
+exist): closed klines from the public market stream -> the strategy's last position -> a volatility-targeted size
+-> the limits -> one market order per symbol through `tgbot/exec`.
+
+```bash
+python -m tgbot.paper serve --root E:\tgdata --port 8062
+python -m tgbot.risk run --root E:\tgdata --port 8062 --symbols BTCUSDT,ETHUSDT --strategy sma_cross --params '{"fast":3,"slow":10}' --lookback 20
+python -m tgbot.risk status --root E:\tgdata
+python -m tgbot.risk kill --root E:\tgdata          # or the Kill switch button at http://127.0.0.1:8050/loop.html
+```
+
+- Size: `target_vol x equity / sigma` USDT per symbol, sigma = std of the last `--lookback` bar log returns,
+  annualised. No position until that much history has streamed in (no REST warm-up). The target is only traded when
+  its sign changes or it moves more than `--band` (25 %), so vol targeting does not trade every bar. Quantities are
+  rounded down to the lot step; an order under `--min-notional` (100 USDT) or refused for it (-4164) is skipped, not
+  a halt (closing to zero is reduce-only and always sent).
+- Limits: each target is cut to `--symbol-limit`, then all are scaled to fit `--total-limit` (pre-trade). The book
+  after the trades must fit too: a reduction inside the band is made anyway when skipping it would overfill, an
+  increase shrinks to the room symbols without a new bar leave, and reductions are sent first. A held
+  position more than 10 % past either cap (the price moved, a fill nobody sized) halts, and so does a loss of
+  `--daily-loss` since 00:00 UTC (the day's start equity survives a restart).
+- Halts: the kill file `<root>/paper/loop/KILL` (CLI or UI), no market data for `--stale-s`, an order whose outcome
+  is unknown (its clientOrderId is in the reason), a rejected order, an unreadable account, any exception. A halt
+  cancels the loop's open orders, closes its symbols with reduce-only market orders, writes the reason to
+  `status.json` and `events.jsonl` and exits. A kill file left in place halts the next start at once. An unknown
+  order is first looked up by its clientOrderId for up to 30 s; if it stays unknown the state is
+  `halted-unreconciled` and the order is named (it may still fill: look it up before restarting). The kill file is
+  also checked right before every order. The day's start equity is kept across any number of restarts.
+- Dashboard: `loop.html` in the UI reads `status.json` every 2 s: equity, PnL today and this run, positions,
+  signals, order ack latency, market data age, and stays readable after a halt. It only sees `<root>/paper/loop`;
+  a loop run with `--dir` elsewhere is stopped from the CLI (`kill --dir`).
+
 ## Record and replay
 
 ```bash

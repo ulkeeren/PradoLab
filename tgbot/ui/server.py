@@ -9,6 +9,7 @@ starts without them and the ML tab explains how to set up the venv.
 import json
 import logging
 import math
+import os
 import threading
 import time
 from collections import OrderedDict
@@ -29,6 +30,7 @@ from ..ml import tune as ml_tune
 from ..ml import micro as ml_micro
 from ..ml.features import FEATURES
 from ..ml.jobs import Jobs
+from ..risk.loop import read_status, write_kill
 from .correlation import correlation_view
 
 log = logging.getLogger("tgbot.ui")
@@ -44,6 +46,7 @@ FILES = {
     "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
     "/hrp.html": ("hrp.html", "text/html; charset=utf-8"),
     "/hrp.js": ("hrp.js", "text/javascript; charset=utf-8"),
+    "/loop.html": ("loop.html", "text/html; charset=utf-8"),
 }
 
 
@@ -83,6 +86,7 @@ class Api:
         self._cache_size = cache_size
         self._lock = threading.Lock()
         self.jobs = Jobs()
+        self.loop_dir = os.path.join(root, "paper", "loop")  # the paper loop's status and kill file (TG-38)
 
     def meta(self) -> dict:
         ex = {}
@@ -416,6 +420,13 @@ class Api:
     def hrp_run(self, run_id) -> dict:
         return jsonable(hrp.load_run(self.root, run_id))
 
+    def loop_status(self) -> dict:
+        return read_status(self.loop_dir) or {"state": "not started"}
+
+    def loop_kill(self, req: dict) -> dict:
+        write_kill(self.loop_dir, "UI button")
+        return {"ok": True}
+
 
 class Handler(BaseHTTPRequestHandler):
     api: Api = None  # set by make_server
@@ -459,7 +470,8 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/ml/run": lambda: self.api.ml_run(q.get("id")),
                   "/api/ml/metalabel/runs": self.api.ml_metalabel_runs,
                   "/api/ml/metalabel/run": lambda: self.api.ml_metalabel_run(q.get("id")),
-                  "/api/hrp/runs": self.api.hrp_runs, "/api/hrp/run": lambda: self.api.hrp_run(q.get("id"))}
+                  "/api/hrp/runs": self.api.hrp_runs, "/api/hrp/run": lambda: self.api.hrp_run(q.get("id")),
+                  "/api/loop": self.api.loop_status}
         if path in routes:
             return self._answer(routes[path])
         if path in FILES:
@@ -473,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
         routes = {"/api/run": self.api.run, "/api/scan": self.api.scan, "/api/ml/dataset": self.api.ml_dataset,
                   "/api/ml/train": self.api.ml_train, "/api/ml/tune": self.api.ml_tune, "/api/ml/stop": self.api.ml_stop,
                   "/api/ml/register": self.api.ml_register, "/api/correlation": self.api.correlation,
-                  "/api/ml/metalabel": self.api.ml_metalabel}
+                  "/api/ml/metalabel": self.api.ml_metalabel, "/api/loop/kill": self.api.loop_kill}
         if self.path not in routes:
             return self._json(404, {"error": "not found"})
         self._answer(lambda: routes[self.path](

@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PradoLab – paper loop</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  main.loop { max-width: 980px; margin: 0 auto; padding: 16px; }
+  .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .state { padding: 3px 10px; border-radius: 12px; font-weight: 600; border: 1px solid var(--line); }
+  .state.running { color: var(--up); border-color: var(--up); }
+  .state.halted, .state.halted-unreconciled { color: var(--down); border-color: var(--down); }
+  #reason { color: var(--down); margin: 8px 0; }
+  #kill { margin-left: auto; background: var(--down); color: #fff; border: 0; padding: 8px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; }
+  #kill:disabled { opacity: .5; cursor: default; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin: 12px 0; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .tile small { display: block; color: var(--muted); font-size: 12px; }
+  .tile b { font-size: 18px; font-variant-numeric: tabular-nums; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 6px 0 14px; }
+  th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  #curve { width: 100%; height: 160px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .hint { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main class="loop">
+  <p class="hint"><a href="./">← bars &amp; backtest</a></p>
+  <div class="head">
+    <h1>Paper loop</h1>
+    <span class="state" id="state">…</span>
+    <span class="hint" id="meta"></span>
+    <button id="kill" type="button">Kill switch</button>
+  </div>
+  <p id="reason" hidden></p>
+  <div class="tiles" id="tiles"></div>
+  <h2>Equity today (USDT)</h2>
+  <canvas id="curve" role="img" aria-label="Equity since 00:00 UTC"></canvas>
+  <h2>Positions</h2>
+  <table id="positions"></table>
+  <h2>Signals</h2>
+  <table id="signals"></table>
+  <p class="hint">Refreshes every 2 s from &lt;root&gt;/paper/loop/status.json. The kill switch writes the KILL file;
+    the loop then cancels its orders, closes its positions and exits. Delete the file to start it again.
+    Only a loop writing to this UI's &lt;root&gt;/paper/loop shows here; one started with --dir elsewhere is
+    stopped with <code>python -m tgbot.risk kill --dir &lt;that folder&gt;</code>.</p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const f = (x, d = 2) => x == null ? "–" : Number(x).toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d});
+const signed = x => x == null ? "–" : `<span class="${x >= 0 ? "up" : "down"}">${x >= 0 ? "+" : ""}${f(x)}</span>`;
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+function table(el, head, rows) {
+  el.innerHTML = `<tr>${head.map(h => `<th>${h}</th>`).join("")}</tr>` +
+    (rows.length ? rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")
+                 : `<tr><td colspan="${head.length}">none</td></tr>`);
+}
+
+function curve(points) {
+  const c = $("curve"), dpr = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext("2d");
+  g.scale(dpr, dpr);
+  if (!points || points.length < 2) return;
+  const ys = points.map(p => p[1]), lo = Math.min(...ys), hi = Math.max(...ys), span = hi - lo || 1;
+  const t0 = points[0][0], t1 = points[points.length - 1][0] || t0 + 1;
+  const css = getComputedStyle(document.documentElement);
+  g.strokeStyle = css.getPropertyValue("--accent"); g.lineWidth = 1.5; g.beginPath();
+  points.forEach(([t, y], i) => {
+    const x = 8 + (w - 16) * (t - t0) / (t1 - t0 || 1), yy = h - 18 - (h - 30) * (y - lo) / span;
+    i ? g.lineTo(x, yy) : g.moveTo(x, yy);
+  });
+  g.stroke();
+  g.fillStyle = css.getPropertyValue("--muted"); g.font = "11px sans-serif";
+  g.fillText(f(hi), 8, 12); g.fillText(f(lo), 8, h - 4);
+}
+
+async function refresh() {
+  let s;
+  try { s = await (await fetch("api/loop")).json(); } catch (e) { $("state").textContent = "UI unreachable"; return; }
+  $("state").textContent = s.state; $("state").className = "state " + s.state;
+  $("reason").hidden = !s.reason; $("reason").textContent = s.reason ? "Halted: " + s.reason : "";
+  $("kill").disabled = s.state !== "running";
+  const age = s.updated ? Math.round((Date.now() - s.updated) / 1000) : null;
+  $("meta").textContent = s.updated ? `pid ${s.pid} · updated ${age} s ago` : "";
+  if (s.state === "running" && age > 15) $("meta").textContent += " · stale: is the loop process alive?";
+  const lat = s.latency || {}, ages = Object.entries(lat.data_age_ms || {});
+  $("tiles").innerHTML = [
+    ["Equity", f(s.equity)], ["PnL today", signed(s.pnl_day)], ["PnL this run", signed(s.pnl_run)],
+    ["Realized", f(s.realized)], ["Fees", f(s.fees)], ["Orders", s.orders ?? "–"],
+    ["Order ack", lat.order_ack_ms == null ? "–" : lat.order_ack_ms + " ms"],
+    ["Data age", ages.length ? Math.max(...ages.map(([, v]) => v ?? 0)) + " ms" : "–"],
+    ["Step", lat.step_ms == null ? "–" : lat.step_ms + " ms"],
+  ].map(([k, v]) => `<div class="tile"><small>${k}</small><b>${v}</b></div>`).join("");
+  table($("positions"), ["Symbol", "Qty", "Entry", "Mark", "Notional", "uPnL"],
+        (s.positions || []).map(p => [esc(p.symbol), f(p.qty, 4), f(p.entry), f(p.mark), f(p.notional), signed(p.upnl)]));
+  table($("signals"), ["Symbol", "Signal", "Target qty", "Bars", "Last bar (UTC)"],
+        Object.entries(s.signals || {}).map(([k, v]) => [esc(k), v.signal, f(v.target, 4), v.bars,
+          v.bar ? new Date(v.bar).toISOString().slice(11, 16) : "–"]));
+  curve(s.curve);
+}
+
+$("kill").onclick = async () => {
+  if (!confirm("Halt the loop? It cancels its orders and closes its positions.")) return;
+  $("kill").disabled = true;
+  await fetch("api/loop/kill", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  refresh();
+};
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>
