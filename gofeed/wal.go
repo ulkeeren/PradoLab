@@ -102,8 +102,8 @@ func (w *walWriter) appendFrame(path string, rows []Trade) error {
 		return err
 	}
 	if !w.checked[path] {
-		if err := repairTail(path); err != nil {
-			return err
+		if err := repairTail(path); err != nil { // never let a failed check stop writes: append as before
+			log.Printf("WAL %s: tail check failed, appending anyway: %v", path, err)
 		}
 		w.checked[path] = true
 	}
@@ -133,13 +133,15 @@ func (w *walWriter) appendFrame(path string, rows []Trade) error {
 
 var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
 
-// frameEnd returns the end of a CRC-valid frame starting at p, or -1.
+// frameEnd returns the end of a CRC-valid frame starting at p, or -1. Writers never write empty frames, and
+// twelve zero bytes (a zero-filled power-cut tail) would otherwise pass: crc32 of nothing is 0.
 func frameEnd(b []byte, p int) int {
 	if len(b)-p < 12 {
 		return -1
 	}
-	end := p + 12 + int(binary.LittleEndian.Uint32(b[p:]))
-	if end > len(b) || crc32.ChecksumIEEE(b[p+12:end]) != binary.LittleEndian.Uint32(b[p+4:]) {
+	n := int(binary.LittleEndian.Uint32(b[p:]))
+	end := p + 12 + n
+	if n == 0 || end > len(b) || crc32.ChecksumIEEE(b[p+12:end]) != binary.LittleEndian.Uint32(b[p+4:]) {
 		return -1
 	}
 	return end
@@ -166,8 +168,21 @@ func goodEnd(b []byte) int {
 	return good
 }
 
-// repairTail cuts a WAL back to the end of its last good frame. A power cut can leave a partial frame at the end;
-// appending behind it would make readers take the next frame's bytes as its body.
+// keepLen returns how many bytes of a WAL file to keep: up to its last good frame, 0 for a torn first write
+// (a cut or zero-filled magic), -1 if the header is not a WAL's. Same rule as wal.py _keep_len.
+func keepLen(b []byte) int {
+	if bytes.HasPrefix(b, walMagic) {
+		return goodEnd(b)
+	}
+	if bytes.HasPrefix(walMagic, bytes.TrimRight(b, "\x00")) {
+		return 0
+	}
+	return -1
+}
+
+// repairTail cuts a WAL back to the end of its last good frame. A power cut can leave a partial or zero-filled
+// frame at the end; appending behind it would make readers take the next frame's bytes as its body.
+// Only this process writes this file (one process per tag), so the length read is the length to compare.
 func repairTail(path string) error {
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -176,12 +191,11 @@ func repairTail(path string) error {
 	if err != nil {
 		return err
 	}
-	good := 0 // a torn magic (a crash in the file's first write) is cut to nothing
-	if len(b) >= len(walMagic) || !bytes.HasPrefix(walMagic, b) {
-		if !bytes.HasPrefix(b, walMagic) {
-			return fmt.Errorf("not a TGBot WAL file: %s", path)
-		}
-		good = goodEnd(b)
+	good := keepLen(b)
+	if good < 0 {
+		aside := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixMilli())
+		log.Printf("WAL %s: NOT A WAL HEADER, moved to %s; starting a fresh file", path, aside)
+		return os.Rename(path, aside)
 	}
 	if good == len(b) {
 		return nil

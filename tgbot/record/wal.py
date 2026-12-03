@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import struct
+import time
 import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -77,6 +78,8 @@ def encode_rows(rows) -> bytes:
 
 
 class WalWriter:
+    """One process per tag: only this writer appends to its files, which is what makes the tail check safe."""
+
     def __init__(self, root, exchange: str, level: int = 3, fsync: bool = True, tag: str = ""):
         self.root, self.exchange, self.fsync, self.tag = root, exchange, fsync, tag
         self._cctx = zstd.ZstdCompressor(level=level)
@@ -94,7 +97,10 @@ class WalWriter:
             path = wal_path(self.root, self.exchange, hour, self.tag)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             if path not in self._checked:
-                repair_tail(path)
+                try:
+                    repair_tail(path)
+                except OSError:  # never let a failed check stop writes: append as before
+                    log.exception("WAL %s: tail check failed, appending anyway", path)
                 self._checked.add(path)
             with open(path, "ab") as f:
                 head = MAGIC if f.tell() == 0 else b""
@@ -107,12 +113,13 @@ class WalWriter:
 
 
 def _frame_end(buf, p: int):
-    """End offset of a CRC-valid frame starting at p, or None."""
+    """End offset of a CRC-valid frame starting at p, or None. Writers never write empty frames, and twelve zero
+    bytes (a zero-filled power-cut tail) would otherwise pass: crc32 of nothing is 0."""
     if len(buf) - p < FRAME.size:
         return None
     n, crc, _ = FRAME.unpack_from(buf, p)
     end = p + FRAME.size + n
-    return end if end <= len(buf) and zlib.crc32(buf[p + FRAME.size:end]) == crc else None
+    return end if n and end <= len(buf) and zlib.crc32(buf[p + FRAME.size:end]) == crc else None
 
 
 def _frames(buf, path, stats: ReadStats):
@@ -130,37 +137,58 @@ def _frames(buf, path, stats: ReadStats):
                 q = m - FRAME.size
                 break
             m = buf.find(ZSTD_MAGIC, m + 1)
-        claimed = p + FRAME.size + FRAME.unpack_from(buf, p)[0] if len(buf) - p >= FRAME.size else len(buf) + 1
+        n = FRAME.unpack_from(buf, p)[0] if len(buf) - p >= FRAME.size else 0
+        claimed = p + FRAME.size + n if n else len(buf) + 1  # a cut or empty (zeroed) header leads nowhere
         if q is None and claimed > len(buf):
-            stats.truncated_tails += 1  # nothing good follows a frame that runs past the end
+            stats.truncated_tails += 1  # nothing good follows: a cut or zero-filled tail
             return
         stats.corrupt_frames += 1
         log.warning("corrupt WAL frame in %s at byte %d skipped", path, p)
         p = q if q is not None else claimed
 
 
+def _torn_magic(buf) -> bool:
+    """A crash in the file's first write: the magic cut short or zero-filled."""
+    return MAGIC.startswith(buf.rstrip(b"\x00"))
+
+
 def _load(path) -> bytes:
-    """The file's bytes, or b"" for a torn magic (a crash in the file's first write)."""
+    """The file's bytes, or b"" for a torn first write."""
     with open(path, "rb") as f:
         buf = f.read()
     if buf.startswith(MAGIC):
         return buf
-    if MAGIC.startswith(buf):
+    if _torn_magic(buf):
         return b""
     raise ValueError(f"not a TGBot WAL file: {path}")
 
 
+def _keep_len(buf, path="") -> int:
+    """Bytes of a WAL to keep: up to its last good frame, 0 for a torn first write, -1 if the header is not a
+    WAL's. Same rule as gofeed keepLen."""
+    if buf.startswith(MAGIC):
+        good = len(MAGIC)
+        for _, good in _frames(buf, path, ReadStats()):
+            pass
+        return good
+    return 0 if _torn_magic(buf) else -1
+
+
 def repair_tail(path) -> None:
-    """Cut a WAL back to the end of its last good frame, so new frames don't land behind a partial one."""
+    """Cut a WAL back to the end of its last good frame, so new frames don't land behind a partial one.
+    A file whose header is not a WAL's is moved aside, so the writer starts a fresh one."""
     try:
-        buf = _load(path)
+        with open(path, "rb") as f:
+            buf = f.read()
     except FileNotFoundError:
         return
-    good = len(MAGIC) if buf else 0
-    for _, good in _frames(buf, path, ReadStats()):
-        pass
-    if good < os.path.getsize(path):
-        log.warning("WAL %s: cutting %d bytes of torn tail", path, os.path.getsize(path) - good)
+    good = _keep_len(buf, path)
+    if good < 0:
+        aside = f"{path}.corrupt-{time.time_ns() // 1_000_000}"
+        log.error("WAL %s: NOT A WAL HEADER, moved to %s; starting a fresh file", path, aside)
+        os.rename(path, aside)
+    elif good < len(buf):  # the length read, not a fresh stat: only this process appends here
+        log.warning("WAL %s: cutting %d bytes of torn tail", path, len(buf) - good)
         os.truncate(path, good)
 
 

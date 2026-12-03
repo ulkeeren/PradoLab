@@ -86,7 +86,7 @@ func readFrames(t *testing.T, path string) []int64 {
 			t.Fatalf("%d stray bytes at the end", len(b))
 		}
 		n, crc := int(binary.LittleEndian.Uint32(b)), binary.LittleEndian.Uint32(b[4:])
-		if 12+n > len(b) || crc32.ChecksumIEEE(b[12:12+n]) != crc {
+		if n == 0 || 12+n > len(b) || crc32.ChecksumIEEE(b[12:12+n]) != crc {
 			t.Fatal("bad frame")
 		}
 		raw, err := dec.DecodeAll(b[12:12+n], nil)
@@ -160,6 +160,68 @@ func TestRepairTornMagic(t *testing.T) {
 	}
 	if got := readFrames(t, path); !reflect.DeepEqual(got, []int64{1}) {
 		t.Fatalf("ids %v", got)
+	}
+}
+
+// NTFS can leave a power-cut tail full of zeros instead of cutting it short.
+func TestZeroFilledTails(t *testing.T) {
+	two := func() (string, string, int) {
+		root := t.TempDir()
+		path := walPath(root, "x", rows[0].TS/hourMs*hourMs, "A")
+		w := newWalWriter(root, "x", "A")
+		w.write([]Trade{trade(1)})
+		w.write([]Trade{trade(2)})
+		b, _ := os.ReadFile(path)
+		return root, path, len(walMagic) + 12 + int(binary.LittleEndian.Uint32(b[len(walMagic):])) // end of frame 1
+	}
+	zeros := func(n int) []byte { return make([]byte, n) }
+	cases := []struct {
+		name string
+		mess func(path string, frame1End int) // damage the file
+		want []int64
+	}{
+		{"zero tail after good frames", func(p string, _ int) {
+			b, _ := os.ReadFile(p)
+			os.WriteFile(p, append(b, zeros(4096)...), 0o644)
+		}, []int64{1, 2, 3}},
+		{"header intact, zero body", func(p string, e int) {
+			b, _ := os.ReadFile(p)
+			os.WriteFile(p, append(b[:e+12:e+12], zeros(len(b)-e-12)...), 0o644)
+		}, []int64{1, 3}},
+		{"all-zero first write", func(p string, _ int) { os.WriteFile(p, zeros(300), 0o644) }, []int64{3}},
+		{"torn magic, then zeros", func(p string, _ int) {
+			os.WriteFile(p, append(walMagic[:3:3], zeros(50)...), 0o644)
+		}, []int64{3}},
+		{"magic, then zeros", func(p string, _ int) {
+			os.WriteFile(p, append(walMagic[:len(walMagic):len(walMagic)], zeros(12)...), 0o644)
+		}, []int64{3}},
+	}
+	for _, c := range cases {
+		root, path, e := two()
+		c.mess(path, e)
+		if err := newWalWriter(root, "x", "A").write([]Trade{trade(3)}); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := readFrames(t, path); !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("%s: ids %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestUnreadableHeaderIsMovedAside(t *testing.T) {
+	root := t.TempDir()
+	path := walPath(root, "x", rows[0].TS/hourMs*hourMs, "A")
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	os.WriteFile(path, []byte("garbage that is not a WAL"), 0o644)
+	if err := newWalWriter(root, "x", "A").write([]Trade{trade(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFrames(t, path); !reflect.DeepEqual(got, []int64{1}) {
+		t.Fatalf("ids %v", got)
+	}
+	aside, _ := filepath.Glob(path + ".corrupt-*")
+	if len(aside) != 1 {
+		t.Fatalf("moved aside: %v", aside)
 	}
 }
 
