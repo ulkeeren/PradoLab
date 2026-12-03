@@ -1,5 +1,8 @@
 """Settings of one training run, with a one-line explanation each (the UI shows them next to the inputs)."""
+import math
 from dataclasses import dataclass
+
+from ..backtest.overfit import MAX_SPLITS
 
 from .features import LOOKBACK
 from .events import SAMPLINGS
@@ -43,6 +46,10 @@ PARAMS = (
     Param("embargo", None, 0, 5000, True, "cv", "Bars after each test block left out of training: their features and "
           "barrier volatility still contain the test block's prices. Empty = the longest of 100 (the feature "
           "windows), vol_span and the ffd window."),
+    Param("cpcv_groups", 0, 0, 30, True, "cv", "Combinatorial purged CV (AFML ch. 12) on top: the development samples "
+          "in this many groups, every choice of cpcv_k of them tested once; gives C(N-1, k-1) full backtest paths and "
+          "the spread of their Sharpe ratios instead of one number. 0 = off."),
+    Param("cpcv_k", 2, 1, 29, True, "cv", "Test groups per CPCV split (N = 6, k = 2: 15 splits, 5 paths)."),
     Param("learning_rate", 0.05, 0.001, 1, False, "model", "Shrinkage: each tree adds only this share of its fit. "
           "Lower needs more trees but usually generalises better."),
     Param("n_estimators", 1000, 1, 20000, True, "model", "Most boosting rounds (trees). A ceiling: early stopping "
@@ -102,6 +109,11 @@ def resolve(req: dict) -> dict:
     out["sampling"] = req.get("sampling") or "every"
     if out["sampling"] not in SAMPLINGS:
         raise ValueError(f"sampling must be one of {SAMPLINGS}, got {out['sampling']!r}")
+    if out["cpcv_groups"] and not 1 <= out["cpcv_k"] < out["cpcv_groups"]:
+        raise ValueError(f"CPCV needs 1 <= cpcv_k < cpcv_groups, got {out['cpcv_k']} of {out['cpcv_groups']}")
+    if out["cpcv_groups"] and math.comb(out["cpcv_groups"], out["cpcv_k"]) > MAX_SPLITS:
+        raise ValueError(f"CPCV {out['cpcv_groups']} groups, {out['cpcv_k']} tested: "
+                         f"{math.comb(out['cpcv_groups'], out['cpcv_k']):,} splits, at most {MAX_SPLITS}")
     out["weights"] = req.get("weights") or "none"
     if out["weights"] not in WEIGHTS:
         raise ValueError(f"weights must be one of {WEIGHTS}, got {out['weights']!r}")

@@ -13,7 +13,7 @@ import time
 import numpy as np
 
 from ..backtest.engine import backtest, log_returns
-from ..backtest.overfit import moments, pbo
+from ..backtest.overfit import cpcv, deflated_sharpe, moments, pbo
 from . import config, dataset, events, models, tracking, weights
 
 BASELINES = ("logistic", "majority")
@@ -171,6 +171,47 @@ def cross_validate(ds, sp, cfg, progress=None, report=None, explain: bool = True
             "importance": imp}
 
 
+def cpcv_paths(bars, ds, sp, cfg, market=None, progress=None, tries: int = 1) -> dict:
+    """CPCV on the development samples (overfit.cpcv: cpcv_groups groups, cpcv_k test groups, the run's embargo): a
+    model per split trained on its purged and embargoed samples, then per backtest path its out-of-sample log loss
+    and AUC (unweighted) and its strategy's Sharpe after costs, with its Deflated Sharpe for `tries` settings
+    tried on these samples (a study's trials: then the paths are not out of sample of that choice).
+    Returns {n_groups, k, splits, after_selection, selected_from, paths: [...]}."""
+    progress = progress or (lambda msg, frac: None)
+    dev, X, y = sp.dev, ds.X, ds.y
+    cv = cpcv(ds.t0[dev], ds.t1[dev], cfg["cpcv_groups"], cfg["cpcv_k"], cfg["embargo"])
+    preds = []
+    for s, (tr, te) in enumerate(cv["splits"]):
+        progress(f"CPCV split {s + 1}/{len(cv['splits'])}", 0.6 + 0.2 * s / len(cv["splits"]))
+        tr, te = dev[tr], dev[te]
+        fit_i, val_i = dataset.inner_split(tr, ds.t0, ds.t1)
+        m = models.fit(cfg["model"], X[fit_i], y[fit_i], X[val_i], y[val_i], cfg, ds.names,
+                       fit_weights(ds, fit_i, cfg, (1000 + s, 0)), fit_weights(ds, val_i, cfg, (1000 + s, 1), draw=False))
+        p = np.full(len(ds), np.nan)
+        p[te] = m.predict(X[te])
+        preds.append(p)
+    paths = []
+    for row in cv["paths"]:
+        p = np.full(len(ds), np.nan)
+        for g, s in enumerate(row):
+            idx = dev[cv["groups"][g]]
+            p[idx] = preds[s][idx]
+        sc = models.scores(y[dev], p[dev])
+        st = strategy_check(bars, ds, dev, p[dev], cfg, market)
+        paths.append({"logloss": sc["logloss"], "auc": sc["auc"], "sharpe": st["metrics"]["sharpe"], "sr": st["sr"],
+                      "dsr": deflated_sharpe(st["returns"], tries),
+                      "return": st["metrics"]["total_return"], "return_before_costs": st["metrics"]["return_before_costs"]})
+    return {"n_groups": cfg["cpcv_groups"], "k": cfg["cpcv_k"], "splits": len(cv["splits"]), "paths": paths,
+            "after_selection": tries > 1, "selected_from": tries}
+
+
+def cpcv_metrics(c: dict) -> dict:
+    sh = np.array([x["sharpe"] for x in c["paths"]], dtype=float)
+    return {"cpcv_paths": len(sh), "cpcv_sharpe_mean": float(np.nanmean(sh)), "cpcv_sharpe_std": float(np.nanstd(sh)),
+            "cpcv_sharpe_min": float(np.nanmin(sh)), "cpcv_sharpe_max": float(np.nanmax(sh)),
+            "cpcv_logloss_mean": float(np.mean([x["logloss"] for x in c["paths"]]))}
+
+
 def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=None, run_id: str | None = None,
         study: dict | None = None) -> dict:
     """Train, evaluate and log one config (`cfg` from config.resolve) as a new MLflow train run; returns what
@@ -203,6 +244,8 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
         strat = {seg: strategy_check(bars, ds, idx, p["model"][idx], cfg, market)
                  for seg, idx in (("dev", dev), ("holdout", h))}
         holdout, holdout_u = _scores(y, p, h, ds)
+        tries = int((study or {}).get("n_trials", 1) + (study or {}).get("pruned", 0))
+        cp = cpcv_paths(bars, ds, sp, cfg, market, progress, tries) if cfg.get("cpcv_groups") else None
         summary = dataset.summary(ds, sp, bars)
         details = {
             "created": int(time.time() * 1000), "model": kind, "features": ds.names,
@@ -215,7 +258,7 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
             "confusion": {"oof": confusion(y[dev], p["model"][dev]), "holdout": confusion(y[h], p["model"][h])},
             "equity": {seg: s["chart"] for seg, s in strat.items()},
             "versions": tracking.versions(), "git": tracking.git_commit(),
-            "seconds": round(time.perf_counter() - t_start, 1),
+            "seconds": round(time.perf_counter() - t_start, 1), "cpcv": cp,
         }
         progress("logging to MLflow", 0.95)
         for f in cv["folds"]:
@@ -225,6 +268,7 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
             **flat_scores(cv["cv_u"], "cv", "_u"), **flat_scores(holdout_u, "holdout", "_u"),
             **{k: v for seg, s in strat.items() for k, v in flat_strategy(s, seg).items()},
             **weights.stats(w_dev if w_dev is not None else np.ones(len(dev)), ds.u[dev] if ds.u is not None else []),
+            **(cpcv_metrics(cp) if cp else {}),
             "samples": len(ds), "dev": len(dev), "holdout": len(h), "trees": final.curve["trees"],
             "seconds": details["seconds"]},
             series={"curve_train_logloss": final.curve["train"], "curve_valid_logloss": final.curve["valid"]})
