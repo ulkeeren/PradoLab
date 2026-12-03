@@ -382,6 +382,69 @@ common yardsticks (lower is better; majority = the base rate, trained with the r
   unweighted, but its log loss by uniqueness is still above the base rate's (0.6913 vs 0.6897) and the holdout is
   worse (10 bets taken, 30% precision vs 29 bets, 55%).
 
+### Event sampling: the CUSUM filter (`tgbot/ml/events.py`, AFML 2.5.2.1)
+
+Asking the model about every bar mostly asks about quiet, nearly identical bars. The symmetric CUSUM filter sums the
+bar log returns both ways (S+ = max(0, S+ + r), S- = min(0, S- + r)) and fires an event when one side passes the
+threshold h, then restarts that side. A slow drift fires as surely as one jump; back-and-forth noise never adds up.
+
+```powershell
+.venv\Scripts\python -m tgbot.ml train --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --sampling cusum_vol -s cusum_k=2
+.venv\Scripts\python -m tgbot.ml meta  --root E:\tgdata --symbol BTCUSDT ... --primary sma_cross --sampling cusum_vol
+```
+
+- `--sampling every` (default): every bar is a sample; in meta-labeling every entry or flip of the primary is a bet.
+- `cusum_vol`: h = `cusum_k` x the rolling volatility of bar log returns (`vol_span`), so a quiet and a busy market
+  give events at the same rate per unit of risk. `cusum_fixed`: h = `cusum_h` as a log return. Causal: an event at
+  bar t uses returns and h up to t.
+- The classifier labels only event bars (triple barrier as before); its strategy check then holds each event's bet
+  until its barrier, overlapping bets averaged, instead of re-deciding every bar. In meta-labeling a bet is a CUSUM
+  event of the instrument's own series (close or ETF value) while the primary holds a position, with its side.
+- Sampling is a choice: runs with different samplings share the DSR family of their data. `train --sampling
+  every,cusum_vol` trains one run per sampling and, since their log losses come from different sample sets, scores
+  all of them on the event bars every run predicted (out of fold and on the holdout), logged as `common_*`.
+
+Real data, from `train --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end
+2026-11-30 --sampling every,cusum_vol -s cusum_k=2` (xgboost defaults, 20-bar labels; Dec 2026): 3,915 CUSUM events
+in 17,973 bars (22%).
+- Classifier, scored on the same samples (the 3,401 development and 497 holdout event bars both runs predicted):
+  trained on every bar, log loss 0.6890 vs the base rate's 0.6913 out of fold; trained on the events only, 0.6913 vs
+  0.6912. On the holdout's event bars both are worse than the base rate (0.7028 and 0.7040 vs ~0.699). Sampling the
+  events did not make the predictions better: the every-bar model had 4.6x more samples to learn from.
+- What changed is the trading: holding each event's bet until its barrier trades half as often (292 vs 631 trades in
+  development) and loses far less after costs (-16% vs -43%; holdout -2.6% vs -6.7%). Before costs both make money
+  (+16% and +12%). DSR 0% with 47 tries on these data. (PBO across two candidates says little.)
+- Meta-labeling, SMA 10/30 (label "profit"): CUSUM events while the SMA holds a position give 3,914 bets instead of
+  677 entries. The primary on those bets loses -41% in development (+2.8% before costs); the meta filter keeps 277
+  of them at 45.8% vs 44.3% precision and fails on the holdout (29% precision). No edge (DSR 0%, 30 trials).
+
+### Fractional differencing (`tgbot/ml/fracdiff.py`, AFML ch. 5)
+
+Prices are not stationary; returns (d = 1) are, but they forget the price level. Differencing by a fraction d keeps
+part of the memory: x~_t = sum_k w_k x_{t-k} with w_0 = 1, w_k = -w_{k-1} (d - k + 1) / k (for d = 0.4: 1, -0.4,
+-0.12, -0.064, ...). FFD keeps the weights down to 1e-4, so every value uses the same fixed window of past prices.
+
+```powershell
+.venv\Scripts\python -m tgbot.ml fracdiff --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30
+.venv\Scripts\python -m tgbot.ml train    --root E:\tgdata --symbol BTCUSDT ... -s ffd_d=0.2
+```
+
+- `fracdiff` walks d up a grid (0.05) on the bars before the holdout and stops at the smallest d whose FFD of the log
+  close passes the ADF test with a constant and one lag at MacKinnon's 5% value; it prints each d's ADF statistic,
+  window and correlation with the log price.
+- `-s ffd_d=d` (0 = off) adds the feature `ffd`; the default embargo then covers its window too (~280-530 bars for
+  d = 0.1-0.4), since a sample's ffd still holds that many earlier prices.
+
+Real data (BTCUSDT dollar bars 9-30 Nov, the 15,690 bars before the holdout): d = 0.20 is the smallest stationary d
+(ADF -3.55 vs -2.86; window 497 bars), and that series still correlates 0.992 with the log price. With the feature
+(same samples for both runs, the first 396 lose the warm-up):
+- out of fold log loss 0.6887 vs 0.6892 without (base rate 0.6908); holdout 0.6942 vs 0.7001 (base rate 0.6977): the
+  first holdout log loss below the base rate in these runs, with AUC 0.539. ffd tops the SHAP ranking but its
+  permutation importance is tiny (0.0001): the trees use it mostly as a price-level (regime) marker.
+- One look among 43 at this holdout, and after costs the strategy still loses (holdout -1.7%, 21 trades; development
+  -20% vs -43%). DSR 0% (42 tries on these data); PBO across the two runs 8%. Worth re-testing on the multi-year
+  history before trusting it.
+
 ## Cross-sectional panel (common dollar-bar clock)
 
 Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their

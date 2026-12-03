@@ -46,7 +46,8 @@ from ..backtest.etf import etf, pair_baskets, residual_baskets
 from ..backtest.indicators import rolling_std
 from ..backtest.overfit import moments, pbo, psr
 from ..backtest.strategies import STRATEGIES
-from . import dataset, models, tracking, train, weights
+from . import dataset, events, models, tracking, train, weights
+from .events import average_active  # noqa: F401 (meta.average_active)
 from .features import NAMES, features
 from .labels import LOWER, UPPER, VERTICAL
 
@@ -70,21 +71,6 @@ def bet_size(p, step: float = 0.0) -> np.ndarray:
     p = np.clip(np.asarray(p, dtype=float), 1e-12, 1 - 1e-12)
     m = _erf((p - 0.5) / np.sqrt(p * (1 - p)) / math.sqrt(2))
     return np.round(m / step) * step if step > 0 else m
-
-
-def average_active(n_rows: int, n_inst: int, t0, t1, inst, signal, step: float = 0.0) -> np.ndarray:
-    """[T x M] position per instrument: the mean side x size of the bets active on each row, then rounded to a
-    multiple of `step` (> 0; AFML ch. 10 discretises the averaged signal). A bet is decided at the close of t0 and
-    closed at the close of t1, so it is active on rows t0 .. t1 - 1; bets with signal 0 never are."""
-    on = np.asarray(signal) != 0
-    t0, t1, inst, s = np.asarray(t0)[on], np.asarray(t1)[on], np.asarray(inst)[on], np.asarray(signal, float)[on]
-    total, count = np.zeros((n_rows + 1, n_inst)), np.zeros((n_rows + 1, n_inst))
-    for arr, v in ((total, s), (count, np.ones(len(s)))):
-        np.add.at(arr, (t0, inst), v)
-        np.add.at(arr, (t1, inst), -v)
-    total, count = np.cumsum(total, axis=0)[:n_rows], np.cumsum(count, axis=0)[:n_rows]
-    x = np.where(count > 0.5, total / np.maximum(count, 1), 0.0)
-    return np.round(x / step) * step if step > 0 else x
 
 
 def side_labels(value, t0, inst, side, end, sigma, pt: float, sl: float, max_bars: int, cost, rule: str = "take"):
@@ -164,10 +150,23 @@ def series_features(t, value) -> np.ndarray:
     return out
 
 
+def _event_bets(series, pos, cfg):
+    """Rows of `series` where cfg's CUSUM filter fires while the primary holds a position (pos != 0 there)."""
+    ev = events.sample(series, cfg)
+    return ev[pos[ev] != 0]
+
+
+def _with_events(name: str, cfg: dict | None) -> str:
+    mode = (cfg or {}).get("sampling", "every")
+    return name if mode == "every" else f"{name} events={mode}"
+
+
 def rule_primary(bars, strategy: str, params: dict | None = None, market=None, fee_bps: float = 5.0,
-                 slippage_bps: float = 1.0) -> Primary:
+                 slippage_bps: float = 1.0, sampling: dict | None = None) -> Primary:
     """A rule strategy on one symbol's bars; its state features are its oscillators (e.g. the z-score) and the log
-    distance of the close from each of its overlays (e.g. the moving averages)."""
+    distance of the close from each of its overlays (e.g. the moving averages). Bets: its entries and flips, or with
+    event sampling (`sampling` = a cfg with sampling, cusum_k, cusum_h, vol_span) the CUSUM events of the close while
+    it holds a position."""
     if strategy not in STRATEGIES:
         raise ValueError(f"unknown strategy {strategy!r}; one of {sorted(STRATEGIES)}")
     st = STRATEGIES[strategy]
@@ -175,6 +174,8 @@ def rule_primary(bars, strategy: str, params: dict | None = None, market=None, f
     sig = st.run(bars, params)
     pos = sig.position
     t0 = np.flatnonzero((pos != 0) & (pos != np.r_[0.0, pos[:-1]]))
+    if (sampling or {}).get("sampling", "every") != "every":
+        t0 = _event_bets(bars.close, pos, sampling)
     with np.errstate(divide="ignore", invalid="ignore"):
         state = {**{f"state_{k}": v for k, v in sig.panel.items()},
                  **{f"dist_{k}": np.log(bars.close / v) for k, v in sig.overlays.items()}}
@@ -187,7 +188,8 @@ def rule_primary(bars, strategy: str, params: dict | None = None, market=None, f
         c = (fee_bps, slippage_bps) if costs else (0.0, 0.0)
         return backtest(bars[a:b], x[a:b, 0], fee_bps=c[0], slippage_bps=c[1], market=market).equity
 
-    return Primary(_label(strategy, params), strategy, params, bars.t_close, bars.close[:, None], np.ones((n, 1)), t0,
+    return Primary(_with_events(_label(strategy, params), sampling), strategy, params, bars.t_close, bars.close[:, None],
+                   np.ones((n, 1)), t0,
                    np.zeros(len(t0), np.int64), side, np.full(len(t0), n - 1), X, names, run, [bars.symbol])
 
 
@@ -236,7 +238,7 @@ def load_panel(root, exchange: str, start_ms: int, end_ms: int, top: int = 40, b
 
 
 def _panel_primary(pd: PanelData, kind, params, value, wts, scale, t0, inst, side, state, end, start, fee_bps,
-                   slippage_bps, instruments) -> Primary:
+                   slippage_bps, instruments, sampling=None) -> Primary:
     t0, inst, side, state, end = _sorted(t0, inst, side, state, end)
     feats = {m: series_features(pd.t, value[:, m]) for m in np.unique(inst)}
     X = np.array([feats[m][t] for t, m in zip(t0, inst)]).reshape(len(t0), len(SERIES))
@@ -251,37 +253,47 @@ def _panel_primary(pd: PanelData, kind, params, value, wts, scale, t0, inst, sid
         return etf(pd.t[a:b], pd.price[a:b], w, fee_bps=c[0], slippage_bps=c[1], symbols=pd.symbols,
                    markets=pd.markets, rebalance=reb, fill_price=None if pd.fill is None else pd.fill[a:b]).value
 
-    return Primary(_label(kind, params), kind, params, pd.t, value, gross, t0, inst, side, end, X,
+    return Primary(_with_events(_label(kind, params), sampling), kind, params, pd.t, value, gross, t0, inst, side, end, X,
                    [*SERIES, "zscore" if kind == "pairs" else "sscore", "side", "since"], run, instruments)
 
 
-def pairs_primary(pd: PanelData, entry=2.0, exit=0.0, stop=4.0, n_pairs=5, fee_bps=5.0, slippage_bps=1.0) -> Primary:
+def pairs_primary(pd: PanelData, entry=2.0, exit=0.0, stop=4.0, n_pairs=5, fee_bps=5.0, slippage_bps=1.0,
+                  sampling: dict | None = None) -> Primary:
     """TG-8 pairs: each fold's first n_pairs Engle-Granger pairs as spread series (etf.pair_baskets), re-set to
-    1/(1+b) : b/(1+b) at each entry as TG-8 sizes it; a bet is a z-score entry, its side the spread position (+1 = long
-    i against j); 1 / n_pairs of the capital per pair."""
+    1/(1+b) : b/(1+b) at each entry as TG-8 sizes it; a bet is a z-score entry (or, with event sampling, a CUSUM
+    event of the spread series while the pair is open), its side the spread position (+1 = long i against j);
+    1 / n_pairs of the capital per pair."""
     params = {"entry": entry, "exit": exit, "stop": stop, "n_pairs": int(n_pairs)}
     cands = pd.memo("cands", lambda: statarb.pair_candidates(pd.logp, pd.folds, pd.returns))
     pairs = [(f, i, j, alpha, beta, sigma) for f, c in enumerate(cands) for i, j, alpha, beta, sigma, _ in c[:n_pairs]]
-    t0, inst, side, state, end, start = [], [], [], [], [], []
     resets = np.zeros((len(pd.t), len(pairs)), dtype=bool)
+    pos_all, z_all = np.zeros(resets.shape), np.full(resets.shape, np.nan)
     for m, (f, i, j, alpha, beta, sigma) in enumerate(pairs):
         _, b, c = pd.folds[f]
         z, fresh = statarb.pair_z(pd.logp, pd.returns, b, c, i, j, alpha, beta, sigma)
         pos = statarb.pair_positions(z, fresh, entry, exit, stop)
-        k = np.flatnonzero((pos != 0) & (pos != np.r_[0.0, pos[:-1]]))
-        t0 += (b + k).tolist(); inst += [m] * len(k); side += pos[k].tolist(); state += z[k].tolist()  # noqa: E702
-        end += [c - 1] * len(k)
-        start.append(b)
-        resets[b + k, m] = True
+        pos_all[b:c, m], z_all[b:c, m] = pos, z
+        resets[b + np.flatnonzero((pos != 0) & (pos != np.r_[0.0, pos[:-1]])), m] = True
     value, wts, _ = pd.memo(("pairs", n_pairs, entry, exit, stop), lambda: pair_baskets(
         pd.t, pd.price, pd.folds, cands, n_pairs, pd.fill, resets, pd.symbols, pd.markets))
+    t0, inst, end, start = [], [], [], []
+    for m, (f, *_rest) in enumerate(pairs):
+        _, b, c = pd.folds[f]
+        k = np.flatnonzero(resets[:, m]) if (sampling or {}).get("sampling", "every") == "every" else \
+            _event_bets(np.where(np.arange(len(pd.t)) < c, value[:, m], np.nan), pos_all[:, m], sampling)
+        k = k[(k >= b) & (k < c)]
+        t0 += k.tolist(); inst += [m] * len(k); end += [c - 1] * len(k)  # noqa: E702
+        start.append(b)
+    t0, inst = np.array(t0, np.int64), np.array(inst, np.int64)
     scale = np.full(len(pd.t), 1.0 / n_pairs)
-    return _panel_primary(pd, "pairs", params, value, wts, scale, np.array(t0, np.int64), np.array(inst, np.int64),
-                          np.array(side), np.array(state), np.array(end, np.int64), start, fee_bps, slippage_bps,
-                          [f"{pd.symbols[i]}/{pd.symbols[j]} b={beta:.2f} fold {f + 1}" for f, i, j, _, beta, _ in pairs])
+    return _panel_primary(pd, "pairs", params, value, wts, scale, t0, inst, pos_all[t0, inst], z_all[t0, inst],
+                          np.array(end, np.int64), start, fee_bps, slippage_bps,
+                          [f"{pd.symbols[i]}/{pd.symbols[j]} b={beta:.2f} fold {f + 1}" for f, i, j, _, beta, _ in pairs],
+                          sampling)
 
 
-def pca_primary(pd: PanelData, k=1, window=400, entry=1.25, exit=0.5, fee_bps=5.0, slippage_bps=1.0) -> Primary:
+def pca_primary(pd: PanelData, k=1, window=400, entry=1.25, exit=0.5, fee_bps=5.0, slippage_bps=1.0,
+                sampling: dict | None = None) -> Primary:
     """TG-8 PCA residuals (Avellaneda-Lee): each symbol's factor-neutral residual portfolio as a series
     (etf.residual_baskets, re-hedged when a bet opens); a bet is an s-score entry; $1 per bet out of the fold's
     universe size."""
@@ -295,10 +307,14 @@ def pca_primary(pd: PanelData, k=1, window=400, entry=1.25, exit=0.5, fee_bps=5.
         scale[b:c], end_row[b:c] = 1.0 / max(size, 1), c - 1
     entries = (states != 0) & (states != prev)
     value, wts = residual_baskets(pd.t, pd.price, h, entries, pd.fill, pd.symbols, pd.markets)
-    t0, inst = np.nonzero(entries)
+    if (sampling or {}).get("sampling", "every") == "every":
+        t0, inst = np.nonzero(entries)
+    else:  # CUSUM events of each residual series while its symbol holds a position
+        bets = [(t, m) for m in range(len(pd.symbols)) for t in _event_bets(value[:, m], states[:, m], sampling)]
+        t0, inst = (np.array(x, np.int64) for x in zip(*bets)) if bets else (np.zeros(0, np.int64),) * 2
     start = [pd.folds[0][1]] * len(pd.symbols)
     return _panel_primary(pd, "pca", params, value, wts, scale, t0, inst, states[t0, inst], s[t0, inst], end_row[t0],
-                          start, fee_bps, slippage_bps, [f"{s} residual" for s in pd.symbols])
+                          start, fee_bps, slippage_bps, [f"{s} residual" for s in pd.symbols], sampling)
 
 
 def holdout_from(pd: PanelData) -> int:
@@ -353,10 +369,10 @@ def make_primary(name: str, params: dict, cfg: dict, bars=None, market=None, pan
         p = {**PANEL[name], **params}
         _check_panel(name, p, panel)
         p = {k: int(v) if k in INTS else float(v) for k, v in p.items()}
-        return (pairs_primary if name == "pairs" else pca_primary)(panel, **p, **costs)
+        return (pairs_primary if name == "pairs" else pca_primary)(panel, **p, **costs, sampling=cfg)
     if bars is None:
         raise ValueError(f"{name} is a single-symbol rule: give bars, not the panel")
-    return rule_primary(bars, name, params, market, **costs)
+    return rule_primary(bars, name, params, market, **costs, sampling=cfg)
 
 
 # --- evaluation -----------------------------------------------------------------------------------------------------

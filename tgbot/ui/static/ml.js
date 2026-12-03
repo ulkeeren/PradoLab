@@ -4,10 +4,11 @@
 // extra library; Optuna's own plots are in optuna-dashboard, MLflow's run comparison in the MLflow UI (linked).
 
 const ML_STORE = 'tgbot-ml-v1';
-const GROUPS = [['label', 'Labels · triple barrier'], ['weights', 'Sample weights'], ['cv', 'Validation'], ['model', 'Model'],
+const GROUPS = [['label', 'Labels · triple barrier'], ['weights', 'Sample weights'], ['features', 'Extra features'],
+  ['cv', 'Validation'], ['model', 'Model'],
   ['strategy', 'Strategy check']];
 let ML = null; // /api/ml/meta
-let mlState = { tab: 'bt', mode: 'clf', model: 'xgboost', weights: 'none', experiment: '', values: {}, study: '', trials: 20, timeout: 0 };
+let mlState = { tab: 'bt', mode: 'clf', model: 'xgboost', weights: 'none', sampling: 'every', experiment: '', values: {}, study: '', trials: 20, timeout: 0 };
 let mlRuns = [];
 let mlShown = null; // run on screen
 let mlPolling = false;
@@ -48,7 +49,7 @@ function renderMlForm() {
     const ps = ML.params.filter((p) => p.group === g && p.models.includes(model));
     const head = g === 'model'
       ? `<label>Library <select id="ml_model">${ML.models.map((m) => `<option${m === model ? ' selected' : ''}>${m}</option>`).join('')}</select></label>`
-      : g === 'weights' ? weightsField() : '';
+      : g === 'weights' ? weightsField() : g === 'label' ? samplingField() : '';
     const tail = {
       cv: `<p class="hint">The last ${ML.holdout * 100}% of the samples is the holdout: scored once by the final model, never
         used for early stopping, CV or tuning. Early stopping watches the last ${ML.valid * 100}% of each training set.</p>`,
@@ -76,6 +77,7 @@ function renderMlForm() {
   }));
   $('ml_model').addEventListener('change', () => { mlState.model = $('ml_model').value; mlSave(); renderMlForm(); });
   bindWeights();
+  bindSampling();
   [['ml_experiment', 'experiment'], ['ml_study', 'study'], ['ml_trials', 'trials'], ['ml_timeout', 'timeout']].forEach(([id, key]) => {
     $(id).addEventListener('change', () => { mlState[key] = $(id).value.trim(); mlSave(); });
   });
@@ -99,12 +101,27 @@ function mlRequest() {
   const { req } = request(false);
   req.model = mlState.model;
   req.weights = mlState.weights;
+  req.sampling = mlState.sampling;
   req.experiment = $('ml_experiment').value.trim();
   $('ml_form').querySelectorAll('input[data-name]').forEach((el) => { req[el.dataset.name] = el.value; });
   return req;
 }
 
-// one select for both modes: which sample weights (AFML ch. 4) training and scoring use
+// one select for both modes: which bars become samples (classifier) or bets (meta-labeling); events.py
+function samplingField() {
+  const cur = ML.samplings.find((w) => w.name === mlState.sampling) || ML.samplings[0];
+  return `<label>Event sampling <select id="ml_sampling">${ML.samplings.map((w) => `<option${w.name === cur.name ? ' selected' : ''}>${w.name}</option>`).join('')}</select></label>
+    <p class="pdoc" id="ml_sampling_doc">${esc(cur.doc)}</p>`;
+}
+function bindSampling() {
+  $('ml_sampling').addEventListener('change', () => {
+    mlState.sampling = $('ml_sampling').value;
+    mlSave();
+    $('ml_sampling_doc').textContent = ML.samplings.find((w) => w.name === mlState.sampling).doc;
+  });
+}
+
+// one select for both modes: which sample weights (AFML ch. 4) training uses
 function weightsField() {
   const cur = ML.weights.find((w) => w.name === mlState.weights) || ML.weights[0];
   return `<label>Weights <select id="ml_weights">${ML.weights.map((w) => `<option${w.name === cur.name ? ' selected' : ''}>${w.name}</option>`).join('')}</select></label>
@@ -326,6 +343,7 @@ function renderDataset(d, info) {
     ['Label up', pct1(d.up_share)], ['Upper barrier', pct1(t.upper)], ['Lower barrier', pct1(t.lower)],
     ['Vertical barrier', pct1(t.vertical)], ['Bars to touch', fmtNum(d.mean_bars_to_touch, 1)],
     ['Avg uniqueness', fmtNum(d.uniqueness, 3)],
+    ...(d.events === null || d.events === undefined ? [] : [['CUSUM events', `${d.events.toLocaleString('en-US')} <small>${esc(d.sampling)}</small>`]]),
     ['Development', d.dev.toLocaleString('en-US')], ['Holdout', d.holdout.toLocaleString('en-US')],
     ['Holdout up', pct1(d.holdout_up_share)], ['Purged', d.purged.toLocaleString('en-US')],
   ])}<p class="hint">A sample is one bar's close: ${d.features} features from that bar and the ones before it, and a label

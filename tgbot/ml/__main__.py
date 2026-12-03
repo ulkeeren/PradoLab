@@ -1,4 +1,4 @@
-"""python -m tgbot.ml dataset|train|tune|runs|show|register|mlflow-ui|dashboard|meta|etf
+"""python -m tgbot.ml dataset|train|tune|runs|show|register|mlflow-ui|dashboard|meta|etf|fracdiff
 
   dataset   --root E:\\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 [--start .. --end ..] [-s max_bars=20]
   train     (same data options) --model xgboost,lightgbm [--experiment NAME] [-s learning_rate=0.05 -s max_depth=3 ..]
@@ -57,7 +57,7 @@ def settings(items, args) -> dict:
             raise SystemExit(f"bad -s {item!r}: expected name=value with a name from `-s help`")
         req[name.strip()] = value.strip()
     req.update(symbol=args.symbol, kind=args.bars, experiment=getattr(args, "experiment", None),
-               weights=weightings(args)[0])
+               weights=weightings(args)[0], sampling=samplings(args)[0])
     try:
         return config.resolve(req)
     except ValueError as e:
@@ -69,6 +69,14 @@ def weightings(args) -> list:
     bad = [w for w in out if w not in config.WEIGHTS]
     if bad or (args.cmd == "tune" and len(out) > 1):
         raise SystemExit(f"--weights takes {', '.join(config.WEIGHTS)} (tune: one of them), got {args.weights!r}")
+    return out
+
+
+def samplings(args) -> list:
+    out = [w.strip() for w in args.sampling.split(",") if w.strip()] or ["every"]
+    bad = [w for w in out if w not in config.SAMPLINGS]
+    if bad or (args.cmd != "train" and len(out) > 1):
+        raise SystemExit(f"--sampling takes {', '.join(config.SAMPLINGS)} (a list for train only), got {args.sampling!r}")
     return out
 
 
@@ -91,6 +99,8 @@ def load(args):
 
 def print_dataset(s: dict):
     t = s["touch"]
+    if s.get("events") is not None:
+        print(f"{s['sampling']}: {s['events']:,} CUSUM events in {s['bars']:,} bars")
     print(f"{s['samples']:,} samples from {s['bars']:,} bars, {s['features']} features; label up {pct(s['up_share'])} "
           f"(barrier hit: upper {pct(t['upper'])}, lower {pct(t['lower'])}, vertical {pct(t['vertical'])}); "
           f"{s['mean_bars_to_touch']:.1f} bars to the touch on average; average uniqueness {num(s.get('uniqueness'), 3)} "
@@ -113,7 +123,7 @@ def print_run(r: dict, details: bool = False):
               f"{pct(r['strategy']['dev']['dsr'])} (as one try: {pct(r['dev_psr'])})")
     print(f"{r['data']['symbol']} {r['data']['kind']} bars, {time.strftime('%Y-%m-%d %H:%M', time.gmtime(r['data']['start'] / 1000))}"
           f" .. {time.strftime('%Y-%m-%d %H:%M', time.gmtime(r['data']['end'] / 1000))} UTC; {d['samples']:,} samples "
-          f"(dev {d['dev']:,}, holdout {d['holdout']:,}); labels pt {c['pt']:g} sl {c['sl']:g} max_bars {c['max_bars']}; "
+          f"(dev {d['dev']:,}, holdout {d['holdout']:,}); labels pt {c['pt']:g} sl {c['sl']:g} max_bars {c['max_bars']}, sampling {c.get('sampling', 'every')}; "
           f"weights {c.get('weights', 'none')} (decay {c.get('decay', 1):g}); "
           f"final model {r['final']['trees']} trees; {r.get('seconds', '-')} s")
     print(f"{'':<14}{'':<10}{'log loss':>10}{'AUC':>8}{'Brier':>8}{'accuracy':>10}")
@@ -173,6 +183,10 @@ def main():
     size.add_argument("--bars-per-day", type=float, default=1000.0)
     size.add_argument("--threshold", type=float, help="explicit bar threshold (time bars: seconds)")
     data.add_argument("-s", "--set", action="append", default=[], metavar="NAME=VALUE", help="a setting; -s help")
+    data.add_argument("--sampling", default="every",
+                      help="which bars become samples (classifier) or bets (meta): every bar / the primary's entries, "
+                      "or CUSUM events cusum_vol / cusum_fixed (-s cusum_k=2 / -s cusum_h=0.005); train takes a comma "
+                      "list and compares the runs on the event bars they all predicted")
     data.add_argument("--weights", default="none", help="sample weights (AFML ch. 4): none, uniqueness, return or "
                       "seqboot; train and meta take a comma list and run each (time decay: -s decay=0.5)")
     root = argparse.ArgumentParser(add_help=False)
@@ -200,6 +214,8 @@ def main():
     m.add_argument("--port", type=int, default=tracking.MLFLOW_PORT)
     b = sub.add_parser("dashboard", parents=[root], help="optuna-dashboard on 127.0.0.1")
     b.add_argument("--port", type=int, default=tracking.DASHBOARD_PORT)
+    fd = sub.add_parser("fracdiff", parents=[data], help="smallest d making the log close stationary (FFD + ADF)")
+    fd.add_argument("--step", type=float, default=0.05, help="grid step of d")
     panel = argparse.ArgumentParser(add_help=False)
     panel.add_argument("--top", type=int, default=40, help="panel universe: top N by dollar volume on the first day")
     panel.add_argument("--every", type=int, default=5, help="trade on every k-th panel bar (TG-8: 5)")
@@ -250,9 +266,11 @@ def main():
     if args.cmd in ("meta", "etf") and (args.panel if args.cmd == "meta" else True):
         return panel_command(args)
     cfg = settings(args.set, args)
-    if args.cmd != "dataset":
+    if args.cmd not in ("dataset", "fracdiff"):
         require()
     bars, info = load(args)
+    if args.cmd == "fracdiff":
+        return print_fracdiff(bars, info, args.step)
     cfg = {**cfg, "holdout_from": info["holdout_from"]}
     try:
         ds, sp = dataset.prepare(bars, cfg)
@@ -288,12 +306,22 @@ def main():
     ids = []
     for model in [m.strip() for m in args.model.split(",") if m.strip()]:
         for w in weightings(args):
-            r = train.run(bars, config.resolve({**cfg, "model": model, "weights": w}), args.root, info, market, show)
-            print_run(r, details=True)
-            ids.append(r["id"])
+            for smp in samplings(args):
+                r = train.run(bars, config.resolve({**cfg, "model": model, "weights": w, "sampling": smp}), args.root,
+                              info, market, show)
+                print_run(r, details=True)
+                ids.append(r["id"])
     if len(ids) > 1:
         print(f"\nPBO across these {len(ids)} runs' out-of-fold returns: {pct(train.log_pbo(args.root, ids))} "
               f"(logged on each run); their DSR counts every run on these data, see `runs`.")
+    ev = [m for m in samplings(args) if m != "every"]
+    if len(ids) > 1 and ev:
+        from .events import sample
+        common = train.log_common(args.root, ids, sample(bars.close, {**cfg, "sampling": ev[0]}))
+        print(f"common yardstick: log loss on the {ev[0]} event bars every run predicted (logged as common_*):")
+        for rid, x in common.items():
+            print(f"  {rid}  out of fold {num(x['dev']['model'])} (base rate {num(x['dev']['majority'])}, n {x['dev']['n']:,})"
+                  f"  holdout {num(x['holdout']['model'])} (base rate {num(x['holdout']['majority'])}, n {x['holdout']['n']:,})")
 
 
 def panel_command(args):
@@ -346,6 +374,20 @@ def panel_command(args):
             for i in range(len(pr.t)):
                 w.writerow([int(pr.t[i]), *("" if not np.isfinite(x) else f"{x:.8g}" for x in pr.value[i])])
         print(f"saved {path}")
+
+
+def print_fracdiff(bars, info, step):
+    """FFD of the log close for d on a grid, on the bars before the holdout only (d is then a fair choice)."""
+    from .fracdiff import THRESHOLD, min_d
+    dev = bars.t_close < info["holdout_from"]
+    out = min_d(np.log(bars.close[dev]), step=step)
+    print(f"\nFFD of log(close) on the {int(dev.sum()):,} bars before the holdout (weights down to {THRESHOLD:g}); "
+          f"ADF with a constant, one lag, 5% value:")
+    print(f"{'d':>6}{'ADF':>10}{'5% value':>10}{'corr with log price':>21}{'window':>8}")
+    for r in out["table"]:
+        print(f"{r['d']:>6.2f}{r['adf']:>10.2f}{r['critical']:>10.2f}{r['corr']:>21.3f}{r['window']:>8}")
+    print("smallest stationary d: " + ("none up to 1" if out["d"] is None else
+          f"{out['d']:.2f} (train with -s ffd_d={out['d']:.2f})"))
 
 
 def pr_label(pr) -> str:

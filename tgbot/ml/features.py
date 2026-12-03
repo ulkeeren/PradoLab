@@ -36,8 +36,14 @@ def _logret(logc: np.ndarray, k: int) -> np.ndarray:
     return out
 
 
-def features(bars) -> np.ndarray:
-    """bars x len(FEATURES) matrix in FEATURES order."""
+def feature_names(ffd_d: float = 0.0) -> list:
+    """Column names of features(bars, ffd_d)."""
+    return [*NAMES, "ffd"] if ffd_d > 0 else list(NAMES)
+
+
+def features(bars, ffd_d: float = 0.0) -> np.ndarray:
+    """bars x len(FEATURES) matrix in FEATURES order; with ffd_d > 0 one more column, "ffd": the log close
+    fractionally differenced by ffd_d (fracdiff.py), stationary yet remembering the price level."""
     logc = np.log(bars.close)
     r1 = _logret(logc, 1)
     dollar = np.log(np.maximum(bars.dollar, 1e-12))
@@ -58,4 +64,8 @@ def features(bars) -> np.ndarray:
         "rsi_14": rsi(bars.close, 14),
         "stoch_20": np.where(hi > lo, (bars.close - lo) / np.where(hi > lo, hi - lo, 1.0), 0.5),
     }
-    return np.column_stack([cols[n] for n in NAMES]) if len(logc) else np.zeros((0, len(NAMES)))
+    if ffd_d > 0:
+        from .fracdiff import ffd
+        cols["ffd"] = ffd(logc, ffd_d)
+    names = feature_names(ffd_d)
+    return np.column_stack([cols[n] for n in names]) if len(logc) else np.zeros((0, len(names)))

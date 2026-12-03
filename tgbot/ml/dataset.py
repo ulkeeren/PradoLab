@@ -16,7 +16,8 @@ from ..backtest.data import activity, recorded_range, suggest_threshold
 from ..backtest.indicators import rolling_std
 from ..backtest.overfit import purged_kfold
 from .config import HOLDOUT, VALID
-from .features import NAMES, features
+from .events import sample
+from .features import feature_names, features
 from .labels import LOWER, UPPER, VERTICAL, triple_barrier
 from .weights import attribution, uniqueness
 
@@ -35,17 +36,25 @@ class Dataset:
     # for none and seqboot); train.fit_weights scales and decays it within each training set
     u: np.ndarray | None = None  # average uniqueness of each sample: the scores' second yardstick
     group: np.ndarray | None = None  # instrument of each sample (meta-labeling): concurrency is per instrument
+    sampling: str = "every"  # events.SAMPLINGS: which bars became samples
+    n_events: int | None = None  # CUSUM events in the bars (before the feature warm-up and label filters)
 
     def __len__(self):
         return len(self.y)
 
 
-def build(bars, pt=1.0, sl=1.0, max_bars=20, vol_span=50, weights="none", decay=1.0, **_) -> Dataset:
-    X = features(bars)
+def build(bars, pt=1.0, sl=1.0, max_bars=20, vol_span=50, weights="none", decay=1.0, sampling="every", cusum_k=2.0,
+          cusum_h=0.005, ffd_d=0.0, **_) -> Dataset:
+    X = features(bars, ffd_d)
     r1 = np.r_[np.nan, np.diff(np.log(bars.close))]
     y, t1, touch, ret = triple_barrier(bars.close, rolling_std(r1, vol_span), pt, sl, max_bars)
-    keep = np.flatnonzero(np.isfinite(X).all(axis=1) & (t1 >= 0))
-    ds = Dataset(X[keep], y[keep].astype(np.int64), keep, t1[keep], touch[keep], ret[keep], len(bars), list(NAMES))
+    ok = np.isfinite(X).all(axis=1) & (t1 >= 0)
+    ev = sample(bars.close, {"sampling": sampling, "cusum_k": cusum_k, "cusum_h": cusum_h, "vol_span": vol_span})
+    if ev is not None:  # only the bars where the CUSUM filter fired become samples
+        ok &= np.isin(np.arange(len(ok)), ev)
+    keep = np.flatnonzero(ok)
+    ds = Dataset(X[keep], y[keep].astype(np.int64), keep, t1[keep], touch[keep], ret[keep], len(bars),
+                 feature_names(ffd_d), sampling=sampling, n_events=None if ev is None else len(ev))
     return weigh(ds, r1, weights)
 
 
@@ -120,6 +129,7 @@ def summary(ds: Dataset, sp: Split | None = None, bars=None) -> dict:
                   for k, v in (("upper", UPPER), ("lower", LOWER), ("vertical", VERTICAL))},
         "mean_bars_to_touch": float(np.mean(ds.t1 - ds.t0)) if n else None,
         "uniqueness": float(np.mean(ds.u)) if n and ds.u is not None else None,
+        "sampling": ds.sampling, "events": ds.n_events,
     }
     if sp is not None:
         out.update(dev=len(sp.dev), holdout=len(sp.holdout), purged=n - len(sp.dev) - len(sp.holdout),

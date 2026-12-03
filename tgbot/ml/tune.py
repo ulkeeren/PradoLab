@@ -52,7 +52,8 @@ SPACE = {
 STARTUP_TRIALS = 5  # trials that always run to the end, so the pruner has a median to compare with
 WARMUP_FOLDS = 1  # no pruning on the first fold: one block says little
 NAME = re.compile(r"^[0-9A-Za-z_.-]{1,80}$")
-CODE = [Path(__file__).with_name(f) for f in ("features.py", "labels.py", "dataset.py", "weights.py")]  # samples, weights
+CODE = [Path(__file__).with_name(f) for f in ("features.py", "labels.py", "dataset.py", "weights.py", "events.py",
+                                              "fracdiff.py")]  # what defines the samples and their weights
 
 
 def code_hash() -> str:
@@ -77,7 +78,8 @@ def _fingerprint(bars, cfg) -> dict:
     """What a resumed study must share with its earlier trials: the data and every setting that is not searched."""
     searched = {n for n, *_ in SPACE[cfg["model"]]}
     fixed = {p.name: cfg[p.name] for p in config.PARAMS if p.name not in searched and cfg["model"] in p.models}
-    return {"model": cfg["model"], **fixed, "weights": cfg.get("weights", "none"), "symbol": bars.symbol, "kind": bars.kind, "threshold": bars.threshold,
+    return {"model": cfg["model"], **fixed, "weights": cfg.get("weights", "none"), "sampling": cfg.get("sampling", "every"),
+            "symbol": bars.symbol, "kind": bars.kind, "threshold": bars.threshold,
             "bars": len(bars), "start": int(bars.t_open[0]), "end": int(bars.t_close[-1]),
             "holdout_from": cfg.get("holdout_from"), "code": code_hash()}
 
