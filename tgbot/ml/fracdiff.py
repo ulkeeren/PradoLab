@@ -45,10 +45,22 @@ def ffd(x, d: float, thres: float = THRESHOLD) -> np.ndarray:
     return out
 
 
+def longest_run(x) -> slice:
+    """The longest stretch of consecutive finite values (a gap in the data must not be bridged)."""
+    ok = np.r_[False, np.isfinite(np.asarray(x, dtype=float)), False]
+    edges = np.flatnonzero(np.diff(ok.astype(np.int8)))
+    if not len(edges):
+        return slice(0, 0)
+    starts, stops = edges[::2], edges[1::2]
+    k = int(np.argmax(stops - starts))
+    return slice(int(starts[k]), int(stops[k]))
+
+
 def adf(x, lags: int = 1) -> float:
-    """ADF t statistic of gamma in dx_t = gamma x_{t-1} + sum_{i<=lags} phi_i dx_{t-i} + c + e."""
+    """ADF t statistic of gamma in dx_t = gamma x_{t-1} + sum_{i<=lags} phi_i dx_{t-i} + c + e, on the longest run
+    of finite values (joining runs across a gap would fake a jump)."""
     x = np.asarray(x, dtype=float)
-    x = x[np.isfinite(x)]
+    x = x[longest_run(x)]
     y, X = _adf_design(x, np.diff(x), lags)
     if len(y) <= X.shape[1] + 2:
         return math.nan
@@ -67,10 +79,10 @@ def min_d(x, thres: float = THRESHOLD, step: float = 0.05, top: float = 1.0) -> 
     table = []
     for d in np.round(np.arange(0, top + step / 2, step), 10):
         f = ffd(x, d, thres)
-        ok = np.isfinite(f) & np.isfinite(x)
-        n = int(ok.sum())
-        stat = adf(f[ok])
-        corr = float(np.corrcoef(f[ok], x[ok])[0, 1]) if n > 2 else math.nan
+        run = longest_run(np.where(np.isfinite(x), f, np.nan))
+        n = run.stop - run.start
+        stat = adf(f[run])
+        corr = float(np.corrcoef(f[run], x[run])[0, 1]) if n > 2 else math.nan
         table.append({"d": float(d), "adf": stat, "critical": critical(n), "corr": corr,
                       "window": len(weights(d, thres)), "n": n})
         if stat < critical(n):

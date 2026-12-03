@@ -92,3 +92,16 @@ def test_training_with_the_ffd_feature():
     ds, sp = dataset.prepare(bars, cfg)
     out = train.cross_validate(ds, sp, cfg, explain=True)
     assert "ffd" in out["importance"]["features"] and out["cv"]["model"]["auc"] > 0.6
+
+
+def test_adf_uses_the_longest_finite_run_instead_of_joining_across_gaps():
+    x = walk(3000, 7) + 10
+    gapped = x.copy()
+    gapped[1000:1050] = np.nan  # an outage: the FFD series is NaN there and for a window after it
+    f = fracdiff.ffd(gapped, 0.3)
+    run = fracdiff.longest_run(f)
+    assert run.stop - run.start == np.isfinite(f[1050:]).sum() and np.isfinite(f[run]).all()
+    assert fracdiff.adf(f) == fracdiff.adf(f[run])  # no fake jump where the two pieces would meet
+    out = fracdiff.min_d(gapped, step=0.1)
+    assert all(r["n"] == fracdiff.longest_run(fracdiff.ffd(gapped, r["d"])).stop
+               - fracdiff.longest_run(fracdiff.ffd(gapped, r["d"])).start for r in out["table"])
