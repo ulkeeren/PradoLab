@@ -36,7 +36,8 @@ def run(args):
     feed = KlineFeed(ex.ws, symbols, args.interval).start()
     lim = Limits(args.symbol_limit, args.total_limit, args.daily_loss, args.stale_s)
     loop = Loop(ex, feed, args.strategy, json.loads(args.params), symbols, lim, args.target_vol, loop_dir(args),
-                side=args.side, interval=args.interval, lookback=args.lookback, band=args.band)
+                side=args.side, interval=args.interval, lookback=args.lookback, band=args.band,
+                min_notional=args.min_notional)
     print(f"loop pid {os.getpid()} on {ex.name}: {args.strategy} {loop.params} on {','.join(symbols)} "
           f"{args.interval}; stop: python -m tgbot.risk kill --dir {loop_dir(args)}", flush=True)
     try:
@@ -67,6 +68,7 @@ def main(argv=None):
     s.add_argument("--target-vol", type=float, default=0.2, help="annualised volatility per symbol, x equity")
     s.add_argument("--lookback", type=int, default=60, help="bars in the volatility estimate (= warm-up)")
     s.add_argument("--band", type=float, default=0.25, help="rebalance only when the target moves this much")
+    s.add_argument("--min-notional", type=float, default=100, help="skip orders smaller than this, USDT")
     s.add_argument("--symbol-limit", type=float, default=5_000, help="max |position| per symbol, USDT")
     s.add_argument("--total-limit", type=float, default=8_000, help="max sum of |positions|, USDT")
     s.add_argument("--daily-loss", type=float, default=300, help="halt at this loss since 00:00 UTC, USDT")

@@ -53,6 +53,11 @@ class FakeEx:
         if self.fail:
             raise self.fail
         q = float(quantity) * (1 if side == "BUY" else -1)
+        if reduce_only:  # like Binance: only toward zero, cut at the position
+            held = self.pos.get(symbol, 0.0)
+            if held * q >= 0:
+                raise bn.OrderRejected(400, -2022, "ReduceOnly Order is rejected.")
+            q = max(q, -held) if held > 0 else min(q, -held)
         self.pos[symbol] = self.pos.get(symbol, 0.0) + q
         return {"orderId": len(self.sent), "status": "FILLED", "origQty": quantity}
 
@@ -162,7 +167,10 @@ def test_happy_path_buys_once_per_bar_sized_and_clipped(tmp_path):
     assert len(ex.sent) == 1
     sym, side, qty, reduce_only, cid = ex.sent[0]
     assert (sym, side, reduce_only) == ("BTCUSDT", "BUY", False) and cid
-    assert qty * feed.price("BTCUSDT") <= LIM.symbol_notional + 1e-6
+    c = feed.bars("BTCUSDT").close[-61:]  # vol target: equity x 0.5 / annualised sigma of the last 60 returns
+    sigma = np.diff(np.log(c)).std(ddof=1) * math.sqrt(525_600)
+    want = min(10_000 * 0.5 / sigma, LIM.symbol_notional) / c[-1]
+    assert qty == pytest.approx(want, rel=1e-6)
     loop.step()  # same bar: no new decision
     assert len(ex.sent) == 1
     s = status(tmp_path)
@@ -343,3 +351,104 @@ def test_kill_cli_and_ui_write_the_file(tmp_path):
     assert api.loop_status() == {"state": "not started"}
     api.loop_kill({})
     assert (tmp_path / KILL).exists()
+
+
+# --- review fixes ----------------------------------------------------------------------------------------------
+
+def test_daily_loss_survives_two_restarts(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    loop.step()
+    ex.equity -= 300
+    with pytest.raises(Halt) as e:
+        loop.step()
+    loop.halt(e.value)
+    for _ in range(2):  # each restart halts on its first tick and must not re-base the day on the reduced equity
+        again, _, _, _ = make(tmp_path, ex=ex)
+        with pytest.raises(Halt, match="daily loss"):
+            again.step()
+        again.halt(Halt("daily loss again"))
+        assert status(tmp_path)["day_start"] == 10_000
+
+
+def two_symbols(tmp_path, **kw):
+    return make(tmp_path, series={"A": closes(), "B": closes(seed=3)},
+                limits=Limits(symbol_notional=5_000, total_notional=8_000, daily_loss=1e9, stale_s=10), **kw)
+
+
+def test_band_never_leaves_the_book_over_the_total_cap(tmp_path):
+    loop, ex, feed, clock = two_symbols(tmp_path)
+    ex.pos = {"B": 50.0}  # 5,000 held; both targets clip to 4,000: B's 1,000 cut is inside the 25 % band
+    loop._rebalance(["A", "B"], {"B": 50.0}, {"A": 40.0, "B": 40.0}, {"A": 100.0, "B": 100.0})
+    assert ex.pos == {"A": pytest.approx(40), "B": pytest.approx(40)}
+    assert [x[0] for x in ex.sent] == ["B", "A"]  # the reduction goes first
+    check_positions(ex.pos, {"A": 100.0, "B": 100.0}, loop.lim)
+
+
+def test_only_some_symbols_with_a_new_bar_still_fit_the_total_cap(tmp_path):
+    loop, ex, feed, clock = two_symbols(tmp_path)
+    ex.pos = {"B": 50.0}  # B has no new bar, so it stays at 5,000: A may only add 3,000
+    loop._rebalance(["A"], {"B": 50.0}, {"A": 40.0, "B": 40.0}, {"A": 100.0, "B": 100.0})
+    assert ex.pos["A"] == pytest.approx(30.0)
+    assert 100 * (abs(ex.pos["A"]) + abs(ex.pos["B"])) <= 8_000 + 1e-6
+
+
+def test_quantity_rounds_to_the_lot_step(tmp_path):
+    from decimal import Decimal
+    ex = FakeEx()
+    ex.filters = {"BTCUSDT": (Decimal("0.01"), Decimal("0.1"))}
+    loop, ex, feed, clock = make(tmp_path, ex=ex)
+    loop.step()
+    qty = ex.sent[0][2]
+    assert round(qty / 0.01, 6).is_integer()
+
+
+def test_below_the_minimum_notional_is_skipped_not_halted(tmp_path):
+    loop, ex, feed, clock = make(tmp_path, min_notional=1e9)
+    loop.step()
+    assert ex.sent == [] and status(tmp_path)["state"] == "running"
+
+
+def test_lot_step_rounding_to_zero_is_skipped(tmp_path):
+    from decimal import Decimal
+    ex = FakeEx()
+    ex.filters = {"BTCUSDT": (Decimal("1000"), Decimal("0.1"))}
+    loop, ex, feed, clock = make(tmp_path, ex=ex)
+    loop.step()
+    assert ex.sent == [] and status(tmp_path)["state"] == "running"
+
+
+def test_exchange_min_notional_rejection_is_skipped(tmp_path):
+    ex = FakeEx()
+    ex.fail = bn.OrderRejected(400, -4164, "Order's notional must be no smaller than 100")
+    loop, ex, feed, clock = make(tmp_path, ex=ex)
+    loop.step()  # no halt
+    assert len(ex.sent) == 1 and status(tmp_path)["state"] == "running"
+
+
+def test_unresolved_unknown_order_is_marked_unreconciled(tmp_path):
+    ex = FakeEx()
+    ex.fail = bn.ExecutionUnknown(0, -1007, "timeout")
+    ex.lookups = -10**6  # the exchange never learns of it
+    loop, ex, feed, clock = make(tmp_path, ex=ex, resolve_s=30)
+    loop.sleep = lambda s: setattr(clock, "t", clock.t + s)
+    with pytest.raises(Halt) as e:
+        loop.step()
+    cid = ex.sent[0][4]
+    ex.fail = None
+    reason = loop.halt(e.value)
+    s = status(tmp_path)
+    assert s["state"] == "halted-unreconciled" and cid in reason and s["unreconciled"]["clientOrderId"] == cid
+    assert ex.lookups - (-10**6) <= 31  # bounded by wall time (the loop's clock), about one try a second
+
+
+def test_kill_mid_tick_stops_the_orders_of_that_tick(tmp_path):
+    loop, ex, feed, clock = make(tmp_path)
+    bars = feed.bars
+
+    def killed_while_deciding(sym):
+        (tmp_path / KILL).write_text("mid-tick", encoding="utf-8")
+        return bars(sym)
+    feed.bars = killed_while_deciding
+    with pytest.raises(Halt, match="kill switch: mid-tick"):
+        loop.step()
+    assert ex.sent == []

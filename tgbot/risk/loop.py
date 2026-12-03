@@ -12,6 +12,7 @@ import os
 import threading
 import time
 import uuid
+from decimal import ROUND_DOWN
 
 import numpy as np
 from websockets.asyncio.client import connect
@@ -19,10 +20,12 @@ from websockets.asyncio.client import connect
 from ..backtest.data import Bars
 from ..backtest.strategies import STRATEGIES
 from ..exec import binance as bn
+from ..exec.backends import _to_step
 from .core import Halt, Limits, check_loss, check_positions, clip_targets, vol_target_qty
 
 log = logging.getLogger(__name__)
 KILL, STATUS, EVENTS = "KILL", "status.json", "events.jsonl"
+SKIP_CODES = {-4164, -1111}  # below the exchange's min notional, quantity off the lot step: skip, not halt
 INTERVAL_S = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600}
 YEAR_S = 365 * 86_400  # crypto trades every day
 
@@ -102,7 +105,7 @@ class KlineFeed:
 class Loop:
     def __init__(self, ex, feed, strategy: str, params: dict, symbols: list[str], limits: Limits, target_vol: float,
                  out_dir: str, clock=time.time, side: str = "long_short", interval: str = "1m", lookback: int = 60,
-                 band: float = 0.25, min_notional: float = 10.0, flatten: bool = True, resolve_s: int = 30,
+                 band: float = 0.25, min_notional: float = 100.0, flatten: bool = True, resolve_s: int = 30,
                  sleep=time.sleep):
         self.ex, self.feed, self.symbols, self.lim, self.target_vol = ex, feed, symbols, limits, target_vol
         self.strategy, self.side, self.interval, self.lookback = STRATEGIES[strategy], side, interval, lookback
@@ -115,7 +118,9 @@ class Loop:
         today = int(clock() // 86_400)
         same_day = old.get("day") == today
         self.day, self.day_start = (today, old["day_start"]) if same_day else (None, None)  # a restart keeps the day
-        self.start_equity, self.curve, self.view = None, old.get("curve", []) if same_day else [], {}
+        self.start_equity, self.curve = None, old.get("curve", []) if same_day else []
+        # a restart that halts on its first tick must still write the day's start, or the next one re-bases it
+        self.view = {"day": today, "day_start": old["day_start"]} if same_day else {}
 
     # --- output ------------------------------------------------------------------------------------------------
     def _event(self, row: dict):
@@ -130,12 +135,15 @@ class Loop:
         os.replace(path + ".tmp", path)
 
     # --- one tick ------------------------------------------------------------------------------------------------
-    def step(self):
-        t0 = now = self.clock()
+    def _check_kill(self):
         kill = os.path.join(self.dir, KILL)
         if os.path.exists(kill):
             with open(kill, encoding="utf-8") as f:
                 raise Halt(f"kill switch: {f.read().strip() or 'file present'}")
+
+    def step(self):
+        t0 = now = self.clock()
+        self._check_kill()
         ages = {}
         for s in self.symbols:
             t = self.feed.last_recv(s)
@@ -161,7 +169,7 @@ class Loop:
         check_positions(held, px, self.lim)
 
         if all(prices.values()):
-            self._decide(held, prices, equity)
+            self._decide(held, {**px, **prices}, equity)
         self.curve = (self.curve + [[round(now * 1000), equity]])[-720:]
         self._write(state="running", reason=None, equity=equity, start_equity=self.start_equity, day=self.day,
                     day_start=self.day_start, pnl_day=equity - self.day_start, pnl_run=equity - self.start_equity,
@@ -187,19 +195,62 @@ class Loop:
             sig = float(self.strategy.run(b, self.params, self.side).position[-1]) if len(b) else 0.0
             targets[s] = vol_target_qty(sig, b.close, equity, self.target_vol, per_year, self.lookback)
             self.signals[s] = {"signal": sig, "bar": int(b.t_open[-1]) if len(b) else None, "bars": len(b)}
-        targets = clip_targets(targets, prices, self.lim)
+        targets = clip_targets({s: targets[s] for s in self.symbols}, prices, self.lim)
         for s in new:
             self.signals[s]["target"] = targets[s]
-            self._trade(s, held.get(s, 0.0), targets[s], prices[s])
+        self._rebalance(new, held, targets, prices)
+        for s in new:
             self.done[s] = int(bars[s].t_open[-1])
+
+    def _fits(self, book: dict, prices: dict) -> bool:
+        n = {s: abs(q) * prices[s] for s, q in book.items()}
+        return (all(x <= self.lim.symbol_notional * (1 + 1e-9) for x in n.values())
+                and sum(n.values()) <= self.lim.total_notional * (1 + 1e-9))
+
+    def _rebalance(self, new: list, held: dict, targets: dict, prices: dict):
+        """Trade the symbols with a new bar toward their targets so that the book after the trades fits the caps:
+        the band is dropped for reductions when skipping one would overfill, increases shrink to the room left by
+        symbols that do not trade now, and reductions go first."""
+        cur = {s: held.get(s, 0.0) for s in new}
+        want = {s: targets[s] for s in new}
+        go = {s: self._worth(cur[s], want[s], prices[s]) for s in new}
+        after = lambda: {**held, **{s: want[s] if go[s] else cur[s] for s in new}}  # noqa: E731
+        if not self._fits(after(), prices):
+            for s in new:
+                if abs(want[s]) < abs(cur[s]):
+                    go[s] = True
+        if not self._fits(after(), prices):
+            base = {s: abs(cur[s]) if np.sign(want[s]) == np.sign(cur[s]) else 0.0 for s in new}
+            ups = [s for s in new if go[s] and abs(want[s]) > base[s]]
+            add = sum((abs(want[s]) - base[s]) * prices[s] for s in ups)
+            over = sum(abs(q) * prices[s] for s, q in after().items()) - self.lim.total_notional
+            f = max(0.0, 1 - over / add) if add > 0 else 0.0
+            for s in ups:
+                want[s] = np.sign(want[s]) * (base[s] + (abs(want[s]) - base[s]) * f)
+                go[s] = self._worth(cur[s], want[s], prices[s], band=False)
+        for s in sorted(new, key=lambda s: abs(want[s]) >= abs(cur[s])):  # reductions first
+            if go[s]:
+                self._trade(s, cur[s], want[s], prices[s])
+
+    def _worth(self, cur: float, tgt: float, price: float, band: bool = True) -> bool:
+        delta = tgt - cur
+        if abs(delta) * price < self.min_notional and tgt != 0:  # closing to zero is reduce-only: no minimum
+            return False
+        flip = np.sign(tgt) != np.sign(cur)
+        # inside the rebalance band: vol targeting alone would trade every bar
+        return not (band and not flip and abs(delta) <= self.band * max(abs(tgt), abs(cur)))
 
     def _trade(self, s: str, cur: float, tgt: float, price: float):
         delta = tgt - cur
-        flip = np.sign(tgt) != np.sign(cur)
-        if abs(delta) * price < self.min_notional or (not flip and abs(delta) <= self.band * max(abs(tgt), abs(cur))):
-            return  # inside the rebalance band: vol targeting alone would trade every bar
         side, qty, cid = ("BUY" if delta > 0 else "SELL"), round(abs(delta), 8), uuid.uuid4().hex
+        step = getattr(self.ex, "filters", {}).get(s, (None,))[0]
+        if step:
+            qty = float(_to_step(qty, step, ROUND_DOWN))
+        if qty <= 0 or (qty * price < self.min_notional and tgt != 0):
+            self._event({"kind": "skip", "symbol": s, "side": side, "qty": qty, "why": "below the lot step or minimum"})
+            return
         reduce = tgt * cur >= 0 and abs(tgt) < abs(cur)
+        self._check_kill()  # a kill that came in during this tick stops its orders too
         t0 = self.clock()
         try:
             ack = self.ex.place(s, side, qty, reduce_only=reduce, newClientOrderId=cid)
@@ -209,6 +260,9 @@ class Loop:
             self.unknown = (s, cid)
             raise Halt(f"order outcome unknown: {s} {side} {qty:g} clientOrderId {cid} ({e})") from None
         except bn.BinanceError as e:
+            if e.code in SKIP_CODES:
+                self._event({"kind": "skip", "symbol": s, "side": side, "qty": qty, "why": str(e)})
+                return
             raise Halt(f"order rejected: {s} {side} {qty:g}: {type(e).__name__}: {e}") from None
         self.ack_ms, self.orders = round((self.clock() - t0) * 1000), self.orders + 1
         self._event({"kind": "order", "symbol": s, "side": side, "qty": qty, "clientOrderId": cid, "from": cur,
@@ -218,9 +272,16 @@ class Loop:
     # --- stopping ------------------------------------------------------------------------------------------------
     def halt(self, err: Halt) -> str:
         """Cancel this loop's open orders, flatten its symbols (reduce-only), record why. Returns the reason."""
-        reason, notes = str(err), []
+        reason, notes, state, extra = str(err), [], "halted", {}
         if self.unknown:  # first learn whether it executed: a flatten before it lands would leave its fill open
-            notes.append(self._resolve(*self.unknown))
+            sym, cid = self.unknown
+            got = self._resolve(sym, cid)
+            if got is None:  # it may still fill after the flatten: someone has to look it up
+                state, extra = "halted-unreconciled", {"unreconciled": {"symbol": sym, "clientOrderId": cid}}
+                notes.append(f"UNRECONCILED: order {sym} clientOrderId {cid} still unknown after {self.resolve_s} s, "
+                             f"it may fill later; look it up before restarting")
+            else:
+                notes.append(f"unknown order {cid} resolved: {got}")
         try:
             for o in self.ex.open_orders():
                 if o["symbol"] in self.symbols:
@@ -242,7 +303,7 @@ class Loop:
             notes.append(f"positions unreadable after the halt: {type(e).__name__}")
         full = "; ".join([reason, *notes])
         self._event({"kind": "halt", "reason": full})
-        self._write(state="halted", reason=full)
+        self._write(state=state, reason=full, day=self.day, day_start=self.day_start, **extra)
         log.error("halted: %s", full)
         return full
 
@@ -251,7 +312,7 @@ class Loop:
         from freshly read positions 2 s later, so a reduce-only order whose outcome was unknown cannot overshoot."""
         errors = {}
         for i in range(rounds):
-            if i:
+            if errors:  # a thin book refills, a venue recovers
                 self.sleep(2)
             try:
                 open_ = [(r["symbol"], float(r["positionAmt"])) for r in self.ex.positions()
@@ -270,15 +331,17 @@ class Loop:
         return [f"flatten failed after {rounds} tries, positions may be open: " +
                 "; ".join(f"{k}: {v}" for k, v in errors.items())] if errors else []
 
-    def _resolve(self, sym: str, cid: str) -> str:
-        """Ask for the order by clientOrderId once a second until the exchange knows it (an order still in flight is
-        "does not exist" at first), at most `resolve_s` times."""
-        for _ in range(self.resolve_s):
+    def _resolve(self, sym: str, cid: str) -> str | None:
+        """The order's status, asked by clientOrderId about once a second until the exchange knows it (an order
+        still in flight is "does not exist" at first) or `resolve_s` seconds have passed; None if it never did.
+        shortcut: one lookup can still block for the HTTP timeout past the deadline."""
+        deadline = self.clock() + self.resolve_s
+        while self.clock() < deadline:
             try:
-                return f"unknown order {cid} resolved: {self.ex.order(sym, client_id=cid)['status']}"
+                return self.ex.order(sym, client_id=cid)["status"]
             except bn.BinanceError:  # UnknownOrder while in flight, or the venue still unreachable
                 self.sleep(1)
-        return f"unknown order {cid} unresolved after {self.resolve_s} s"
+        return None
 
     def run(self, tick_s: float = 2.0) -> str:
         try:

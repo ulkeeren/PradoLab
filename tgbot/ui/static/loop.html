@@ -10,7 +10,7 @@
   .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
   .state { padding: 3px 10px; border-radius: 12px; font-weight: 600; border: 1px solid var(--line); }
   .state.running { color: var(--up); border-color: var(--up); }
-  .state.halted { color: var(--down); border-color: var(--down); }
+  .state.halted, .state.halted-unreconciled { color: var(--down); border-color: var(--down); }
   #reason { color: var(--down); margin: 8px 0; }
   #kill { margin-left: auto; background: var(--down); color: #fff; border: 0; padding: 8px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; }
   #kill:disabled { opacity: .5; cursor: default; }
@@ -44,7 +44,9 @@
   <h2>Signals</h2>
   <table id="signals"></table>
   <p class="hint">Refreshes every 2 s from &lt;root&gt;/paper/loop/status.json. The kill switch writes the KILL file;
-    the loop then cancels its orders, closes its positions and exits. Delete the file to start it again.</p>
+    the loop then cancels its orders, closes its positions and exits. Delete the file to start it again.
+    Only a loop writing to this UI's &lt;root&gt;/paper/loop shows here; one started with --dir elsewhere is
+    stopped with <code>python -m tgbot.risk kill --dir &lt;that folder&gt;</code>.</p>
 </main>
 <script>
 const $ = id => document.getElementById(id);
