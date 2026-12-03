@@ -4,26 +4,32 @@ A personal quant research lab for crypto perpetual futures, built step by step o
 *Advances in Financial Machine Learning* (AFML). It records every trade on Binance USDⓈ-M futures, rebuilds years
 of history, and runs the book's methods end to end, with the statistical checks that keep a backtest honest.
 
-The lab is built to answer one question: is there an edge after costs? For the strategies tested so far the answer
-is no. The lab is designed so that a false "yes" is hard to produce.
+It is a learning lab: each chapter of the book becomes working, tested code run on real market data, and every
+result goes through the same overfitting checks, so what it reports can be trusted, whatever the answer.
 
 ## Highlights
 
 - **Live market data in Go.** A sharded Go websocket listener records every aggregated trade of the whole USDⓈ-M
-  universe (about 1,000 messages per second, sub-second p99 feed lag, zero gaps) into a write-ahead log, compacted
+  universe (about 1,000 messages per second, sub-second p99 feed lag) into a write-ahead log, compacted
   nightly into hourly Parquet. A supervisor swaps listener versions with no gap in the data (A/B handover), and its
   status files survive power cuts.
 - **Years of history, checked against the live feed.** A resumable backfill pulls Binance Vision archives for 1,081
   symbols, including 261 delisted ones to avoid survivorship bias: aggregated trades, 1-minute mark prices, and every
   funding settlement since 2019 (3.2M). Downloads are throttled and pause on their own whenever the live recorder
-  lags. Comparing the two sources showed the recorder had missed 1.5% of trades; the history now fills those gaps.
+  lags. The listener counts every trade it misses (a hole in the trade ids, mostly around reconnects); comparing
+  the two sources showed the recorder had missed 1.5% of trades, and the history now fills those gaps.
 - **AFML research stack.**
   - Bars: tick, volume, dollar, run and imbalance bars.
   - Labels and validation: triple-barrier labels, purged k-fold CV with an embargo, and an untouched time-based
     holdout.
   - Meta-labeling with probability-based bet sizing.
   - The ETF trick for multi-leg baskets.
+  - Sample weights by label uniqueness and the sequential bootstrap; CUSUM event sampling; fractional
+    differencing.
+  - Microstructure features: order flow imbalance, Roll, Corwin–Schultz, Kyle's and Amihud's lambda, VPIN.
+  - Hierarchical Risk Parity against equal weight, inverse volatility, minimum variance and mean-variance.
 - **Backtest hygiene.**
+  - Combinatorial purged CV, which turns one history into many backtest paths.
   - Deflated Sharpe Ratio that counts every trial, pruned ones included.
   - Probability of Backtest Overfitting, and a counter of holdout looks.
   - Experiments tracked in MLflow; hyperparameters searched with Optuna; XGBoost and LightGBM models.
@@ -32,13 +38,14 @@ is no. The lab is designed so that a false "yes" is hard to produce.
   - A multi-leg backtest engine with cross and isolated margin and funding.
   - Pairs (Engle–Granger) and PCA-residual (Avellaneda–Lee) stat-arb, tested walk-forward.
 - **Execution layer.** Paper and Binance futures testnet backends with idempotent client order IDs. An order whose
-  outcome is unknown is never resent.
+  outcome is unknown is never resent. A paper-trading loop sizes positions by volatility target, enforces
+  per-symbol, total and daily-loss limits, and has a kill switch that cancels and flattens.
 - **Web UI.** Charts, strategy backtests, a correlation panel, and ML and meta-labeling runs from the browser.
 
 ## Results so far
 
-- **Stat-arb** (pairs and PCA residuals, top 60 symbols, 12 days): promising before costs, no edge after fees and
-  slippage.
+- **Stat-arb** (pairs and PCA residuals, top 40 symbols, Oct 7–18 2026): promising before costs, no edge after fees
+  and slippage.
 - **Meta-labeling on BTCUSDT** (November 2026): the second model raised precision from 43% to 46% and cut losses,
   mostly by trading less. The Deflated Sharpe Ratio shows no evidence of an edge.
 - **Hierarchical Risk Parity** (top 40 symbols, Oct 10 – Nov 1 2026, 22 daily walk-forward folds, costs and funding
@@ -49,14 +56,12 @@ is no. The lab is designed so that a false "yes" is hard to produce.
     weekends included. Those perps barely move with crypto.
   - On crypto alone, HRP did not win: 66–68% against 67% for equal weight and 59% for inverse volatility. It moved
     into thin altcoins whose stale prices make them look less correlated with the rest than they are.
-  - Every portfolio rule lost money. The second universe was chosen after seeing the first, so both runs count
+  - Every portfolio rule lost money but one (mean-variance, +0.1%). The second universe was chosen after seeing the first, so both runs count
     together: across all 22 trials the best Deflated Sharpe is 14% (an unconstrained mean-variance book) and PBO
     is 23%.
 - **Next:**
   - Rerun everything on the multi-year history, which is downloading now.
-  - Then the remaining AFML chapters: sample weights, CUSUM events, fractional differencing, combinatorial purged CV
-    and microstructure features.
-  - A risk layer for a paper-trading loop.
+  - News and sentiment features.
 
 ## Architecture
 
