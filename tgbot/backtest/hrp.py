@@ -125,14 +125,31 @@ def min_variance_long(cov, iters: int = 3000) -> np.ndarray:
 
 
 def portfolio(method: str, r) -> np.ndarray:
-    """Weights (sum |w| = 1) of the rule `method` from the T x N returns `r` (rows with a NaN are left out)."""
+    """Weights (sum |w| = 1) of the rule `method` from the T x N returns `r` (rows with a NaN are left out). Columns
+    whose volatility here is under 1/10 of the median one get 0: `tradable` checks the whole formation window, but a
+    TradFi perp can be flat over a shorter lookback (market closed), and a flat column would take all the weight."""
     r = np.asarray(r, dtype=float)
     r = r[np.isfinite(r).all(axis=1)]
+    out = np.zeros(r.shape[1])
+    if len(r) < 3:
+        return out
+    live = _live(r)
+    if live.any():
+        out[live] = _rule(method, r[:, live])
+    return out
+
+
+def _live(r) -> np.ndarray:
+    """Columns of complete-row returns `r` whose volatility is >= 1/10 of the median one (as statarb.tradable, on
+    this window): a market closed here is not a diversifier."""
+    sd = r.std(axis=0)
+    return sd > 0.1 * np.median(sd)
+
+
+def _rule(method: str, r) -> np.ndarray:
     n = r.shape[1]
     if method == "equal_weight" or n == 1:
         return np.full(n, 1 / n)
-    if len(r) < 3:
-        return np.zeros(n)
     cov = np.cov(r, rowvar=False)
     w = {"hrp": lambda: hrp(cov)[0], "inverse_vol": lambda: 1 / np.sqrt(np.diag(cov)),
          "min_variance_long": lambda: min_variance_long(cov), "min_variance": lambda: np.linalg.pinv(cov) @ np.ones(n),
@@ -199,10 +216,13 @@ def compare(t, symbols, price, *, formation_days: float = 3, trading_days: float
         item = {"day": datetime.fromtimestamp(int(t[b]) / 1000, timezone.utc).strftime("%Y-%m-%d"),
                 "rows": [a, b, c], "symbols": [s for s, k in zip(symbols, ok) if k]}
         rc = r[np.isfinite(r).all(axis=1)]
-        if ok.sum() > 1 and len(rc) > 2:
-            w, link, order = hrp(np.cov(rc, rowvar=False))
+        live = _live(rc) if len(rc) > 2 else np.zeros(rc.shape[1], dtype=bool)
+        if live.sum() > 1:
+            item["flat"] = [s for s, k in zip(item["symbols"], live) if not k]
+            item["symbols"] = [s for s, k in zip(item["symbols"], live) if k]
+            w, link, order = hrp(np.cov(rc[:, live], rowvar=False))
             item["hrp"] = {"weights": w.tolist(), "link": link.tolist(), "order": order}
-            item["weights"] = {m: portfolio(m, r).tolist() for m in METHODS}
+            item["weights"] = {m: portfolio(m, r)[live].tolist() for m in METHODS}
         detail.append(item)
     return {"folds": folds, "start_row": start, "n_trials": len(trials), "trials": trials, "returns": returns_m,
             "returns_gross": gross_m, "pbo": pbo(returns_m), "pbo_gross": pbo(gross_m), "folds_detail": detail}
@@ -294,6 +314,8 @@ def main():
     p.add_argument("--out", help="result folder (default ROOT/ml/hrp/run-START-END)")
     args = p.parse_args()
     sys.stdout.reconfigure(errors="replace")
+    if args.formation_days < 1:  # the universe and clock come from the first day: it must be formation only
+        p.error("--formation-days must be >= 1")
 
     start, end = parse_ts(args.start), parse_ts(args.end)
     start -= start % DAY_MS

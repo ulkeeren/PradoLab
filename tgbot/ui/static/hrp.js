@@ -118,7 +118,8 @@ function showFold() {
     status('This fold had fewer than two tradable symbols or too few rows.', true);
     return;
   }
-  $('tree_title').textContent = `Dendrogram and HRP weights, ${f.day} (${f.symbols.length} symbols)`;
+  const flat = f.flat && f.flat.length ? `; flat in the lookback, left out: ${f.flat.join(', ')}` : '';
+  $('tree_title').textContent = `Dendrogram and HRP weights, ${f.day} (${f.symbols.length} symbols${flat})`;
   tree(f);
   weights(f);
 }

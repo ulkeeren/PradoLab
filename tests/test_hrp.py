@@ -70,14 +70,35 @@ def test_no_look_ahead(method):
     t, symbols, price = panel()
     folds = walk_forward(t, 2, 1)
     full = method_weights(method, t, price, folds, 2)
-    cut = 3 * PER_DAY + 37  # inside the second trading day
-    later = price.copy()
-    later[cut + 1:] *= np.exp(np.random.default_rng(9).normal(0, 0.05, later[cut + 1:].shape))
-    later[cut + 1:, 2] = np.nan
+    _, b, c = folds[1]
+    later = price.copy()  # everything from the fold's first trading row on changes, that row included
+    later[b:] *= np.exp(np.random.default_rng(9).normal(0, 0.05, later[b:].shape))
+    later[b + 1:, 2] = np.nan
     part = method_weights(method, t, later, folds, 2)
-    assert np.array_equal(full[:cut + 1], part[:cut + 1])  # rows up to the cut never saw what came after it
+    assert np.array_equal(full[:c], part[:c])  # the fold's weights saw only rows before b
     assert np.abs(full[folds[0][1]:]).sum(axis=1) == pytest.approx(1)
     assert not full[:folds[0][1]].any()
+
+
+@pytest.mark.parametrize("method", METHODS)
+@pytest.mark.parametrize("noise", [0.0, 1e-7])
+def test_flat_column_gets_no_weight(method, noise):
+    # a market that is closed in the lookback (a TradFi perp over a weekend): flat or near-flat
+    rng = np.random.default_rng(3)
+    r = rng.normal(0, 0.01, (200, 4))
+    r[:, 2] = rng.normal(0, noise, 200) if noise else 0.0
+    w = portfolio(method, r)
+    assert np.isfinite(w).all() and w[2] == 0
+    assert np.abs(w).sum() == pytest.approx(1)
+
+
+def test_cli_refuses_formation_under_a_day(monkeypatch, capsys):
+    from tgbot.backtest import hrp as mod
+    monkeypatch.setattr("sys.argv", ["hrp", "--root", "x", "--start", "2026-10-07", "--end", "2026-10-09",
+                                     "--formation-days", "0.5", "--lookbacks", "0.5"])
+    with pytest.raises(SystemExit):
+        mod.main()
+    assert "formation" in capsys.readouterr().err
 
 
 def test_compare_runs_every_method_through_the_engine():

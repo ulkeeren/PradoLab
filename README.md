@@ -41,11 +41,22 @@ is no. The lab is designed so that a false "yes" is hard to produce.
   slippage.
 - **Meta-labeling on BTCUSDT** (November 2026): the second model raised precision from 43% to 46% and cut losses,
   mostly by trading less. The Deflated Sharpe Ratio shows no evidence of an edge.
+- **Hierarchical Risk Parity** (top 40 symbols, Oct 10 – Nov 1 2026, 22 daily walk-forward folds, costs and funding
+  included):
+  - With the TradFi perps in the universe, HRP had lower out-of-sample volatility than equal weight and inverse
+    volatility (17% a year against 52% and 39%), but long-only minimum variance was lower still (13%).
+  - HRP's low volatility came from putting 85–97% into gold, oil, gas, silver and chip-stock perps on every day,
+    weekends included. Those perps barely move with crypto.
+  - On crypto alone, HRP did not win: 66–68% against 67% for equal weight and 59% for inverse volatility. It moved
+    into thin altcoins whose stale prices make them look less correlated with the rest than they are.
+  - Every portfolio rule lost money. The second universe was chosen after seeing the first, so both runs count
+    together: across all 22 trials the best Deflated Sharpe is 14% (an unconstrained mean-variance book) and PBO
+    is 23%.
 - **Next:**
   - Rerun everything on the multi-year history, which is downloading now.
   - Then the remaining AFML chapters: sample weights, CUSUM events, fractional differencing, combinatorial purged CV
     and microstructure features.
-  - HRP portfolios and a risk layer for a paper-trading loop.
+  - A risk layer for a paper-trading loop.
 
 ## Architecture
 
