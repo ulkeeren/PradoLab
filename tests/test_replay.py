@@ -43,6 +43,108 @@ def test_wal_survives_torn_tail_and_corrupt_frame(tmp_path):
     assert stats.corrupt_frames == 1 and stats.truncated_tails == 1
 
 
+def _torn(path, cut=5):
+    data = open(path, "rb").read()
+    open(path, "wb").write(data[:-cut])  # power cut mid-frame
+
+
+def test_writer_cuts_torn_tail_before_appending(tmp_path):
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 1, T0 + 1)])
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 2, T0 + 2)])
+    path = wal_path(tmp_path, EX, T0)
+    _torn(path)
+    w = WalWriter(tmp_path, EX, fsync=False)  # restart in the same hour, same tag
+    w.write([trade("A", 3, T0 + 3)])
+    w.write([trade("A", 4, T0 + 4)])
+    stats = ReadStats()
+    assert [r[1] for r in read_wal(path, stats)] == [1, 3, 4]
+    assert stats.corrupt_frames == 0 and stats.truncated_tails == 0
+
+
+def test_writer_checks_each_file_once(tmp_path):
+    w = WalWriter(tmp_path, EX, fsync=False)
+    w.write([trade("A", 1, T0 + 1)])
+    path = wal_path(tmp_path, EX, T0)
+    open(path, "ab").write(b"junk")  # appears after the first check: this process does not re-read the file
+    w.write([trade("A", 2, T0 + 2)])
+    assert open(path, "rb").read().count(b"junk") == 1
+
+
+def test_writer_repairs_a_torn_magic(tmp_path):
+    path = wal_path(tmp_path, EX, T0)
+    os.makedirs(os.path.dirname(path))
+    open(path, "wb").write(b"TGW")
+    stats = ReadStats()
+    assert list(read_wal(path, stats)) == [] and stats.truncated_tails == 1
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 1, T0 + 1)])
+    assert [r[1] for r in read_wal(path)] == [1]
+
+
+def _two_frames(tmp_path):
+    w = WalWriter(tmp_path, EX, fsync=False)
+    w.write([trade("A", 1, T0 + 1)])
+    w.write([trade("A", 2, T0 + 2)])
+    return wal_path(tmp_path, EX, T0)
+
+
+@pytest.mark.parametrize("tail", ["zeros", "zero_body"])
+def test_zero_filled_tail_is_one_torn_tail_and_gets_cut(tmp_path, tail):
+    """NTFS can leave a power-cut tail full of zeros instead of cutting it short."""
+    path = _two_frames(tmp_path)
+    good = os.path.getsize(path)
+    if tail == "zeros":
+        open(path, "ab").write(b"\0" * 4096)
+    else:  # frame 2's header made it to disk, its body is zeros
+        data = open(path, "rb").read()
+        good = len(b"TGWAL1\n") + 12 + int.from_bytes(data[7:11], "little")  # end of frame 1
+        open(path, "wb").write(data[:good + 12] + b"\0" * (len(data) - good - 12))
+    stats = ReadStats()
+    assert [r[1] for r in read_wal(path, stats)] == ([1, 2] if tail == "zeros" else [1])
+    assert stats.corrupt_frames + stats.truncated_tails == 1
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 3, T0 + 3)])
+    stats = ReadStats()
+    assert [r[1] for r in read_wal(path, stats)] == ([1, 2, 3] if tail == "zeros" else [1, 3])
+    assert stats.corrupt_frames == stats.truncated_tails == 0
+
+
+@pytest.mark.parametrize("junk", [b"\0" * 300, b"TGW" + b"\0" * 50, b"TGWAL1\n" + b"\0" * 12],
+                         ids=["zeros", "torn_magic_zeros", "magic_zeros"])
+def test_zeroed_first_write_starts_the_file_over(tmp_path, junk):
+    path = wal_path(tmp_path, EX, T0)
+    os.makedirs(os.path.dirname(path))
+    open(path, "wb").write(junk)
+    assert list(read_wal(path)) == []
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 1, T0 + 1)])
+    assert [r[1] for r in read_wal(path)] == [1]
+
+
+def test_unreadable_header_is_moved_aside_and_writes_go_on(tmp_path):
+    path = wal_path(tmp_path, EX, T0)
+    os.makedirs(os.path.dirname(path))
+    open(path, "wb").write(b"garbage that is not a WAL")
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 1, T0 + 1)])
+    assert [r[1] for r in read_wal(path)] == [1]
+    aside = [f for f in os.listdir(os.path.dirname(path)) if ".corrupt-" in f]
+    assert len(aside) == 1 and open(os.path.join(os.path.dirname(path), aside[0]), "rb").read() == b"garbage that is not a WAL"
+
+
+def test_reader_resyncs_after_a_torn_frame_in_the_middle(tmp_path):
+    """Files written before TG-22: a restart appended good frames behind a partial one."""
+    WalWriter(tmp_path / "x", EX, fsync=False).write([trade("A", 3, T0 + 3), trade("A", 4, T0 + 4)])
+    later = open(wal_path(tmp_path / "x", EX, T0), "rb").read()[len(b"TGWAL1\n"):]
+    w = WalWriter(tmp_path, EX, fsync=False)
+    w.write([trade("A", 1, T0 + 1)])
+    w.write([trade("A", 2, T0 + 2)])
+    path = wal_path(tmp_path, EX, T0)
+    _torn(path)
+    open(path, "ab").write(later)  # the old writer appended without a check
+    stats = ReadStats()
+    assert [r[1] for r in read_wal(path, stats)] == [1, 3, 4]
+    assert stats.corrupt_frames == 1 and stats.truncated_tails == 0
+    WalWriter(tmp_path, EX, fsync=False).write([trade("A", 5, T0 + 5)])  # good frames behind the bad one are kept
+    assert [r[1] for r in read_wal(path)] == [1, 3, 4, 5]
+
+
 def test_compact_to_parquet_dedupes_and_matches_wal(tmp_path):
     rows = [trade("B", 2, T0 + 20), trade("A", 1, T0 + 10), trade("A", 1, T0 + 10), trade("B", 3, T0 + 30, price=0.1 + 0.2)]
     WalWriter(tmp_path, EX, fsync=False).write(rows)
