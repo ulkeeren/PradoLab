@@ -13,7 +13,7 @@ import time
 import numpy as np
 
 from ..backtest.engine import backtest, log_returns
-from ..backtest.overfit import cpcv, moments, pbo
+from ..backtest.overfit import cpcv, deflated_sharpe, moments, pbo
 from . import config, dataset, models, tracking, weights
 
 BASELINES = ("logistic", "majority")
@@ -163,10 +163,12 @@ def cross_validate(ds, sp, cfg, progress=None, report=None, explain: bool = True
             "importance": imp}
 
 
-def cpcv_paths(bars, ds, sp, cfg, market=None, progress=None) -> dict:
+def cpcv_paths(bars, ds, sp, cfg, market=None, progress=None, tries: int = 1) -> dict:
     """CPCV on the development samples (overfit.cpcv: cpcv_groups groups, cpcv_k test groups, the run's embargo): a
     model per split trained on its purged and embargoed samples, then per backtest path its out-of-sample log loss
-    and AUC (unweighted) and its strategy's Sharpe after costs. Returns {n_groups, k, splits, paths: [...]}."""
+    and AUC (unweighted) and its strategy's Sharpe after costs, with its Deflated Sharpe for `tries` settings
+    tried on these samples (a study's trials: then the paths are not out of sample of that choice).
+    Returns {n_groups, k, splits, after_selection, selected_from, paths: [...]}."""
     progress = progress or (lambda msg, frac: None)
     dev, X, y = sp.dev, ds.X, ds.y
     cv = cpcv(ds.t0[dev], ds.t1[dev], cfg["cpcv_groups"], cfg["cpcv_k"], cfg["embargo"])
@@ -189,8 +191,10 @@ def cpcv_paths(bars, ds, sp, cfg, market=None, progress=None) -> dict:
         sc = models.scores(y[dev], p[dev])
         st = strategy_check(bars, ds, dev, p[dev], cfg, market)
         paths.append({"logloss": sc["logloss"], "auc": sc["auc"], "sharpe": st["metrics"]["sharpe"], "sr": st["sr"],
+                      "dsr": deflated_sharpe(st["returns"], tries),
                       "return": st["metrics"]["total_return"], "return_before_costs": st["metrics"]["return_before_costs"]})
-    return {"n_groups": cfg["cpcv_groups"], "k": cfg["cpcv_k"], "splits": len(cv["splits"]), "paths": paths}
+    return {"n_groups": cfg["cpcv_groups"], "k": cfg["cpcv_k"], "splits": len(cv["splits"]), "paths": paths,
+            "after_selection": tries > 1, "selected_from": tries}
 
 
 def cpcv_metrics(c: dict) -> dict:
@@ -232,7 +236,8 @@ def run(bars, cfg: dict, root, data: dict | None = None, market=None, progress=N
         strat = {seg: strategy_check(bars, ds, idx, p["model"][idx], cfg, market)
                  for seg, idx in (("dev", dev), ("holdout", h))}
         holdout, holdout_u = _scores(y, p, h, ds)
-        cp = cpcv_paths(bars, ds, sp, cfg, market, progress) if cfg.get("cpcv_groups") else None
+        tries = int((study or {}).get("n_trials", 1) + (study or {}).get("pruned", 0))
+        cp = cpcv_paths(bars, ds, sp, cfg, market, progress, tries) if cfg.get("cpcv_groups") else None
         summary = dataset.summary(ds, sp, bars)
         details = {
             "created": int(time.time() * 1000), "model": kind, "features": ds.names,

@@ -20,7 +20,6 @@ def test_number_of_splits_and_paths_match_the_formula(n_groups, k):
     out = cpcv(*windows(), n_groups, k)
     assert len(out["splits"]) == comb(n_groups, k)
     assert out["paths"].shape == (comb(n_groups - 1, k - 1), n_groups)  # = k / N x C(N, k)
-    assert comb(6, 2) == 15 and comb(5, 1) == 5  # N = 6, k = 2: 15 splits, 5 paths
 
 
 @pytest.mark.parametrize("n_groups,k", [(6, 2), (7, 3), (5, 4)])
@@ -69,6 +68,12 @@ def test_bad_settings_are_refused():
             cpcv(*windows(), n_groups, k)
     with pytest.raises(ValueError):
         config.resolve({"cpcv_groups": 6, "cpcv_k": 6})
+    for n_groups, k in ((30, 15), (12, 6), (10, 4)):  # 155M, 924 and 210 splits: refused before anything is built
+        with pytest.raises(ValueError, match="splits"):
+            config.resolve({"cpcv_groups": n_groups, "cpcv_k": k})
+        with pytest.raises(ValueError, match="splits"):
+            cpcv(np.arange(1000), np.arange(1000), n_groups, k)
+    assert config.resolve({"cpcv_groups": 9, "cpcv_k": 2})["cpcv_k"] == 2  # 36 splits
     assert config.resolve({})["cpcv_groups"] == 0  # off by default
 
 
@@ -98,3 +103,38 @@ def test_cpcv_paths_in_a_training_run(tmp_path):
     assert len(r["cpcv"]["paths"]) == 5
     m = tracking.client(tmp_path).get_run(r["id"]).data.metrics
     assert m["cpcv_paths"] == 5 and m["cpcv_sharpe_min"] <= m["cpcv_sharpe_mean"] <= m["cpcv_sharpe_max"]
+
+
+def test_selection_cpcv_purges_by_the_span_of_each_row():
+    rng = np.random.default_rng(1)
+    r = rng.normal(0, 0.01, (1200, 4))
+    span0, span1 = np.arange(1200) // 100 * 100 - 100, np.arange(1200) // 100 * 100 + 99  # a block and the one before
+    out = cpcv_select(r, 6, 2, t0=span0, t1=span1)
+    cv = cpcv(span0, span1, 6, 2)
+    for (train, test), combo in zip(cv["splits"], cv["combos"]):
+        for g in combo:  # no training row's span touches a test group's
+            lo, hi = span0[cv["groups"][g][0]], span1[cv["groups"][g]].max()
+            assert not np.any((span1[train] >= lo) & (span0[train] <= hi))
+    assert len(out["paths"]) == 5
+
+
+def test_statarb_cpcv_report():
+    from tgbot.backtest.statarb import print_cpcv
+    rng = np.random.default_rng(2)
+    rep = {"returns": rng.normal(0, 0.01, (900, 3)), "start_row": 199,
+           "folds": [(i * 100, i * 100 + 200, i * 100 + 300) for i in range(9)],  # 2 formation + 1 trading block
+           "trials": [{"strategy": "pca", "params": {"k": k}} for k in (1, 2, 3)]}
+    out = print_cpcv(rep, 9, 2)
+    assert len(out["sharpe"]) == 8 and len(out["picks"]) == 36 and out["n_groups"] == 9
+    assert out["embargo"] == 300  # formation + trading rows after each test group
+
+
+@needs_ml
+def test_cpcv_after_a_study_is_marked_as_selected_on_the_same_data(tmp_path):
+    from tgbot.ml import tracking, tune
+    bars = synthetic_bars(3000, signal=1.5, seed=8)
+    cfg = config.resolve({**FAST, "cpcv_groups": 4, "cpcv_k": 1, "symbol": "SYN", "kind": "time"})
+    tracking.ml_dir(tmp_path).mkdir(parents=True)
+    out = tune.run_study(bars, cfg, tmp_path, "cp", 2)
+    assert out["cpcv"]["after_selection"] is True and out["cpcv"]["selected_from"] == 2
+    assert all(p["dsr"] is not None for p in out["cpcv"]["paths"])  # deflated by the tries made on these data

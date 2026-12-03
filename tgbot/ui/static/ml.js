@@ -413,10 +413,14 @@ function renderRun() {
       <div class="panel"><h3>Confusion matrix (P(up) > 0.5)</h3>${confusionTables(r)}
         <p class="hint">Rows: what happened; columns: what the model said. Accuracy alone misleads when the classes are
           unbalanced: compare it with the majority baseline in the table above.</p></div>
-      ${r.cpcv ? `<div class="panel wide"><h3>CPCV · Sharpe after costs on each backtest path</h3>${cpcvPlot(r.cpcv)}
+      ${r.cpcv ? `<div class="panel wide"><h3>CPCV · Sharpe after costs on each backtest path${r.cpcv.after_selection
+    ? ` · after choosing these settings from ${r.cpcv.selected_from} tried on the same data` : ''}</h3>${cpcvPlot(r.cpcv)}
         <p class="hint">Combinatorial purged CV: the development samples in ${r.cpcv.n_groups} groups, every choice of
           ${r.cpcv.k} tested once (${r.cpcv.splits} splits, each trained on the rest, purged and embargoed). Putting the
-          splits back together gives ${r.cpcv.paths.length} complete out-of-sample histories instead of walk-forward's one.
+          splits back together gives ${r.cpcv.paths.length} complete histories, out of sample for the model fit, instead of
+          walk-forward's one.${r.cpcv.after_selection ? ` The settings were chosen on these same samples by a study, so the
+          paths are not out of sample of that choice: their Deflated Sharpe counts the ${r.cpcv.selected_from} tries
+          (${esc(r.cpcv.paths.map((x) => pct1(x.dsr)).join(', '))}).` : ''}
           A spread that crosses 0 means the one number from a single path could have been luck. Log loss per path:
           ${esc(r.cpcv.paths.map((x) => num(x.logloss)).join(', '))}.</p></div>` : ''}
       <div class="panel"><h3>Out-of-sample equity after costs</h3>${equityPlot(r)}

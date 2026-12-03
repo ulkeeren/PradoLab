@@ -112,6 +112,9 @@ def purged_kfold(t0, t1, k: int = 5, embargo: float = 0) -> list[tuple[np.ndarra
     return folds
 
 
+MAX_SPLITS = 100  # C(N, k) models or picks; C(30, 15) would be 155M splits and an 18 GB path table
+
+
 def cpcv(t0, t1, n_groups: int = 6, k: int = 2, embargo: float = 0) -> dict:
     """Combinatorial purged cross-validation (López de Prado, AFML ch. 12) for samples whose labels span [t0, t1],
     sorted by t0. The samples are cut into `n_groups` contiguous groups; every choice of `k` of them is one split's
@@ -122,6 +125,9 @@ def cpcv(t0, t1, n_groups: int = 6, k: int = 2, embargo: float = 0) -> dict:
     "paths": [paths x groups] split index per group}."""
     t0, t1 = np.asarray(t0), np.asarray(t1)
     n = len(t0)
+    if 1 <= k < n_groups and math.comb(n_groups, k) > MAX_SPLITS:
+        raise ValueError(f"CPCV with {n_groups} groups and {k} tested makes {math.comb(n_groups, k):,} splits "
+                         f"(at most {MAX_SPLITS}): use fewer groups or test groups")
     if not 1 <= k < n_groups <= n:
         raise ValueError(f"need 1 <= k < n_groups <= samples, got k={k}, n_groups={n_groups}, {n} samples")
     if t0.shape != t1.shape or np.any(t1 < t0) or np.any(np.diff(t0) < 0):
@@ -144,16 +150,20 @@ def cpcv(t0, t1, n_groups: int = 6, k: int = 2, embargo: float = 0) -> dict:
     return {"groups": groups, "combos": combos, "splits": splits, "paths": paths}
 
 
-def cpcv_select(returns, n_groups: int = 6, k: int = 2, embargo: int = 0) -> dict:
+def cpcv_select(returns, n_groups: int = 6, k: int = 2, embargo: int = 0, t0=None, t1=None) -> dict:
     """CPCV of the procedure "pick the trial with the best Sharpe on the training rows" over a T x N matrix of trial
     returns per row (e.g. the stat-arb trials): each split picks on its training rows, its test rows get the pick's
-    returns, and every path's returns give one out-of-sample Sharpe (per row). Rows are the samples (t0 = t1 = row).
+    returns, and every path's returns give one out-of-sample Sharpe (per row). Each row's information spans
+    [t0, t1] (default: the row itself); give the span a row's result depends on (e.g. its fold's formation and
+    trading rows) so that training rows sharing it with a test group are purged.
     Returns {"paths": [{"sharpe", "total", "returns"}], "picks": [trial per split]}."""
     r = np.asarray(returns, dtype=float)
     rows = np.arange(len(r))
-    cv = cpcv(rows, rows, n_groups, k, embargo)
+    cv = cpcv(rows if t0 is None else t0, rows if t1 is None else t1, n_groups, k, embargo)
     test_returns, picks = [], []
     for train, test in cv["splits"]:
+        if not len(train):
+            raise ValueError("a CPCV split has no training rows left after purging: use more groups or fewer tested")
         tr = r[train]
         sd = np.nanstd(tr, axis=0)
         sr = np.where(sd > 0, np.nanmean(tr, axis=0) / np.where(sd > 0, sd, 1.0), -np.inf)

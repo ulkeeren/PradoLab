@@ -571,7 +571,7 @@ def main():
     p.add_argument("--no-funding", action="store_true")
     p.add_argument("--rebalance", type=float, help="also resize the legs when one drifts this far from its weight")
     p.add_argument("--out", help="result folder (default ROOT/statarb/run-START-END-WHICH)")
-    p.add_argument("--cpcv", help="N,k: CPCV of picking the best trial on the training rows (overfit.cpcv_select)")
+    p.add_argument("--cpcv", help="N,k: CPCV of picking the best trial on the training rows (overfit.cpcv_select), e.g. 9,2")
     args = p.parse_args()
     sys.stdout.reconfigure(errors="replace")
 
@@ -661,15 +661,21 @@ def print_report(rep: dict, fmt):
 
 def print_cpcv(rep: dict, n_groups: int, k: int) -> dict:
     """CPCV of "pick the trial with the best Sharpe on the training rows": the out-of-sample Sharpe of each backtest
-    path (per row, as the report's), embargo 1% of the rows."""
+    path (per row, as the report's). Information flows forward: rows after a test group keep its positions until
+    the fold ends, and the next folds choose pairs and hedges on formation days that include it. So each test group
+    is followed by an embargo of formation + trading rows (mean over the folds). With 9 trading days use about 9
+    groups: fewer leave some splits with no training rows."""
     from .overfit import cpcv_select
-    out = cpcv_select(rep["returns"], n_groups, k, embargo=max(1, len(rep["returns"]) // 100))
+    folds = np.asarray(rep["folds"])
+    embargo = int(round(np.mean(folds[:, 1] - folds[:, 0]) + np.mean(folds[:, 2] - folds[:, 1])))
+    out = cpcv_select(rep["returns"], n_groups, k, embargo=embargo)
     names = [m["strategy"] + " " + " ".join(f"{a}={b:g}" for a, b in m["params"].items()) for m in rep["trials"]]
     sh = [p["sharpe"] for p in out["paths"]]
-    print(f"\nCPCV ({n_groups} groups, {k} tested): {len(out['picks'])} splits, {len(sh)} paths. Out-of-sample Sharpe "
-          f"per row of picking the best trial: {', '.join(f'{v:.3f}' for v in sorted(sh))}; picked: "
+    print(f"CPCV ({n_groups} groups, {k} tested, embargo {embargo} rows = formation + trading): {len(out['picks'])} "
+          f"splits, {len(sh)} paths. Out-of-sample Sharpe per row of picking the best trial: "
+          f"{', '.join(f'{v:.3f}' for v in sorted(sh))}; picked: "
           + ", ".join(f"{names[i]} x{out['picks'].count(i)}" for i in sorted(set(out["picks"]))))
-    return {"n_groups": n_groups, "k": k, "sharpe": sh, "total": [p["total"] for p in out["paths"]],
+    return {"n_groups": n_groups, "k": k, "embargo": embargo, "sharpe": sh, "total": [p["total"] for p in out["paths"]],
             "picks": out["picks"]}
 
 

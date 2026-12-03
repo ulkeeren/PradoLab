@@ -1,5 +1,8 @@
 """Settings of one training run, with a one-line explanation each (the UI shows them next to the inputs)."""
+import math
 from dataclasses import dataclass
+
+from ..backtest.overfit import MAX_SPLITS
 
 from .features import LOOKBACK
 from .weights import MODES as WEIGHTS
@@ -96,6 +99,9 @@ def resolve(req: dict) -> dict:
             out[k] = req[k]
     if out["cpcv_groups"] and not 1 <= out["cpcv_k"] < out["cpcv_groups"]:
         raise ValueError(f"CPCV needs 1 <= cpcv_k < cpcv_groups, got {out['cpcv_k']} of {out['cpcv_groups']}")
+    if out["cpcv_groups"] and math.comb(out["cpcv_groups"], out["cpcv_k"]) > MAX_SPLITS:
+        raise ValueError(f"CPCV {out['cpcv_groups']} groups, {out['cpcv_k']} tested: "
+                         f"{math.comb(out['cpcv_groups'], out['cpcv_k']):,} splits, at most {MAX_SPLITS}")
     out["weights"] = req.get("weights") or "none"
     if out["weights"] not in WEIGHTS:
         raise ValueError(f"weights must be one of {WEIGHTS}, got {out['weights']!r}")
