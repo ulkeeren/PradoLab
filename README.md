@@ -400,19 +400,20 @@ threshold h, then restarts that side. A slow drift fires as surely as one jump; 
 - The classifier labels only event bars (triple barrier as before); its strategy check then holds each event's bet
   until its barrier, overlapping bets averaged, instead of re-deciding every bar. In meta-labeling a bet is a CUSUM
   event of the instrument's own series (close or ETF value) while the primary holds a position, with its side.
-- Sampling is a choice: runs with different samplings share the DSR family of their data, and one command's runs
-  get a PBO on the bars they all span. Their log losses come from different sample sets, so compare them on a
-  common set: the event bars both predicted (out of fold for development, the holdout's event bars).
+- Sampling is a choice: runs with different samplings share the DSR family of their data. `train --sampling
+  every,cusum_vol` trains one run per sampling and, since their log losses come from different sample sets, scores
+  all of them on the event bars every run predicted (out of fold and on the holdout), logged as `common_*`.
 
-Real data (BTCUSDT dollar bars 9-30 Nov, xgboost defaults, 20-bar labels, `cusum_k` 2; Dec 2026): 3,915 CUSUM
-events in 17,973 bars (22%).
+Real data, from `train --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end
+2026-11-30 --sampling every,cusum_vol -s cusum_k=2` (xgboost defaults, 20-bar labels; Dec 2026): 3,915 CUSUM events
+in 17,973 bars (22%).
 - Classifier, scored on the same samples (the 3,401 development and 497 holdout event bars both runs predicted):
   trained on every bar, log loss 0.6890 vs the base rate's 0.6913 out of fold; trained on the events only, 0.6913 vs
   0.6912. On the holdout's event bars both are worse than the base rate (0.7028 and 0.7040 vs ~0.699). Sampling the
   events did not make the predictions better: the every-bar model had 4.6x more samples to learn from.
 - What changed is the trading: holding each event's bet until its barrier trades half as often (292 vs 631 trades in
   development) and loses far less after costs (-16% vs -43%; holdout -2.6% vs -6.7%). Before costs both make money
-  (+16% and +12%). DSR 0% with 40 tries on these data; PBO across the two 0% (a stable ranking, not a profit).
+  (+16% and +12%). DSR 0% with 47 tries on these data. (PBO across two candidates says little.)
 - Meta-labeling, SMA 10/30 (label "profit"): CUSUM events while the SMA holds a position give 3,914 bets instead of
   677 entries. The primary on those bets loses -41% in development (+2.8% before costs); the meta filter keeps 277
   of them at 45.8% vs 44.3% precision and fails on the holdout (29% precision). No edge (DSR 0%, 30 trials).

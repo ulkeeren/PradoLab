@@ -270,3 +270,24 @@ def log_pbo(root, run_ids: list) -> float:
     for r in run_ids:
         tracking.log(root, r, metrics={"pbo": value})
     return value
+
+
+def log_common(root, run_ids: list, bars_kept) -> dict:
+    """Score train runs on the same samples: the bars in `bars_kept` (e.g. the CUSUM events) that every run
+    predicted, out of fold and on the holdout; logged as common_logloss / common_logloss_majority / common_auc /
+    common_n and holdout_common_* on each run, so runs with different samplings compare on one yardstick."""
+    tables = {r: tracking.load_table(root, r, "oof.parquet") for r in run_ids}
+    out = {r: {} for r in run_ids}
+    for seg, hold in (("dev", False), ("holdout", True)):
+        common = set(np.asarray(bars_kept).tolist())
+        for x in tables.values():
+            common &= set(x["bar"][x["holdout"] == hold].tolist())
+        keep = np.array(sorted(common), dtype=np.int64)
+        for r, x in tables.items():
+            m = (x["holdout"] == hold) & np.isin(x["bar"], keep)
+            sm, sb = models.scores(x["y"][m], x["p_model"][m]), models.scores(x["y"][m], x["p_majority"][m])
+            out[r][seg] = {"model": sm["logloss"], "majority": sb["logloss"], "auc": sm["auc"], "n": int(m.sum())}
+            pre = "common" if seg == "dev" else "holdout_common"
+            tracking.log(root, r, metrics={f"{pre}_logloss": sm["logloss"], f"{pre}_logloss_majority": sb["logloss"],
+                                           f"{pre}_auc": sm["auc"], f"{pre}_n": int(m.sum())})
+    return out

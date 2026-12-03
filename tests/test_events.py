@@ -117,3 +117,36 @@ def test_event_sampled_strategy_holds_each_bet_until_its_barrier():
     assert s["metrics"]["exposure"] > 0.8 * min(1.0, held / (ds.t1[idx].max() - ds.t0[idx][0]))
     every = config.resolve({**FAST, "max_bars": 10})
     assert train.strategy_check(bars, ds, idx, p, every)["metrics"]["exposure"] < s["metrics"]["exposure"]
+
+
+@needs_ml
+def test_one_command_compares_samplings_on_the_shared_event_bars(tmp_path, monkeypatch):
+    import sys
+
+    from test_ml import record
+
+    from tgbot.ml import tracking
+    from tgbot.ml.__main__ import main
+    record(tmp_path, n=12000)
+    args = ["tgbot.ml", "train", "--root", str(tmp_path), "--exchange", "testex", "--symbol", "BTCUSDT", "--bars",
+            "tick", "--threshold", "2", "--sampling", "every,cusum_vol", "-s", "cusum_k=1",
+            *[x for k, v in {**FAST, "max_bars": 5}.items() for x in ("-s", f"{k}={v}")]]
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    c = tracking.client(tmp_path)
+    runs = [c.get_run(r["id"]) for r in tracking.list_runs(tmp_path)]
+    assert {r.data.params["sampling"] for r in runs} == {"every", "cusum_vol"}
+    m = [r.data.metrics for r in runs]
+    for key in ("common_logloss", "common_logloss_majority", "common_n", "holdout_common_logloss", "pbo"):
+        assert all(key in x for x in m), key
+    assert m[0]["common_n"] == m[1]["common_n"] > 50 and m[0]["pbo"] == m[1]["pbo"]
+
+
+def test_cli_samplings_parse():
+    from types import SimpleNamespace
+
+    from tgbot.ml.__main__ import samplings
+    assert samplings(SimpleNamespace(sampling="every, cusum_vol", cmd="train")) == ["every", "cusum_vol"]
+    for bad in (SimpleNamespace(sampling="every,daily", cmd="train"), SimpleNamespace(sampling="every,cusum_vol", cmd="tune")):
+        with pytest.raises(SystemExit):
+            samplings(bad)

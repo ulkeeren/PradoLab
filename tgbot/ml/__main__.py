@@ -57,7 +57,7 @@ def settings(items, args) -> dict:
             raise SystemExit(f"bad -s {item!r}: expected name=value with a name from `-s help`")
         req[name.strip()] = value.strip()
     req.update(symbol=args.symbol, kind=args.bars, experiment=getattr(args, "experiment", None),
-               weights=weightings(args)[0], sampling=args.sampling)
+               weights=weightings(args)[0], sampling=samplings(args)[0])
     try:
         return config.resolve(req)
     except ValueError as e:
@@ -69,6 +69,14 @@ def weightings(args) -> list:
     bad = [w for w in out if w not in config.WEIGHTS]
     if bad or (args.cmd == "tune" and len(out) > 1):
         raise SystemExit(f"--weights takes {', '.join(config.WEIGHTS)} (tune: one of them), got {args.weights!r}")
+    return out
+
+
+def samplings(args) -> list:
+    out = [w.strip() for w in args.sampling.split(",") if w.strip()] or ["every"]
+    bad = [w for w in out if w not in config.SAMPLINGS]
+    if bad or (args.cmd != "train" and len(out) > 1):
+        raise SystemExit(f"--sampling takes {', '.join(config.SAMPLINGS)} (a list for train only), got {args.sampling!r}")
     return out
 
 
@@ -175,9 +183,10 @@ def main():
     size.add_argument("--bars-per-day", type=float, default=1000.0)
     size.add_argument("--threshold", type=float, help="explicit bar threshold (time bars: seconds)")
     data.add_argument("-s", "--set", action="append", default=[], metavar="NAME=VALUE", help="a setting; -s help")
-    data.add_argument("--sampling", default="every", choices=config.SAMPLINGS,
+    data.add_argument("--sampling", default="every",
                       help="which bars become samples (classifier) or bets (meta): every bar / the primary's entries, "
-                      "or CUSUM events (thresholds -s cusum_k=2 / -s cusum_h=0.005)")
+                      "or CUSUM events cusum_vol / cusum_fixed (-s cusum_k=2 / -s cusum_h=0.005); train takes a comma "
+                      "list and compares the runs on the event bars they all predicted")
     data.add_argument("--weights", default="none", help="sample weights (AFML ch. 4): none, uniqueness, return or "
                       "seqboot; train and meta take a comma list and run each (time decay: -s decay=0.5)")
     root = argparse.ArgumentParser(add_help=False)
@@ -293,12 +302,22 @@ def main():
     ids = []
     for model in [m.strip() for m in args.model.split(",") if m.strip()]:
         for w in weightings(args):
-            r = train.run(bars, config.resolve({**cfg, "model": model, "weights": w}), args.root, info, market, show)
-            print_run(r, details=True)
-            ids.append(r["id"])
+            for smp in samplings(args):
+                r = train.run(bars, config.resolve({**cfg, "model": model, "weights": w, "sampling": smp}), args.root,
+                              info, market, show)
+                print_run(r, details=True)
+                ids.append(r["id"])
     if len(ids) > 1:
         print(f"\nPBO across these {len(ids)} runs' out-of-fold returns: {pct(train.log_pbo(args.root, ids))} "
               f"(logged on each run); their DSR counts every run on these data, see `runs`.")
+    ev = [m for m in samplings(args) if m != "every"]
+    if len(ids) > 1 and ev:
+        from .events import sample
+        common = train.log_common(args.root, ids, sample(bars.close, {**cfg, "sampling": ev[0]}))
+        print(f"common yardstick: log loss on the {ev[0]} event bars every run predicted (logged as common_*):")
+        for rid, x in common.items():
+            print(f"  {rid}  out of fold {num(x['dev']['model'])} (base rate {num(x['dev']['majority'])}, n {x['dev']['n']:,})"
+                  f"  holdout {num(x['holdout']['model'])} (base rate {num(x['holdout']['majority'])}, n {x['holdout']['n']:,})")
 
 
 def panel_command(args):
