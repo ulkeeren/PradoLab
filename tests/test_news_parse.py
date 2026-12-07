@@ -7,7 +7,7 @@ pytest.importorskip("aiohttp")
 pytest.importorskip("feedparser")
 pytest.importorskip("bs4")
 
-from tgbot.news.adapters import parse_feed, parse_fomc, parse_html_list, parse_tme  # noqa: E402
+from pradolab.news.adapters import parse_feed, parse_fomc, parse_html_list, parse_tme  # noqa: E402
 
 FIX = Path(__file__).parent / "fixtures" / "news"
 
@@ -37,7 +37,7 @@ def test_atom_tcmb_turkish_dates():
 
 
 def test_entities_decoded_without_tags():
-    from tgbot.news.adapters import html_text
+    from pradolab.news.adapters import html_text
     assert html_text("Başkan Karahan&rsquo;ın &ldquo;Görünüm&rdquo; Sunumu &#39;x&#39;") == \
         "Başkan Karahan’ın “Görünüm” Sunumu 'x'"
     assert html_text("<p>a &amp; <b>b</b></p>") == "a & b"
@@ -115,7 +115,7 @@ def test_html_list_naive_time_in_source_timezone():
 
 
 def test_tcmb_ppk_decision_calendar():
-    from tgbot.news.adapters import parse_tcmb_ppk
+    from pradolab.news.adapters import parse_tcmb_ppk
     ev = parse_tcmb_ppk((FIX / "tcmb_ppk_2026.html").read_text(encoding="utf-8"), "tcmb_ppk")
     assert [e.id for e in ev] == ["tcmb-ppk-20260122", "tcmb-ppk-20261022", "tcmb-ppk-20261210"]
     jan, oct_, dec = ev
@@ -129,8 +129,8 @@ def test_tcmb_ppk_calendar_fills_year_and_emits_decision():
     import asyncio
     from datetime import datetime, timezone
 
-    from tgbot.news.adapters import Calendar
-    from tgbot.news.model import RawItem
+    from pradolab.news.adapters import Calendar
+    from pradolab.news.model import RawItem
     page = (FIX / "tcmb_ppk_2026.html").read_text(encoding="utf-8")
 
     class OneBody:

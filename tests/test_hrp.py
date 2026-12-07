@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from tgbot.backtest.hrp import METHODS, compare, hrp, linkage, method_weights, min_variance_long, portfolio
-from tgbot.backtest.statarb import walk_forward
+from pradolab.backtest.hrp import METHODS, compare, hrp, linkage, method_weights, min_variance_long, portfolio
+from pradolab.backtest.statarb import walk_forward
 
 DAY = 86_400_000
 PER_DAY = 100
@@ -93,7 +93,7 @@ def test_flat_column_gets_no_weight(method, noise):
 
 
 def test_cli_refuses_formation_under_a_day(monkeypatch, capsys):
-    from tgbot.backtest import hrp as mod
+    from pradolab.backtest import hrp as mod
     monkeypatch.setattr("sys.argv", ["hrp", "--root", "x", "--start", "2026-10-07", "--end", "2026-10-09",
                                      "--formation-days", "0.5", "--lookbacks", "0.5"])
     with pytest.raises(SystemExit):
@@ -111,8 +111,8 @@ def test_compare_runs_every_method_through_the_engine():
 
 
 def test_saved_run_is_served_to_the_ui(tmp_path):
-    from tgbot.backtest.hrp import save
-    from tgbot.ui.server import Api
+    from pradolab.backtest.hrp import save
+    from pradolab.ui.server import Api
     t, symbols, price = panel(days=4)
     rep = compare(t, symbols, price, formation_days=2, lookbacks=(2,))
     save(rep, str(tmp_path / "ml" / "hrp" / "run-x"), t, symbols, {"start": "a"})

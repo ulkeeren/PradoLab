@@ -17,7 +17,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// Byte-compatible with tgbot/record/wal.py. The WAL format is the contract between this listener and
+// Byte-compatible with pradolab/record/wal.py. The WAL format is the contract between this listener and
 // everything downstream (compaction, replay, backtest, UI), so those keep working unchanged.
 var walMagic = []byte("TGWAL1\n")
 

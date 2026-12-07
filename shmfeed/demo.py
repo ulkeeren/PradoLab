@@ -17,8 +17,8 @@ import numpy as np
 from websockets.asyncio.client import connect
 
 from shmfeed.ring import FLAG_BUYER_MAKER, Reader, Ring
-from tgbot.feed import WS_BASE
-from tgbot.symbols import clock_offset_ms
+from pradolab.feed import WS_BASE
+from pradolab.symbols import clock_offset_ms
 
 
 def stream_url(symbols: list[str]) -> str:

@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// Port of tgbot/symbols.py and tgbot/record/meta.py: same universe, same thresholds files.
+// Port of pradolab/symbols.py and pradolab/record/meta.py: same universe, same thresholds files.
 
 const rest = "https://fapi.binance.com"
 
@@ -190,7 +190,7 @@ func nonNil(s []string) []string {
 	return s
 }
 
-// planRefresh is tgbot/refresh.py: a symbol counts as removed only after `grace` refreshes in a row without it,
+// planRefresh is pradolab/refresh.py: a symbol counts as removed only after `grace` refreshes in a row without it,
 // so one flaky REST answer cannot drop a live symbol.
 func planRefresh(tracked, fresh map[string]bool, absent map[string]int, grace int) (added, removed []string, next map[string]int) {
 	next = map[string]int{}

@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from tgbot.backtest.overfit import deflate_all, deflated_sharpe, expected_max_sharpe, psr, purged_kfold, pbo
+from pradolab.backtest.overfit import deflate_all, deflated_sharpe, expected_max_sharpe, psr, purged_kfold, pbo
 
 
 def test_dsr_matches_the_paper_example():

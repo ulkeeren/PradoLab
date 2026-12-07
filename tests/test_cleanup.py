@@ -1,7 +1,7 @@
 import os
 
-from tgbot.record.store import cleanup_wal, compact_closed, segment_path, segment_rows
-from tgbot.record.wal import HOUR_MS, WalWriter, wal_files
+from pradolab.record.store import cleanup_wal, compact_closed, segment_path, segment_rows
+from pradolab.record.wal import HOUR_MS, WalWriter, wal_files
 
 EX = "testex"
 T0 = 1_700_000_000_000 // HOUR_MS * HOUR_MS

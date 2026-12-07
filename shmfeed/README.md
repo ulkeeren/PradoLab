@@ -1,7 +1,7 @@
 # shmfeed: shared-memory trade feed prototype (TG-12)
 
 A learning prototype for the transport, and the first step toward moving CPU-heavy work out of Python.
-Production (`tgbot/`, `gofeed/`, the WAL) does not import or use it.
+Production (`pradolab/`, `gofeed/`, the WAL) does not import or use it.
 
 ```
 websocket (asyncio, 1 conn) ──write──► [ ring in shared memory ] ◄──read── consumer process 1
@@ -130,7 +130,7 @@ Waking up is a cost you choose:
 - *Ring*: never blocks and never grows. It overwrites the oldest data, and a lapped reader finds out through the
   sequence numbers (`lost`) instead of getting garbage.
 
-That fits market data: a consumer that fell behind should know it lost data and resynchronize (in TGBot's case,
+That fits market data: a consumer that fell behind should know it lost data and resynchronize (in PradoLab's case,
 from the WAL), not slow down the feed for everyone. If you really need back-pressure, each reader publishes its
 position in shared memory and the writer waits for the slowest one (the LMAX Disruptor design). Then one stuck
 reader stalls everybody.
@@ -160,5 +160,5 @@ The user's prototype in the main checkout was read but not changed:
 - `register_endpoints` looped over `self.symbols_[0]`, so for several symbols it subscribed to the *letters of the first
   symbol*. `stream_url()` loops over the list.
 - For one symbol it used `/ws/...`, whose messages are the bare event with no `"data"` wrapper, so `["data"]` raised
-  `KeyError`. `stream_url()` always uses the combined `/stream?streams=` endpoint (as `tgbot/feed.py` does), and
+  `KeyError`. `stream_url()` always uses the combined `/stream?streams=` endpoint (as `pradolab/feed.py` does), and
   `unwrap()` accepts both shapes anyway. Both cases are tested, and both were run live.

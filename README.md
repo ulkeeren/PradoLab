@@ -97,13 +97,13 @@ worker threads (N, each owns a fixed set of symbols, builds bars)
 sink thread (batched) -> log | TimescaleDB
 ```
 
-- `tgbot/bars.py` – pure bar builders (reference implementation, unit tested)
-- `tgbot/feed.py` – websocket shards, reconnect with backoff, feed-lag stats
-- `tgbot/workers.py` – per-symbol state, agg-trade-id gap detection (drops partial bars after lost trades)
-- `tgbot/symbols.py` – universe + thresholds from 24h stats (`volume / bars_per_day`)
-- `tgbot/sink.py` – log / TimescaleDB sink
-- `tgbot/record/` – append-only WAL for raw trades (row-oriented, zstd frames) and hourly Parquet segments
-- `tgbot/replay/` – replays recorded trades into the same worker queues as the live feed (deterministic order)
+- `pradolab/bars.py` – pure bar builders (reference implementation, unit tested)
+- `pradolab/feed.py` – websocket shards, reconnect with backoff, feed-lag stats
+- `pradolab/workers.py` – per-symbol state, agg-trade-id gap detection (drops partial bars after lost trades)
+- `pradolab/symbols.py` – universe + thresholds from 24h stats (`volume / bars_per_day`)
+- `pradolab/sink.py` – log / TimescaleDB sink
+- `pradolab/record/` – append-only WAL for raw trades (row-oriented, zstd frames) and hourly Parquet segments
+- `pradolab/replay/` – replays recorded trades into the same worker queues as the live feed (deterministic order)
 - `stress/` – shm capacity, CPU scaling and live ramp tests; `research/` – exchange survey and storage probe; `docs/` – decisions
 - `shmfeed/` – shared-memory ring buffer prototype (not used by production): seqlock ring, benchmark vs Queue/Pipe, live demo; see [shmfeed/README.md](shmfeed/README.md)
 
@@ -112,15 +112,15 @@ sink thread (batched) -> log | TimescaleDB
 ```bash
 pip install -r requirements.txt
 python -m pytest
-python -m tgbot --top 50                 # log bars for the 50 most liquid symbols
-python -m tgbot --quiet-bars             # whole universe, only the 10s monitor line
+python -m pradolab --top 50                 # log bars for the 50 most liquid symbols
+python -m pradolab --quiet-bars             # whole universe, only the 10s monitor line
 ```
 
 With the DB (`DB_PASSWORD` required; `DB_HOST/PORT/USER/NAME` optional):
 
 ```bash
 docker compose up -d timescaledb
-python -m tgbot --db
+python -m pradolab --db
 ```
 
 Thresholds are computed once at startup; restart to refresh them.
@@ -136,18 +136,18 @@ E[T], clamped to 0.1-10x the initial one; on real data it often drifts to a boun
 ## Charts and backtests
 
 ```bash
-python -m tgbot.ui --root E:\tgdata --open          # http://127.0.0.1:8050: bar charts, strategies, backtests
-python -m tgbot.backtest --list                    # strategies and their parameters
-python -m tgbot.backtest --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --strategy sma_cross -p fast=10 -p slow=40
-python -m tgbot.backtest --root E:\tgdata --symbol BTCUSDT --strategy rsi -p n=7,14 -p lower=20,30   # grid, sorted by Sharpe
-python -m tgbot.backtest --root E:\tgdata --symbol all --strategy ema_cross                         # every recorded symbol
+python -m pradolab.ui --root E:\tgdata --open          # http://127.0.0.1:8050: bar charts, strategies, backtests
+python -m pradolab.backtest --list                    # strategies and their parameters
+python -m pradolab.backtest --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --strategy sma_cross -p fast=10 -p slow=40
+python -m pradolab.backtest --root E:\tgdata --symbol BTCUSDT --strategy rsi -p n=7,14 -p lower=20,30   # grid, sorted by Sharpe
+python -m pradolab.backtest --root E:\tgdata --symbol all --strategy ema_cross                         # every recorded symbol
 ```
 
-- `tgbot/backtest/data.py` – recorded trades -> the live bar builders (plus time bars), one pass per hour for all symbols
-- `tgbot/backtest/strategies.py` – SMA/EMA crossover, MACD, Donchian breakout (trend); Bollinger, RSI, z-score
+- `pradolab/backtest/data.py` – recorded trades -> the live bar builders (plus time bars), one pass per hour for all symbols
+- `pradolab/backtest/strategies.py` – SMA/EMA crossover, MACD, Donchian breakout (trend); Bollinger, RSI, z-score
   (mean reversion). A strategy returns a target position per bar; tests re-run each one on truncated bars to prove it
   never looks ahead.
-- `tgbot/backtest/engine.py` – fills a signal at the next bar's open, fee and slippage per fill, flips as two trades,
+- `pradolab/backtest/engine.py` – fills a signal at the next bar's open, fee and slippage per fill, flips as two trades,
   funding at every settlement, liquidation at Binance's maintenance margin (cross or isolated, on the mark price),
   position limits of the leverage tier. `scan.py` runs one strategy on every symbol.
 - Bar size is an explicit threshold or a bars-per-day target; the target is derived from the selected range itself
@@ -155,12 +155,12 @@ python -m tgbot.backtest --root E:\tgdata --symbol all --strategy ema_cross     
 - The UI is a stdlib server bound to 127.0.0.1; the chart library (lightweight-charts) loads from unpkg.
 
 Funding and liquidation need Binance's funding settlements, 1-minute mark prices and maintenance-margin brackets for
-the backtested range (`tgbot/record/futures.py`; stored under `<root>/futures/`, reruns only fetch what is missing):
+the backtested range (`pradolab/record/futures.py`; stored under `<root>/futures/`, reruns only fetch what is missing):
 
 ```bash
-python -m tgbot.record futures --root E:\tgdata                                  # the recording's range and symbols
-python -m tgbot.record futures --root E:\tgdata --exchange binance_futures_hist  # the imported history
-python -m tgbot.backtest --root E:\tgdata --symbol all --strategy ema_cross --leverage 10 --size 0.2 --margin isolated
+python -m pradolab.record futures --root E:\tgdata                                  # the recording's range and symbols
+python -m pradolab.record futures --root E:\tgdata --exchange binance_futures_hist  # the imported history
+python -m pradolab.backtest --root E:\tgdata --symbol all --strategy ema_cross --leverage 10 --size 0.2 --margin isolated
 ```
 
 Without that data funding is left out, liquidations are checked on trade prices with a 2.5% maintenance rate, and
@@ -168,7 +168,7 @@ the output says so. "Before costs" in the results adds fees, slippage, funding a
 
 ### Multi-leg backtests (pairs, baskets)
 
-`tgbot/backtest/multileg.py` backtests several symbols in one account: `backtest_legs(t, symbols, price, weights)`
+`pradolab/backtest/multileg.py` backtests several symbols in one account: `backtest_legs(t, symbols, price, weights)`
 takes an aligned panel (`price[T x N]`, NaN while a symbol is not tradable) and target weights per grid point (share
 of equity used as margin per leg, sign = side, a row's |weights| add up to at most 1). Results: equity, per-leg PnL,
 gross/net exposure, turnover, fees, funding and the one-run PSR (deflate across trials in the caller).
@@ -197,7 +197,7 @@ gross/net exposure, turnover, fees, funding and the one-run PSR (deflate across 
   happens earlier, just after the previous close (a known, small inconsistency).
 
 ```bash
-python -m tgbot.backtest.multileg --root E:\tgdata --long ETHUSDT --short BTCUSDT --start 2026-10-07 --end 2026-10-18 --leverage 10 --margin isolated
+python -m pradolab.backtest.multileg --root E:\tgdata --long ETHUSDT --short BTCUSDT --start 2026-10-07 --end 2026-10-18 --leverage 10 --margin isolated
 ```
 
 That demo holds long ETH / short BTC (equal notional) on a 1-minute grid built from time bars (demo only; the real
@@ -210,13 +210,13 @@ Three hours of recordings are too little for most strategies. Binance publishes 
 them into `exchange=binance_futures_hist` (same layout, checked against the published SHA-256, about 15 MB/day for BTC):
 
 ```bash
-python -m tgbot.record vision --root E:\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-09-01 --end 2026-10-01
-python -m tgbot.backtest --root E:\tgdata --exchange binance_futures_hist --symbol BTCUSDT --strategy donchian
+python -m pradolab.record vision --root E:\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-09-01 --end 2026-10-01
+python -m pradolab.backtest --root E:\tgdata --exchange binance_futures_hist --symbol BTCUSDT --strategy donchian
 ```
 
 ### Years of history (backfill)
 
-`tgbot/record/backfill.py` fills the research lab with years of data from data.binance.vision, delisted symbols
+`pradolab/record/backfill.py` fills the research lab with years of data from data.binance.vision, delisted symbols
 included (it lists every symbol Vision has, not today's exchangeInfo):
 
 - funding: every settlement since Sep 2019 (REST, all symbols in one paged call) -> `futures/.../funding.parquet`;
@@ -229,14 +229,14 @@ included (it lists every symbol Vision has, not today's exchangeInfo):
   the current month.
 
 ```bash
-pythonw -m tgbot.record backfill --root E:\tgdata --log-file E:\tgdata\logs\backfill.log   # detached, resumable
+pythonw -m pradolab.record backfill --root E:\tgdata --log-file E:\tgdata\logs\backfill.log   # detached, resumable
 echo stop > E:\tgdata\meta\backfill.stop     # clean stop at the next chunk; start the same command to resume
-python -m tgbot.record coverage --root E:\tgdata --symbols BTCUSDT,ETHUSDT   # first/last/missing days, disk use
-python -m tgbot.record qc --root E:\tgdata   # live recording vs Binance's history on the days both have
+python -m pradolab.record coverage --root E:\tgdata --symbols BTCUSDT,ETHUSDT   # first/last/missing days, disk use
+python -m pradolab.record qc --root E:\tgdata   # live recording vs Binance's history on the days both have
 ```
 
 - It protects the live recorder: all downloads share one token bucket (`--rate-mbit 20`), the process runs at below
-  normal priority, and it pauses while the recorder's newest `logs/tgbot-*.log` line shows feed lag p99 above 2 s or
+  normal priority, and it pauses while the recorder's newest `logs/pradolab-*.log` line shows feed lag p99 above 2 s or
   more gaps or reconnects than the last reading, resuming after 3 quiet minutes. Every pause is logged.
 - The average rate alone is not enough: with Windows' autotuned TCP windows, six parallel downloads at 20 Mbit/s on
   average still arrived in line-rate bursts and pushed the recorder's feed lag p99 to 4-7 s. Each download connection
@@ -256,7 +256,7 @@ python -m tgbot.record qc --root E:\tgdata   # live recording vs Binance's histo
   that still cannot be read is replaced, and the months it held for other symbols are imported again. Mark months
   that Vision never published (40 days after they ended) are not asked for again (`mark_missing` in the state).
 - A stale stats line pauses it too while `control/status-*.json` says the recorder runs. It also takes a margin
-  bracket snapshot (public endpoint, no API key). `tgbot.replay` refuses a `+` exchange: replay reads one source.
+  bracket snapshot (public endpoint, no API key). `pradolab.replay` refuses a `+` exchange: replay reads one source.
 
 Live and history as one: use the exchange `binance_futures+binance_futures_hist` (the UI lists it when both exist).
 Per symbol and hour it takes every trade once by agg_id; where both sources have a trade the live row wins (the first
@@ -286,27 +286,27 @@ Then start the UI from the venv and open the ML tab (the global Python still ser
 build datasets):
 
 ```powershell
-.venv\Scripts\python -m tgbot.ui --root E:\tgdata --open
+.venv\Scripts\python -m pradolab.ui --root E:\tgdata --open
 .venv\Scripts\python -m pytest -q
 ```
 
 The same from the command line (runs are tracked in MLflow, studies in Optuna, both under `<root>\ml\`):
 
 ```bash
-python -m tgbot.ml dataset --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30
-python -m tgbot.ml train   --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --model xgboost,lightgbm -s max_depth=3
-python -m tgbot.ml tune    --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --model xgboost --trials 30
-python -m tgbot.ml runs --root E:\tgdata
-python -m tgbot.ml show --root E:\tgdata <run_id>
-python -m tgbot.ml register --root E:\tgdata <run_id> --alias champion
-python -m tgbot.ml train ... -s help          # every setting with its explanation
+python -m pradolab.ml dataset --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30
+python -m pradolab.ml train   --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --model xgboost,lightgbm -s max_depth=3
+python -m pradolab.ml tune    --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --model xgboost --trials 30
+python -m pradolab.ml runs --root E:\tgdata
+python -m pradolab.ml show --root E:\tgdata <run_id>
+python -m pradolab.ml register --root E:\tgdata <run_id> --alias champion
+python -m pradolab.ml train ... -s help          # every setting with its explanation
 ```
 
 MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and the ML tab links to them:
 
 ```powershell
-.venv\Scripts\python -m tgbot.ml mlflow-ui --root E:\tgdata      # http://127.0.0.1:5000
-.venv\Scripts\python -m tgbot.ml dashboard --root E:\tgdata      # http://127.0.0.1:8080
+.venv\Scripts\python -m pradolab.ml mlflow-ui --root E:\tgdata      # http://127.0.0.1:5000
+.venv\Scripts\python -m pradolab.ml dashboard --root E:\tgdata      # http://127.0.0.1:8080
 ```
 
 - **MLflow** keeps every run: its settings (params), where the data came from (tags: symbol, bars, range, git commit,
@@ -316,7 +316,7 @@ MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and th
   One experiment per topic or study. Logging is explicit (no autolog). The **Model Registry** keeps chosen models
   under a name with versions and aliases: `register` (or the button on a run in the ML tab) points `@champion` at a
   run's model, and `mlflow.xgboost.load_model("models:/<name>@champion")` loads whichever version holds the alias.
-- **Optuna** searches hyperparameters (`tgbot/ml/tune.py`, search space per model in `SPACE`). TPE (fixed seed)
+- **Optuna** searches hyperparameters (`pradolab/ml/tune.py`, search space per model in `SPACE`). TPE (fixed seed)
   proposes settings, the objective is the mean purged-CV log loss and the holdout is never seen during the search.
   After each fold a trial reports its running mean, and the MedianPruner stops trials that are worse than the median
   of earlier ones. The study lives in `<root>\ml\optuna.db`, so running `tune` again with the same `--study` resumes
@@ -327,7 +327,7 @@ MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and th
   across all trials' out-of-fold returns. The dashboard shows the optimisation history, parameter importance and
   slices; the ML tab does not redraw them.
 
-- `tgbot/ml/features.py` – 16 causal features (returns, volatility, flow, aggressor imbalance, bar speed, distance from
+- `pradolab/ml/features.py` – 16 causal features (returns, volatility, flow, aggressor imbalance, bar speed, distance from
   moving averages, RSI, stochastic); a test rewrites future bars and checks that no past feature changes.
 - `labels.py` – triple-barrier labels (AFML ch. 3): profit take / stop loss in units of rolling volatility over the
   horizon, vertical barrier in bars; label 1 = the price went up first. Each label keeps its window [t0, t1].
@@ -338,7 +338,7 @@ MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and th
 - `train.py` – per fold: the boosted model against a majority-class and a logistic-regression baseline (log loss, AUC,
   Brier, accuracy), TreeSHAP (the libraries' own `pred_contribs`/`pred_contrib`), gain and permutation importance on
   the test block, learning curves. Then a final model on all development samples, scored once on the holdout, and a
-  strategy check: the predictions as long / short / flat through `tgbot/backtest/engine.py` with fees, slippage and
+  strategy check: the predictions as long / short / flat through `pradolab/backtest/engine.py` with fees, slippage and
   funding. Its Deflated Sharpe counts every model tried on the same data and labels (train runs and study trials,
   grouped by a data fingerprint, not by experiment name); the holdout's DSR counts every look at that holdout,
   meta-labeling trials on the same bars and holdout window included.
@@ -350,15 +350,15 @@ MLflow and Optuna each have their own web UI; both bind to 127.0.0.1 only and th
   127.0.0.1/localhost on its port, from its own page, and POSTs only as JSON (no cross-site or DNS-rebinding calls). Not in this version: sample weights by label
   uniqueness and a CUSUM event filter (AFML ch. 3-4) would sharpen the labels. Meta-labeling has its own section below.
 
-### Sample weights and the sequential bootstrap (`tgbot/ml/weights.py`, AFML ch. 4)
+### Sample weights and the sequential bootstrap (`pradolab/ml/weights.py`, AFML ch. 4)
 
 Triple-barrier labels overlap: a label decided at bar t0 and ended at t1 is built from bars t0+1 .. t1, and its
 neighbours use many of the same bars. Without weights the model sees one price move several times, grows
 overconfident, and CV scores come out optimistic.
 
 ```powershell
-.venv\Scripts\python -m tgbot.ml train --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --weights none,uniqueness,return,seqboot
-.venv\Scripts\python -m tgbot.ml meta  --root E:\tgdata --symbol BTCUSDT ... --primary sma_cross --weights none,uniqueness -s decay=0.5
+.venv\Scripts\python -m pradolab.ml train --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --weights none,uniqueness,return,seqboot
+.venv\Scripts\python -m pradolab.ml meta  --root E:\tgdata --symbol BTCUSDT ... --primary sma_cross --weights none,uniqueness -s decay=0.5
 ```
 
 - Concurrency c_t = labels using bar t. Average uniqueness of a label = mean of 1/c_t over its bars (1 = it shares
@@ -401,15 +401,15 @@ common yardsticks (lower is better; majority = the base rate, trained with the r
   unweighted, but its log loss by uniqueness is still above the base rate's (0.6913 vs 0.6897) and the holdout is
   worse (10 bets taken, 30% precision vs 29 bets, 55%).
 
-### Event sampling: the CUSUM filter (`tgbot/ml/events.py`, AFML 2.5.2.1)
+### Event sampling: the CUSUM filter (`pradolab/ml/events.py`, AFML 2.5.2.1)
 
 Asking the model about every bar mostly asks about quiet, nearly identical bars. The symmetric CUSUM filter sums the
 bar log returns both ways (S+ = max(0, S+ + r), S- = min(0, S- + r)) and fires an event when one side passes the
 threshold h, then restarts that side. A slow drift fires as surely as one jump; back-and-forth noise never adds up.
 
 ```powershell
-.venv\Scripts\python -m tgbot.ml train --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --sampling cusum_vol -s cusum_k=2
-.venv\Scripts\python -m tgbot.ml meta  --root E:\tgdata --symbol BTCUSDT ... --primary sma_cross --sampling cusum_vol
+.venv\Scripts\python -m pradolab.ml train --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --sampling cusum_vol -s cusum_k=2
+.venv\Scripts\python -m pradolab.ml meta  --root E:\tgdata --symbol BTCUSDT ... --primary sma_cross --sampling cusum_vol
 ```
 
 - `--sampling every` (default): every bar is a sample; in meta-labeling every entry or flip of the primary is a bet.
@@ -437,15 +437,15 @@ in 17,973 bars (22%).
   677 entries. The primary on those bets loses -41% in development (+2.8% before costs); the meta filter keeps 277
   of them at 45.8% vs 44.3% precision and fails on the holdout (29% precision). No edge (DSR 0%, 30 trials).
 
-### Fractional differencing (`tgbot/ml/fracdiff.py`, AFML ch. 5)
+### Fractional differencing (`pradolab/ml/fracdiff.py`, AFML ch. 5)
 
 Prices are not stationary; returns (d = 1) are, but they forget the price level. Differencing by a fraction d keeps
 part of the memory: x~_t = sum_k w_k x_{t-k} with w_0 = 1, w_k = -w_{k-1} (d - k + 1) / k (for d = 0.4: 1, -0.4,
 -0.12, -0.064, ...). FFD keeps the weights down to 1e-4, so every value uses the same fixed window of past prices.
 
 ```powershell
-.venv\Scripts\python -m tgbot.ml fracdiff --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30
-.venv\Scripts\python -m tgbot.ml train    --root E:\tgdata --symbol BTCUSDT ... -s ffd_d=0.2
+.venv\Scripts\python -m pradolab.ml fracdiff --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30
+.venv\Scripts\python -m pradolab.ml train    --root E:\tgdata --symbol BTCUSDT ... -s ffd_d=0.2
 ```
 
 - `fracdiff` walks d up a grid (0.05) on the bars before the holdout and stops at the smallest d whose FFD of the log
@@ -464,7 +464,7 @@ Real data (BTCUSDT dollar bars 9-30 Nov, the 15,690 bars before the holdout): d 
   -20% vs -43%). DSR 0% (42 tries on these data); PBO across the two runs 8%. Worth re-testing on the multi-year
   history before trusting it.
 
-### Combinatorial purged CV (`tgbot/backtest/overfit.py`, AFML ch. 12)
+### Combinatorial purged CV (`pradolab/backtest/overfit.py`, AFML ch. 12)
 
 Walk-forward tests one history: one ordering of train and test blocks, one Sharpe ratio, lucky or not. CPCV cuts
 the samples into N groups and tests every choice of k of them (C(N, k) splits), training on the rest with purging
@@ -473,8 +473,8 @@ every group rebuilds C(N-1, k-1) complete backtest paths, each testing every sam
 Sharpe ratios instead of one number. N = 6, k = 2: 15 splits, 5 paths.
 
 ```powershell
-.venv\Scripts\python -m tgbot.ml train --root E:\tgdata --symbol BTCUSDT ... -s cpcv_groups=6 -s cpcv_k=2
-.venv\Scripts\python -m tgbot.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2026-10-18 --top 40 --cpcv 9,2
+.venv\Scripts\python -m pradolab.ml train --root E:\tgdata --symbol BTCUSDT ... -s cpcv_groups=6 -s cpcv_k=2
+.venv\Scripts\python -m pradolab.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2026-10-18 --top 40 --cpcv 9,2
 ```
 
 - ML (`train.cpcv_paths`): a model per split on the development samples, then per path its out-of-sample log loss,
@@ -498,7 +498,7 @@ Real data (N = 6, k = 2: 15 splits, 5 paths):
   the same PCA trial (k = 3, entry 1.25) in 19 of 36 splits: the pre-cost edge holds on every path, costs remove it
   on every path.
 
-### Microstructure features (`tgbot/ml/micro.py`, AFML ch. 19)
+### Microstructure features (`pradolab/ml/micro.py`, AFML ch. 19)
 
 Every recorded trade says whether the buyer or the seller crossed the spread. `-s micro_window=w` (0 = off, at most
 100) adds five rolling estimates over the last w bars to the classifier's features:
@@ -524,17 +524,17 @@ do not rank them. `vpin` is VPIN only on dollar bars like these.
 ## Cross-sectional panel (common dollar-bar clock)
 
 Beta, correlation and stat-arb need every symbol's price at the same instants. Each symbol's own bars close at their
-own times, so `tgbot/backtest/panel.py` puts all symbols on one clock: a bar closes when the summed dollar volume of
+own times, so `pradolab/backtest/panel.py` puts all symbols on one clock: a bar closes when the summed dollar volume of
 the chosen symbols crosses the next multiple of the threshold (the live dollar bars' carry rule, at millisecond
 resolution). At each close every symbol gets its previous-tick price, its last trade at or before the close.
 
 ```bash
-python -m tgbot.backtest.panel --root E:\tgdata --start 2026-11-30 --top 50 --bars-per-day 1000 --save
-python -m tgbot.backtest.panel --root E:\tgdata --start 2026-11-30T00:00 --end 2026-12-01 --symbols BTCUSDT,ETHUSDT,SOLUSDT --threshold 5e7
+python -m pradolab.backtest.panel --root E:\tgdata --start 2026-11-30 --top 50 --bars-per-day 1000 --save
+python -m pradolab.backtest.panel --root E:\tgdata --start 2026-11-30T00:00 --end 2026-12-01 --symbols BTCUSDT,ETHUSDT,SOLUSDT --threshold 5e7
 ```
 
 ```python
-from tgbot.backtest.panel import Panel, build_panel, corr
+from pradolab.backtest.panel import Panel, build_panel, corr
 p = build_panel(root, "binance_futures", None, start_ms, end_ms, top=50, bars_per_day=1000)  # or Panel.load(path)
 p.t_close    # [T] int64 ms          p.symbols    # [N], biggest dollar volume first
 p.price      # [T, N] float64, NaN before a symbol's first trade
@@ -561,10 +561,10 @@ corr(p.returns, complete=True)  # only rows where every symbol exists: positive 
 - The UI endpoint runs on the recorder's machine, so it takes at most 31 days and 10 million T x N cells and builds
   one panel at a time.
 
-### Stat-arb: pairs and PCA residuals (`tgbot/backtest/statarb.py`)
+### Stat-arb: pairs and PCA residuals (`pradolab/backtest/statarb.py`)
 
 ```bash
-python -m tgbot.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2026-10-18 --top 40   # or pairs / pca
+python -m pradolab.backtest.statarb all --root E:\tgdata --start 2026-10-07 --end 2026-10-18 --top 40   # or pairs / pca
 ```
 
 - Panel: built one UTC day at a time (cached in `ROOT/statarb/panel/<exchange>/`). The universe (top N by dollar volume) and
@@ -639,7 +639,7 @@ The basket's beta to BTC depends on the horizon (`horizon_betas`; non-overlappin
 
 ## Meta-labeling and the ETF trick
 
-### ETF trick (`tgbot/backtest/etf.py`, AFML §2.4.1)
+### ETF trick (`pradolab/backtest/etf.py`, AFML §2.4.1)
 
 `etf(t, price, weights)` turns a multi-leg position into one total-return series: what $1 put into the basket is
 worth after every row. Models can then treat a pair or a basket like a single symbol's price.
@@ -658,17 +658,17 @@ worth after every row. Models can then treat a pair or a basket like a single sy
   look-ahead), so the two differ by the moves in between (tests/test_etf.py bounds both gaps).
 - `pair_baskets`: each TG-8 pair as a spread series ($1/(1+b) long against $b/(1+b) short, the fold's formation hedge,
   re-set to those weights at each entry as TG-8 sizes it, held in between). `residual_baskets`: each symbol's
-  factor-neutral PCA residual portfolio, re-hedged when a bet opens. Both pay funding. `python -m tgbot.ml etf` saves
+  factor-neutral PCA residual portfolio, re-hedged when a bet opens. Both pay funding. `python -m pradolab.ml etf` saves
   both as CSV under `<root>\ml\etf\`.
 
-### Meta-labeling (`tgbot/ml/meta.py`, AFML §3.6-3.7 and ch. 10)
+### Meta-labeling (`pradolab/ml/meta.py`, AFML §3.6-3.7 and ch. 10)
 
 A primary model picks the side; a second model learns which of its bets to take and how big.
 
 ```powershell
-.venv\Scripts\python -m tgbot.ml meta --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --primary sma_cross --primary zscore
-.venv\Scripts\python -m tgbot.ml meta --panel --root E:\tgdata --start 2026-10-07 --end 2026-10-18 -s max_bars=50 --primary pairs:entry=1.5 --primary pca:k=1,window=400,entry=1.25
-.venv\Scripts\python -m tgbot.ml etf --root E:\tgdata --start 2026-10-07 --end 2026-10-18
+.venv\Scripts\python -m pradolab.ml meta --root E:\tgdata --symbol BTCUSDT --bars dollar --bars-per-day 1000 --start 2026-11-09 --end 2026-11-30 --primary sma_cross --primary zscore
+.venv\Scripts\python -m pradolab.ml meta --panel --root E:\tgdata --start 2026-10-07 --end 2026-10-18 -s max_bars=50 --primary pairs:entry=1.5 --primary pca:k=1,window=400,entry=1.25
+.venv\Scripts\python -m pradolab.ml etf --root E:\tgdata --start 2026-10-07 --end 2026-10-18
 ```
 
 The ML tab has a Meta-labeling mode with the same choices, a confusion matrix of primary vs meta, the three equity
@@ -711,14 +711,14 @@ client can replace it later), filled against live public market data. No API key
 websocket subscriptions, and only for symbols with open orders or positions.
 
 ```bash
-python -m tgbot.paper serve --root E:\tgdata --balance 10000       # http://127.0.0.1:8060; --taker-bps 5 --maker-bps 2
-python -m tgbot.paper order BTCUSDT BUY 0.002                       # market
-python -m tgbot.paper order BTCUSDT SELL 0.002 --price 95000        # limit (GTC); --reduce-only on any type
-python -m tgbot.paper order BTCUSDT BUY 0.002 --callback-rate 0.5 --activation-price 58000   # trailing stop
-python -m tgbot.paper orders [--all] | positions | account | fills [--symbol BTCUSDT]
-python -m tgbot.paper cancel BTCUSDT 7
-python -m tgbot.paper leverage BTCUSDT 10                           # default 20x
-python -m tgbot.paper margin BTCUSDT isolated                       # or cross (default); only while flat
+python -m pradolab.paper serve --root E:\tgdata --balance 10000       # http://127.0.0.1:8060; --taker-bps 5 --maker-bps 2
+python -m pradolab.paper order BTCUSDT BUY 0.002                       # market
+python -m pradolab.paper order BTCUSDT SELL 0.002 --price 95000        # limit (GTC); --reduce-only on any type
+python -m pradolab.paper order BTCUSDT BUY 0.002 --callback-rate 0.5 --activation-price 58000   # trailing stop
+python -m pradolab.paper orders [--all] | positions | account | fills [--symbol BTCUSDT]
+python -m pradolab.paper cancel BTCUSDT 7
+python -m pradolab.paper leverage BTCUSDT 10                           # default 20x
+python -m pradolab.paper margin BTCUSDT isolated                       # or cross (default); only while flat
 ```
 
 - Market orders walk the live `depth20@100ms` book: the fill price is the VWAP of the levels taken, `slippage` is that
@@ -742,17 +742,17 @@ python -m tgbot.paper margin BTCUSDT isolated                       # or cross (
 
 ## Execution layer and testnet
 
-`tgbot/exec/` puts the paper server and Binance USDⓈ-M futures **testnet** behind one interface (`place`, `cancel`,
+`pradolab/exec/` puts the paper server and Binance USDⓈ-M futures **testnet** behind one interface (`place`, `cancel`,
 `order`, `open_orders`, `positions`, `account`; fills arrive on a queue). Live trading is not wired up: the client
 refuses every host except the testnet's (`demo-fapi.binance.com`, `testnet.binancefuture.com`, https only) and the
 local paper server, never follows a redirect, and keys only ever go to a testnet host.
 
 ```bash
 $env:BINANCE_TESTNET_API_KEY = "..."; $env:BINANCE_TESTNET_API_SECRET = "..."   # testnet keys only, never mainnet
-python -m tgbot.exec status                          # paper server up? testnet keys set and accepted?
-python -m tgbot.exec probe --symbol BTCUSDT          # public testnet endpoints, no keys: time, exchangeInfo, depth
-python -m tgbot.exec ladder --backend paper --root E:\tgdata --symbol BTCUSDT --sizes 0.002,0.02,0.2,1
-python -m tgbot.exec report --root E:\tgdata [--backend testnet] [--symbol ORDIUSDT] [--slippage-bps 1]
+python -m pradolab.exec status                          # paper server up? testnet keys set and accepted?
+python -m pradolab.exec probe --symbol BTCUSDT          # public testnet endpoints, no keys: time, exchangeInfo, depth
+python -m pradolab.exec ladder --backend paper --root E:\tgdata --symbol BTCUSDT --sizes 0.002,0.02,0.2,1
+python -m pradolab.exec report --root E:\tgdata [--backend testnet] [--symbol ORDIUSDT] [--slippage-bps 1]
 ```
 
 - Signed requests: HMAC-SHA256, `recvWindow` 5000, `timestamp` on the server clock (offset from `/fapi/v1/time`,
@@ -780,17 +780,17 @@ python -m tgbot.exec report --root E:\tgdata [--backend testnet] [--symbol ORDIU
   ignores the `/public`, `/market`, `/private` routes mainnet now requires, and `/private/ws/<key>` accepts any key
   without error, so only real keys can prove the user stream.
 
-## Paper loop with risk limits (`tgbot/risk/`)
+## Paper loop with risk limits (`pradolab/risk/`)
 
-A strategy from `tgbot/backtest/strategies.py` runs on its own against the paper server (or the testnet, once keys
+A strategy from `pradolab/backtest/strategies.py` runs on its own against the paper server (or the testnet, once keys
 exist): closed klines from the public market stream -> the strategy's last position -> a volatility-targeted size
--> the limits -> one market order per symbol through `tgbot/exec`.
+-> the limits -> one market order per symbol through `pradolab/exec`.
 
 ```bash
-python -m tgbot.paper serve --root E:\tgdata --port 8062
-python -m tgbot.risk run --root E:\tgdata --port 8062 --symbols BTCUSDT,ETHUSDT --strategy sma_cross --params '{"fast":3,"slow":10}' --lookback 20
-python -m tgbot.risk status --root E:\tgdata
-python -m tgbot.risk kill --root E:\tgdata          # or the Kill switch button at http://127.0.0.1:8050/loop.html
+python -m pradolab.paper serve --root E:\tgdata --port 8062
+python -m pradolab.risk run --root E:\tgdata --port 8062 --symbols BTCUSDT,ETHUSDT --strategy sma_cross --params '{"fast":3,"slow":10}' --lookback 20
+python -m pradolab.risk status --root E:\tgdata
+python -m pradolab.risk kill --root E:\tgdata          # or the Kill switch button at http://127.0.0.1:8050/loop.html
 ```
 
 - Size: `target_vol x equity / sigma` USDT per symbol, sigma = std of the last `--lookback` bar log returns,
@@ -817,9 +817,9 @@ python -m tgbot.risk kill --root E:\tgdata          # or the Kill switch button 
 ## Record and replay
 
 ```bash
-python -m tgbot --record C:\tgdata --tradfi --quiet-bars    # raw trades -> WAL, thresholds -> meta/
-python -m tgbot.record compact --root C:\tgdata             # closed hours -> Parquet segments
-python -m tgbot.replay --root C:\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-10-05T19:00 --end 2026-10-05T21:00 \
+python -m pradolab --record C:\tgdata --tradfi --quiet-bars    # raw trades -> WAL, thresholds -> meta/
+python -m pradolab.record compact --root C:\tgdata             # closed hours -> Parquet segments
+python -m pradolab.replay --root C:\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-10-05T19:00 --end 2026-10-05T21:00 \
        --thresholds C:\tgdata\meta\exchange=binance_futures\thresholds-<time>.json --bars tick,volume,tick_run --speed 0
 ```
 
@@ -828,11 +828,11 @@ Keep the data directory outside OneDrive. Why files and not a database server: `
 ## Running the recorder long term
 
 ```bash
-python -m tgbot.supervisor --root E:\tgdata -- --tradfi --quiet-bars      # keeps one recorder alive, restarts on crash
-python -m tgbot.ctl status --root E:\tgdata                              # heartbeat of every recorder process
-python -m tgbot.ctl reload --root E:\tgdata                              # after a code update: zero-gap handover
-python -m tgbot.ctl stop   --root E:\tgdata                              # graceful stop (flushes queues and the WAL)
-python -m tgbot.record compact --root E:\tgdata                          # closed hours (+5 min grace) -> Parquet
+python -m pradolab.supervisor --root E:\tgdata -- --tradfi --quiet-bars      # keeps one recorder alive, restarts on crash
+python -m pradolab.ctl status --root E:\tgdata                              # heartbeat of every recorder process
+python -m pradolab.ctl reload --root E:\tgdata                              # after a code update: zero-gap handover
+python -m pradolab.ctl stop   --root E:\tgdata                              # graceful stop (flushes queues and the WAL)
+python -m pradolab.record compact --root E:\tgdata                          # closed hours (+5 min grace) -> Parquet
 ```
 
 - The symbol universe is re-read every 30 min (`--refresh-min`); new listings get their own websocket connection,
@@ -854,7 +854,7 @@ honest on a drifting PC clock.
 ```bash
 cd gofeed && go test ./... && go build -o tgfeed.exe .                                   # Go 1.23+
 gofeed\tgfeed.exe --record E:\tgdata --writer-tag G --tradfi                              # standalone
-python -m tgbot.supervisor --root E:\tgdata --feed-exe gofeed\tgfeed.exe -- --tradfi      # supervised; reload works
+python -m pradolab.supervisor --root E:\tgdata --feed-exe gofeed\tgfeed.exe -- --tradfi      # supervised; reload works
 ```
 
 #### Connections and line sharing (TG-14)
@@ -923,15 +923,15 @@ experiment. So the line itself should be fixed too:
 
 ### Autostart and automatic compaction (Windows Task Scheduler)
 
-`powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1` registers `TGBot Recorder` (supervisor at logon)
-and `TGBot Compact` (hourly; closed hours + 5 min grace become Parquet; a WAL is deleted 48 h after its hour, only if
+`powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1` registers `PradoLab Recorder` (supervisor at logon)
+and `PradoLab Compact` (hourly; closed hours + 5 min grace become Parquet; a WAL is deleted 48 h after its hour, only if
 its segment reads back with the same row count). Compaction log: `E:\tgdata\logs\compact.log`. Remove with
-`Unregister-ScheduledTask -TaskName 'TGBot Recorder' -Confirm:$false` (same for `TGBot Compact`).
+`Unregister-ScheduledTask -TaskName 'PradoLab Recorder' -Confirm:$false` (same for `PradoLab Compact`).
 The tasks run while you are logged on (no admin rights needed); the machine must not sleep. `-Go` makes the recorder
 task run the Go listener. The recorder task runs at normal priority: Task Scheduler's default (below normal) let
 Windows throttle it into seconds of lag and disconnects.
 
-## News and sentiment (`tgbot/news`)
+## News and sentiment (`pradolab/news`)
 
 A separate long-running process that collects news and posts from many keyless sources, normalizes them into one
 schema, merges copies of the same story, tags topics and our symbols, scores sentiment, and serves a live stream.
@@ -952,11 +952,11 @@ Its dependencies live in a project venv, never in the global `C:\Python314` that
 ```bash
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-news.txt
-.venv\Scripts\python -m tgbot.news serve --root E:\tgdata          # http://127.0.0.1:8070 ; monitor line every 30 s
-.venv\Scripts\python -m tgbot.news sources                         # validate news_sources.toml
-.venv\Scripts\python -m tgbot.news sources --test coindesk --root E:\tgdata   # fetch one source once, print items
-.venv\Scripts\python -m tgbot.news tail --topic fed_rates          # follow the live stream in the terminal
-.venv\Scripts\python -m tgbot.news search "rate decision" --root E:\tgdata --symbol BTCUSDT
+.venv\Scripts\python -m pradolab.news serve --root E:\tgdata          # http://127.0.0.1:8070 ; monitor line every 30 s
+.venv\Scripts\python -m pradolab.news sources                         # validate news_sources.toml
+.venv\Scripts\python -m pradolab.news sources --test coindesk --root E:\tgdata   # fetch one source once, print items
+.venv\Scripts\python -m pradolab.news tail --topic fed_rates          # follow the live stream in the terminal
+.venv\Scripts\python -m pradolab.news search "rate decision" --root E:\tgdata --symbol BTCUSDT
 ```
 
 API: `GET /api/news?since&until&topic&symbol&source&q&limit` (times in UTC ms or ISO 8601, `q` is an FTS5 query),
@@ -1064,10 +1064,10 @@ Both adapters are built and unit-tested with fakes, but **not live-tested**. Cre
 `.env` (gitignored); the service reads `.env` only when an enabled source needs a variable, and never logs values.
 
 - **X:** set `X_BEARER_TOKEN`, then uncomment the `type = "x"` block and list rules (`from:federalreserve`,
-  `(FOMC OR Powell) lang:en`). Rules tagged `tgbot:<id>` are synced with X at start. The filtered stream needs a paid
+  `(FOMC OR Powell) lang:en`). Rules tagged `pradolab:<id>` are synced with X at start. The filtered stream needs a paid
   X API tier with streaming access. X is never scraped.
 - **Telegram MTProto:** create an app at my.telegram.org, set `TG_API_ID` and `TG_API_HASH`, install `telethon` into
-  the venv, run `python -m tgbot.news telegram-login --root E:\tgdata` once (it asks for the phone number, the code
+  the venv, run `python -m pradolab.news telegram-login --root E:\tgdata` once (it asks for the phone number, the code
   and the 2FA password in your terminal and saves a session file under `<root>/news/`), then uncomment the
   `type = "telegram_mtproto"` block. Posts get the same ids and URLs as `telegram_web`, so both dedupe together.
 
@@ -1097,4 +1097,4 @@ Both adapters are built and unit-tested with fakes, but **not live-tested**. Cre
 - The lexicon scorer is fast but crude (unigrams, no sarcasm or context); use it as a tag, not a signal, until it is
   checked against price moves.
 - Sources that ask for a contact User-Agent (SEC EDGAR) need `[service] user_agent` set by you; the default is the
-  generic `TGBot-news/0.1`.
+  generic `PradoLab-news/0.1`.

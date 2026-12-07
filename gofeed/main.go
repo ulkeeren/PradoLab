@@ -1,4 +1,4 @@
-// gofeed: Binance USDT-M aggTrade listener -> TGBot WAL. Drop-in replacement for `python -m tgbot --record`:
+// gofeed: Binance USDT-M aggTrade listener -> PradoLab WAL. Drop-in replacement for `python -m pradolab --record`:
 // same flags, same WAL files, same control directory (stop files, status-<pid>.json), so the supervisor, ctl,
 // compaction, replay, backtest and UI work unchanged. Bars are not built here: samplers read the recorded trades.
 package main
@@ -263,7 +263,7 @@ func validTag(t string) bool {
 	return true
 }
 
-// control is tgbot/control.py: stop files and the status heartbeat the supervisor and `tgbot.ctl` read.
+// control is pradolab/control.py: stop files and the status heartbeat the supervisor and `pradolab.ctl` read.
 type control struct {
 	dir     string
 	pid     int

@@ -5,10 +5,10 @@ import numpy as np
 import pytest
 from test_ml import FAST, ML, needs_ml, synthetic_bars
 
-from tgbot.backtest.data import DAY_MS
-from tgbot.backtest.statarb import walk_forward
-from tgbot.ml import config, dataset, meta
-from tgbot.ml.labels import LOWER, UPPER, VERTICAL
+from pradolab.backtest.data import DAY_MS
+from pradolab.backtest.statarb import walk_forward
+from pradolab.ml import config, dataset, meta
+from pradolab.ml.labels import LOWER, UPPER, VERTICAL
 
 
 # --- bet sizing, averaging, labels (numpy only) ---------------------------------------------------------------------
@@ -213,7 +213,7 @@ def test_the_holdout_bets_never_reach_the_model():
 
 @needs_ml
 def test_on_noise_meta_shows_no_edge_after_deflation_and_runs_are_logged(tmp_path):
-    from tgbot.ml import tracking
+    from pradolab.ml import tracking
     bars = synthetic_bars(6000, seed=11)
     cfg = {**config.resolve({**FAST, "max_bars": 10}), "step": 0.1}
     cfg["holdout_from"] = int(bars.t_close[int(len(bars) * 0.8)])
@@ -235,7 +235,7 @@ def test_on_noise_meta_shows_no_edge_after_deflation_and_runs_are_logged(tmp_pat
     assert tracking.list_runs(tmp_path) == []  # the classifier's run table stays as it was
     again = meta.run(prims[:1], {**cfg, "label_rule": "profit", "max_bars": 15}, tmp_path, data)
     assert again["dsr_trials"] == 9 and meta.load(tmp_path, out["id"])["dsr_trials"] == 9  # across runs and labels
-    from tgbot.ml import train
+    from pradolab.ml import train
     train.run(bars, cfg, tmp_path, {"exchange": "ex"})  # the classifier scores the same holdout once more
     assert meta.load(tmp_path, out["id"])["holdout_looks"] == 10  # 9 meta trials + 1 classifier run
     assert tracking.list_runs(tmp_path)[0]["holdout_looks"] == 10  # and the classifier counts the meta trials
@@ -266,7 +266,7 @@ def test_metalabel_api_validates_and_runs_a_job(tmp_path):
 
     from test_ml import record
 
-    from tgbot.ui.server import Api
+    from pradolab.ui.server import Api
     record(tmp_path, n=12000)
     api = Api(tmp_path)
     req = {"exchange": "testex", "symbol": "BTCUSDT", "kind": "tick", "size_mode": "threshold", "size": 2, **FAST,
