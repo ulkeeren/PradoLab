@@ -10,3 +10,4 @@ research/_probe.parquet
 graphify-out/
 gofeed/*.exe
 .venv/
+shmfeed/goproducer/*.exe
