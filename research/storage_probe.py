@@ -19,9 +19,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import zstandard as zstd
 
-from tgbot.bars import BUILDERS
-from tgbot.feed import FeedShard, FeedStats
-from tgbot.symbols import _get, clock_offset_ms, load_universe
+from pradolab.bars import BUILDERS
+from pradolab.feed import FeedShard, FeedStats
+from pradolab.symbols import _get, clock_offset_ms, load_universe
 
 
 class Collector:

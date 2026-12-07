@@ -1,11 +1,11 @@
-# Sources, topics and symbol names for the news service (python -m tgbot.news serve --root E:\tgdata).
+# Sources, topics and symbol names for the news service (python -m pradolab.news serve --root E:\tgdata).
 # Add a source by adding a [[source]] table; no code changes. Check it with:
-#   python -m tgbot.news sources --test <id>
+#   python -m pradolab.news sources --test <id>
 # Every keyless source below was fetched live before it was enabled (2026-11-30).
 # Secrets never go in this file: write ${ENV_VAR} and put the value in the environment or in .env.
 
 [service]
-user_agent = "TGBot-news/0.1"     # generic; never a person's name or email
+user_agent = "PradoLab-news/0.1"     # generic; never a person's name or email
 host_gap_s = 1.0                  # minimum gap between two requests to the same host
 dedup_window_h = 24               # same-title / near-duplicate stories merge inside this window
 near_dup_threshold = 0.6          # Jaccard similarity of the headline words
@@ -227,7 +227,7 @@ interval = 600
 
 # [[source]]
 # id = "tg_private"               # Telegram MTProto (Telethon); needs TG_API_ID, TG_API_HASH and a one-time
-# type = "telegram_mtproto"        # `python -m tgbot.news telegram-login --root E:\tgdata`
+# type = "telegram_mtproto"        # `python -m pradolab.news telegram-login --root E:\tgdata`
 # channels = ["binance_announcements", "WatcherGuru"]
 
 # [[source]]

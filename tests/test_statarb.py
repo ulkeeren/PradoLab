@@ -3,10 +3,10 @@ import math
 import numpy as np
 import pytest
 
-from tgbot.backtest.multileg import backtest_legs
-from tgbot.backtest.overfit import deflate_all, deflated_sharpe
-from tgbot.backtest.panel import Panel
-from tgbot.backtest.statarb import (
+from pradolab.backtest.multileg import backtest_legs
+from pradolab.backtest.overfit import deflate_all, deflated_sharpe
+from pradolab.backtest.panel import Panel
+from pradolab.backtest.statarb import (
     _t975, adf_t, eg_critical, fill_prices, horizon_betas, join_days, load_days, pair_candidates, pairs_weights, pca_fit, pca_scores, pca_weights, run_trials, walk_forward,
 )
 
@@ -318,7 +318,7 @@ def test_horizon_betas_separate_a_lagged_response_and_drop_gap_buckets():
 
 
 def test_load_days_takes_universe_and_clock_from_day_0_and_rebuilds_stale_cache(tmp_path, monkeypatch):
-    import tgbot.backtest.panel as panel_mod
+    import pradolab.backtest.panel as panel_mod
     calls = []
 
     def fake_build(root, exchange, symbols=None, start_ms=None, end_ms=None, top=50, threshold=None,

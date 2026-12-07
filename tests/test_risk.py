@@ -7,9 +7,9 @@ import os
 import numpy as np
 import pytest
 
-from tgbot.exec import binance as bn
-from tgbot.risk.core import Halt, Limits, check_loss, check_positions, clip_targets, vol_target_qty
-from tgbot.risk.loop import KILL, Loop, bars_from_klines
+from pradolab.exec import binance as bn
+from pradolab.risk.core import Halt, Limits, check_loss, check_positions, clip_targets, vol_target_qty
+from pradolab.risk.loop import KILL, Loop, bars_from_klines
 
 DAY = 86_400_000
 T0 = 1_780_000_000_000 // DAY * DAY + 3_600_000  # 01:00 UTC on some day
@@ -343,11 +343,11 @@ def test_bars_from_klines():
 
 
 def test_kill_cli_and_ui_write_the_file(tmp_path):
-    from tgbot.risk.__main__ import main
+    from pradolab.risk.__main__ import main
     main(["kill", "--dir", str(tmp_path), "--reason", "manual"])
     assert (tmp_path / KILL).read_text(encoding="utf-8") == "manual"
     os.remove(tmp_path / KILL)
-    from tgbot.ui.server import Api
+    from pradolab.ui.server import Api
     api = Api(str(tmp_path))
     api.loop_dir = str(tmp_path)
     assert api.loop_status() == {"state": "not started"}

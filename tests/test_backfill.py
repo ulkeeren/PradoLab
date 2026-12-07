@@ -10,15 +10,15 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pytest
 
-from tgbot.backtest.data import LoadStats, exchanges, hour_trades, iter_trades, recorded_range, recorded_symbols
-from tgbot.record import backfill
-from tgbot.record.backfill import PauseRule, Stopped, Throttle, fetch, hour_tables, parse_signal
-from tgbot.record.quality import compare, overlap_qc
-from tgbot.record.store import compact_hour, segment_path
-from tgbot.record.vision import load_manifest, write_hour
-from tgbot.record.wal import HOUR_MS, WalWriter
-from tgbot.replay.source import trade_stream
-from tgbot.ui.server import Api
+from pradolab.backtest.data import LoadStats, exchanges, hour_trades, iter_trades, recorded_range, recorded_symbols
+from pradolab.record import backfill
+from pradolab.record.backfill import PauseRule, Stopped, Throttle, fetch, hour_tables, parse_signal
+from pradolab.record.quality import compare, overlap_qc
+from pradolab.record.store import compact_hour, segment_path
+from pradolab.record.vision import load_manifest, write_hour
+from pradolab.record.wal import HOUR_MS, WalWriter
+from pradolab.replay.source import trade_stream
+from pradolab.ui.server import Api
 
 T0 = 1_700_000_000_000 // HOUR_MS * HOUR_MS  # 2023-11-14 22:00 UTC
 
@@ -49,7 +49,7 @@ def test_throttle_holds_the_average_rate_after_one_burst():
 
 # --- pause rule ----------------------------------------------------------------------------------------------------
 
-def sig(p99=150, gaps=0, reconnects=0, file="tgbot-A-1.log", queue=0):
+def sig(p99=150, gaps=0, reconnects=0, file="pradolab-A-1.log", queue=0):
     return {"file": file, "p99_ms": p99, "gaps": gaps, "reconnects": reconnects, "queue": queue}
 
 
@@ -75,12 +75,12 @@ def test_pause_rule_pauses_on_lag_gaps_and_reconnects_and_resumes_after_quiet():
     r.update(sig(gaps=3, reconnects=1), 300)
     assert not r.paused
     # a new recorder process (new log) restarts its counters at 0: a new baseline, not a reason to pause
-    assert r.update(sig(gaps=0, file="tgbot-A-2.log"), 310) is None and not r.paused
-    assert r.update(sig(gaps=1, file="tgbot-A-2.log"), 320) and r.paused
+    assert r.update(sig(gaps=0, file="pradolab-A-2.log"), 310) is None and not r.paused
+    assert r.update(sig(gaps=1, file="pradolab-A-2.log"), 320) and r.paused
     assert r.pauses == 4
     r.update(None, 400)  # no fresh recorder line: no evidence of harm, the quiet clock keeps running
     assert not r.paused
-    assert "write queue" in r.update(sig(gaps=1, file="tgbot-A-2.log", queue=6000), 410) and r.paused
+    assert "write queue" in r.update(sig(gaps=1, file="pradolab-A-2.log", queue=6000), 410) and r.paused
 
 
 def test_gate_waits_while_paused_and_stops_on_the_stop_file(tmp_path):
@@ -459,7 +459,7 @@ def test_leftover_downloads_of_finished_months_are_removed_and_counted(tmp_path)
 def test_a_stale_stats_line_pauses_while_the_recorder_is_alive(tmp_path):
     (tmp_path / "logs").mkdir()
     (tmp_path / "control").mkdir()
-    log = tmp_path / "logs" / "tgbot-A-1.log"
+    log = tmp_path / "logs" / "pradolab-A-1.log"
     log.write_text("2026/12/01 17:34:51 1569 msg/s | feed lag p50=133ms p99=150ms | queue=0 | recorded=1 failed=0 "
                    "gaps=0 reconnects=0 bad=0\n")
     old = time.time() - 600
@@ -475,8 +475,17 @@ def test_a_stale_stats_line_pauses_while_the_recorder_is_alive(tmp_path):
     assert backfill.recorder_signal(tmp_path) is None
 
 
+def test_the_recorder_log_from_before_the_rename_is_still_read(tmp_path):
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "tgbot-A-1.log").write_text(
+        "2026/12/01 17:34:51 1569 msg/s | feed lag p50=133ms p99=2500ms | queue=0 | recorded=1 failed=0 "
+        "gaps=0 reconnects=0 bad=0\n")
+    sig = backfill.recorder_signal(tmp_path)
+    assert sig["p99_ms"] == 2500 and sig["file"] == "tgbot-A-1.log"
+
+
 def test_replay_refuses_a_combined_exchange_instead_of_replaying_nothing(tmp_path):
-    with pytest.raises(ValueError, match="tgbot.backtest"):
+    with pytest.raises(ValueError, match="pradolab.backtest"):
         next(trade_stream(tmp_path, "ex+ex_hist"))
 
 

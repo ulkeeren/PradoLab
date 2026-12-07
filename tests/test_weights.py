@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from test_ml import FAST, needs_ml, synthetic_bars
 
-from tgbot.ml import config, dataset, train, weights
+from pradolab.ml import config, dataset, train, weights
 
 
 # --- AFML ch. 4 on hand-made label windows (numpy only) --------------------------------------------------------------
@@ -161,14 +161,14 @@ def test_infinite_and_grouped_returns_in_attribution():
 
 
 def test_tune_resume_check_covers_the_weights_code():
-    from tgbot.ml import tune
+    from pradolab.ml import tune
     assert "weights.py" in [p.name for p in tune.CODE]
 
 
 def test_cli_weightings():
     from types import SimpleNamespace
 
-    from tgbot.ml.__main__ import weightings
+    from pradolab.ml.__main__ import weightings
     assert weightings(SimpleNamespace(weights="none, uniqueness,seqboot", cmd="train")) == ["none", "uniqueness", "seqboot"]
     assert weightings(SimpleNamespace(weights="", cmd="meta")) == ["none"]
     for bad in (SimpleNamespace(weights="none,bogus", cmd="train"), SimpleNamespace(weights="none,return", cmd="tune")):
@@ -181,7 +181,7 @@ def test_cli_weightings():
 @needs_ml
 def test_scores_are_weighted():
     from sklearn.metrics import log_loss, roc_auc_score
-    from tgbot.ml import models
+    from pradolab.ml import models
     rng = np.random.default_rng(4)
     y, p, w = rng.integers(0, 2, 200), rng.uniform(0.05, 0.95, 200), rng.uniform(0.1, 2, 200)
     s = models.scores(y, p, w)
@@ -194,7 +194,7 @@ def test_scores_are_weighted():
 @needs_ml
 @pytest.mark.parametrize("mode", ["uniqueness", "return", "seqboot"])
 def test_weighted_cross_validation_runs_and_differs_from_unweighted(mode):
-    from tgbot.ml import train
+    from pradolab.ml import train
     bars = synthetic_bars(signal=1.5, seed=5)  # the planted signal of test_ml, 3-bar labels: uniqueness ~1/3
     base = dict(FAST)
     out = {}
@@ -218,7 +218,7 @@ def test_time_decay_trains_and_scores_end_to_end(mode, decay):
 
 @needs_ml
 def test_zero_weights_score_as_unweighted():
-    from tgbot.ml import models
+    from pradolab.ml import models
     y, p = np.array([0, 1, 1, 0]), np.array([0.2, 0.7, 0.6, 0.4])
     assert models.scores(y, p, np.zeros(4)) == models.scores(y, p)
     assert train._logloss(y, p, np.zeros(4)) == pytest.approx(train._logloss(y, p))
@@ -227,7 +227,7 @@ def test_zero_weights_score_as_unweighted():
 @needs_ml
 @pytest.mark.parametrize("mode", ["none", "uniqueness", "seqboot"])
 def test_every_run_is_scored_on_the_same_two_yardsticks(mode):
-    from tgbot.ml import models
+    from pradolab.ml import models
     ds, sp, cfg = _prepared(mode)
     out = train.cross_validate(ds, sp, cfg, explain=False)
     for f, (_, te) in zip(out["folds"], sp.folds):
@@ -251,10 +251,10 @@ def test_train_runs_log_both_yardsticks_and_the_cli_pbo(tmp_path, monkeypatch):
 
     from test_ml import record
 
-    from tgbot.ml import tracking
-    from tgbot.ml.__main__ import main
+    from pradolab.ml import tracking
+    from pradolab.ml.__main__ import main
     record(tmp_path, n=6000)
-    args = ["tgbot.ml", "train", "--root", str(tmp_path), "--exchange", "testex", "--symbol", "BTCUSDT", "--bars",
+    args = ["pradolab.ml", "train", "--root", str(tmp_path), "--exchange", "testex", "--symbol", "BTCUSDT", "--bars",
             "tick", "--threshold", "2", "--weights", "none,uniqueness", "-s", "decay=0.8",
             *[x for k, v in {**FAST, "max_bars": 5}.items() for x in ("-s", f"{k}={v}")]]
     monkeypatch.setattr(sys, "argv", args)
@@ -276,7 +276,7 @@ def test_train_runs_log_both_yardsticks_and_the_cli_pbo(tmp_path, monkeypatch):
 def test_meta_runs_several_weightings_as_trials(tmp_path):
     from test_meta import synthetic_panel
 
-    from tgbot.ml import meta
+    from pradolab.ml import meta
     pd = synthetic_panel(days=5)
     cfg = {**config.resolve({**FAST, "max_bars": 15}), "step": 0.0, "holdout_from": int(pd.t[int(len(pd.t) * 0.85)])}
     pr = meta.make_primary("pca", {"window": 200}, cfg, panel=pd)
@@ -289,7 +289,7 @@ def test_meta_runs_several_weightings_as_trials(tmp_path):
 def test_meta_weighs_bets_per_instrument(monkeypatch):
     from test_meta import synthetic_panel
 
-    from tgbot.ml import meta
+    from pradolab.ml import meta
     seen = {}
 
     class Stop(Exception):

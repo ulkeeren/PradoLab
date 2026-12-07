@@ -5,8 +5,8 @@ import pytest
 from test_meta import synthetic_panel
 from test_ml import FAST, needs_ml, synthetic_bars
 
-from tgbot.backtest.indicators import rolling_std
-from tgbot.ml import config, dataset, events, meta
+from pradolab.backtest.indicators import rolling_std
+from pradolab.ml import config, dataset, events, meta
 
 
 def closes(r):
@@ -106,7 +106,7 @@ def test_panel_primaries_bet_at_events_of_their_etf_series(kind):
 
 @needs_ml
 def test_event_sampled_strategy_holds_each_bet_until_its_barrier():
-    from tgbot.ml import train
+    from pradolab.ml import train
     bars = synthetic_bars(3000, seed=5)
     cfg = config.resolve({**FAST, "max_bars": 10, "sampling": "cusum_vol", "cusum_k": 2})
     ds, sp = dataset.prepare(bars, cfg)
@@ -125,10 +125,10 @@ def test_one_command_compares_samplings_on_the_shared_event_bars(tmp_path, monke
 
     from test_ml import record
 
-    from tgbot.ml import tracking
-    from tgbot.ml.__main__ import main
+    from pradolab.ml import tracking
+    from pradolab.ml.__main__ import main
     record(tmp_path, n=12000)
-    args = ["tgbot.ml", "train", "--root", str(tmp_path), "--exchange", "testex", "--symbol", "BTCUSDT", "--bars",
+    args = ["pradolab.ml", "train", "--root", str(tmp_path), "--exchange", "testex", "--symbol", "BTCUSDT", "--bars",
             "tick", "--threshold", "2", "--sampling", "every,cusum_vol", "-s", "cusum_k=1",
             *[x for k, v in {**FAST, "max_bars": 5}.items() for x in ("-s", f"{k}={v}")]]
     monkeypatch.setattr(sys, "argv", args)
@@ -145,7 +145,7 @@ def test_one_command_compares_samplings_on_the_shared_event_bars(tmp_path, monke
 def test_cli_samplings_parse():
     from types import SimpleNamespace
 
-    from tgbot.ml.__main__ import samplings
+    from pradolab.ml.__main__ import samplings
     assert samplings(SimpleNamespace(sampling="every, cusum_vol", cmd="train")) == ["every", "cusum_vol"]
     for bad in (SimpleNamespace(sampling="every,daily", cmd="train"), SimpleNamespace(sampling="every,cusum_vol", cmd="tune")):
         with pytest.raises(SystemExit):

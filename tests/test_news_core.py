@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from tgbot.news import config
-from tgbot.news.enrich import LexiconScorer, SymbolLinker, TopicTagger, make_scorer
-from tgbot.news.model import Deduper, Event, RawItem, canonical_url, normalize, tokens
-from tgbot.news.store import Archive, Store
+from pradolab.news import config
+from pradolab.news.enrich import LexiconScorer, SymbolLinker, TopicTagger, make_scorer
+from pradolab.news.model import Deduper, Event, RawItem, canonical_url, normalize, tokens
+from pradolab.news.store import Archive, Store
 
 UNIVERSE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "ONEUSDT", "OPENUSDT", "HOMEUSDT", "SAFEUSDT", "TRUMPUSDT", "GSUSDT",
             "1000PEPEUSDT", "XAUUSDT", "币安人生USDT", "OPUSDT"]
@@ -288,8 +288,8 @@ def test_canonical_url_keeps_only_http_links():
 def test_page_sets_href_only_for_http_urls():
     from pathlib import Path
 
-    import tgbot.news
-    page = (Path(tgbot.news.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    import pradolab.news
+    page = (Path(pradolab.news.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
     href = 'href="${esc(it.url)}"'
     assert page.count(href) == 1
     assert "/^https?:/i.test(it.url" in page[page.index(href) - 200:page.index(href)]  # guarded right before
@@ -341,7 +341,7 @@ def test_topic_false_matches_from_review():
 def test_archive_failed_flush_keeps_buffer_without_duplicates(tmp_path, monkeypatch):
     import builtins
 
-    from tgbot.news import store as store_mod
+    from pradolab.news import store as store_mod
     a = Archive(str(tmp_path))
     a.add(raw("day one", received=0))
     a.add(raw("day two", received=86_400_000))
@@ -411,6 +411,6 @@ def test_store_adds_health_columns_to_an_existing_db(tmp_path):
 def test_page_shows_newest_age_and_stale():
     from pathlib import Path
 
-    import tgbot.news
-    page = (Path(tgbot.news.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+    import pradolab.news
+    page = (Path(pradolab.news.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
     assert "newest_age_s" in page and "s.stale" in page

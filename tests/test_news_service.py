@@ -12,12 +12,12 @@ pytest.importorskip("aiohttp")
 from aiohttp import ClientSession, web  # noqa: E402
 from aiohttp.test_utils import TestClient, TestServer  # noqa: E402
 
-from tgbot.news import adapters, keyed  # noqa: E402
-from tgbot.news.config import Secrets  # noqa: E402
-from tgbot.news.model import Event, RawItem  # noqa: E402
-from tgbot.news.server import make_app  # noqa: E402
-from tgbot.news.service import Filters, Pipeline  # noqa: E402
-from tgbot.news.store import Store  # noqa: E402
+from pradolab.news import adapters, keyed  # noqa: E402
+from pradolab.news.config import Secrets  # noqa: E402
+from pradolab.news.model import Event, RawItem  # noqa: E402
+from pradolab.news.server import make_app  # noqa: E402
+from pradolab.news.service import Filters, Pipeline  # noqa: E402
+from pradolab.news.store import Store  # noqa: E402
 
 FIX = Path(__file__).parent / "fixtures" / "news"
 CFG = {"topics": {"fed_rates": {"keywords": ["FOMC"], "regex": [r"\bFed\b.{0,40}\brates?\b"]}},
@@ -88,7 +88,7 @@ def test_conditional_get_and_host_gap():
     async def go():
         app = web.Application()
         app.router.add_get("/feed", feed)
-        async with TestServer(app) as srv, ClientSession(headers={"User-Agent": "TGBot-news/0.1"}) as s:
+        async with TestServer(app) as srv, ClientSession(headers={"User-Agent": "PradoLab-news/0.1"}) as s:
             http = adapters.Http(s, host_gap=0.3)
             url = str(srv.make_url("/feed"))
             return await http.get(url), await http.get(url), await http.get(url, conditional=False)
@@ -97,7 +97,7 @@ def test_conditional_get_and_host_gap():
     assert first == b"<rss/>" and second is None and third == b"<rss/>"
     assert [x[1] for x in seen] == [None, '"v1"', None]
     assert seen[1][0] - seen[0][0] >= 0.29  # same host spaced by the gap
-    assert seen[0][2] == "TGBot-news/0.1"
+    assert seen[0][2] == "PradoLab-news/0.1"
 
 
 def test_http_error_carries_retry_after():
@@ -250,14 +250,14 @@ class FakeResp:
 class FakeXSession:
     def __init__(self, stream_lines):
         self.calls, self.stream_lines = [], stream_lines
-        self.headers = {"User-Agent": "TGBot-news/0.1"}
+        self.headers = {"User-Agent": "PradoLab-news/0.1"}
 
     def request(self, method, url, headers=None, json=None, timeout=None):
         self.calls.append((method, url.removeprefix(keyed.X_API), json))
         if method == "GET":
             return FakeResp(data={"data": [
-                {"id": "1", "value": "from:old", "tag": "tgbot:x"},
-                {"id": "2", "value": "from:federalreserve", "tag": "tgbot:x"},
+                {"id": "1", "value": "from:old", "tag": "pradolab:x"},
+                {"id": "2", "value": "from:federalreserve", "tag": "pradolab:x"},
                 {"id": "3", "value": "someone else's rule", "tag": "other-app"}]})
         return FakeResp(data={})
 
@@ -269,7 +269,7 @@ class FakeXSession:
 X_TWEET = {"data": {"id": "190", "text": "FOMC holds rates steady", "created_at": "2026-11-30T19:00:01.000Z",
                     "author_id": "9", "lang": "en"},
            "includes": {"users": [{"id": "9", "username": "federalreserve"}]},
-           "matching_rules": [{"id": "2", "tag": "tgbot:x"}]}
+           "matching_rules": [{"id": "2", "tag": "pradolab:x"}]}
 
 
 def test_x_rule_sync_and_stream(monkeypatch):
@@ -288,7 +288,7 @@ def test_x_rule_sync_and_stream(monkeypatch):
     it = asyncio.run(first_item())
     assert it.url == "https://x.com/federalreserve/status/190" and it.published_at == 1796065201000
     posts = [c[2] for c in session.calls if c[0] == "POST"]
-    assert posts == [{"delete": {"ids": ["1"]}}, {"add": [{"value": "from:binance", "tag": "tgbot:x"}]}]
+    assert posts == [{"delete": {"ids": ["1"]}}, {"add": [{"value": "from:binance", "tag": "pradolab:x"}]}]
 
 
 def test_x_without_token_is_disabled(monkeypatch):
@@ -557,7 +557,7 @@ def test_is_internal_host():
 
 
 def test_archive_errors_do_not_stop_the_service(tmp_path):
-    from tgbot.news.service import Service
+    from pradolab.news.service import Service
 
     def boom():
         raise OSError("archive locked")
@@ -648,7 +648,7 @@ def test_source_timeout_fails_fast_and_retries_soon():
 
 
 def test_source_health_reports_newest_age_and_stale(tmp_path):
-    from tgbot.news.service import Service
+    from pradolab.news.service import Service
     now = int(time.time() * 1000)
     cfg = {"source": [
         {"id": "old_feed", "type": "rss", "url": "https://a/rss", "max_age": "30d"},
@@ -683,7 +683,7 @@ def test_source_health_reports_newest_age_and_stale(tmp_path):
 
 
 def test_default_max_age_by_type():
-    from tgbot.news.config import max_age_s
+    from pradolab.news.config import max_age_s
     assert max_age_s({"type": "telegram_web"}) == 2 * 86400
     assert max_age_s({"type": "rss", "max_age": "6h"}) == 6 * 3600
     assert max_age_s({"type": "calendar"}) is None

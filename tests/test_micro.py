@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 from test_ml import FAST, needs_ml, synthetic_bars
 
-from tgbot.backtest.data import Bars
-from tgbot.ml import config, dataset, micro
-from tgbot.ml.features import NAMES, feature_names, features
+from pradolab.backtest.data import Bars
+from pradolab.ml import config, dataset, micro
+from pradolab.ml.features import NAMES, feature_names, features
 
 
 def bars_of(close, high=None, low=None, buy=None, sell=None):
@@ -99,7 +99,7 @@ def test_feature_set_and_config():
 
 @needs_ml
 def test_training_runs_with_real_microstructure_columns():
-    from tgbot.ml import train
+    from pradolab.ml import train
     bars = synthetic_bars(3000, signal=1.5, seed=4)
     cfg = config.resolve({**FAST, "micro_window": 20})
     ds, sp = dataset.prepare(bars, cfg)

@@ -8,15 +8,15 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from tgbot.backtest.data import Bars
-from tgbot.ml import config, dataset, tracking
-from tgbot.ml.features import LOOKBACK, NAMES, features
-from tgbot.ml.jobs import Jobs
-from tgbot.ml.labels import LOWER, UPPER, VERTICAL, triple_barrier
-from tgbot.ml.models import missing
-from tgbot.record.store import compact_hour
-from tgbot.record.wal import HOUR_MS, WalWriter
-from tgbot.ui.server import Api, make_server
+from pradolab.backtest.data import Bars
+from pradolab.ml import config, dataset, tracking
+from pradolab.ml.features import LOOKBACK, NAMES, features
+from pradolab.ml.jobs import Jobs
+from pradolab.ml.labels import LOWER, UPPER, VERTICAL, triple_barrier
+from pradolab.ml.models import missing
+from pradolab.record.store import compact_hour
+from pradolab.record.wal import HOUR_MS, WalWriter
+from pradolab.ui.server import Api, make_server
 
 ML = not missing()
 needs_ml = pytest.mark.skipif(not ML, reason="ML packages not installed (requirements-ml.txt)")
@@ -151,7 +151,7 @@ def test_job_runner_reports_progress_and_errors():
 @needs_ml
 @pytest.mark.parametrize("model", ["xgboost", "lightgbm"])
 def test_models_find_a_planted_signal_and_not_noise(tmp_path, model):
-    from tgbot.ml import train
+    from pradolab.ml import train
     signal = train.run(synthetic_bars(signal=1.5, seed=4), config.resolve({**FAST, **SYN, "model": model}), tmp_path)
     assert signal["oof"]["model"]["auc"] > 0.62 and signal["holdout"]["model"]["auc"] > 0.62
     assert signal["oof"]["model"]["logloss"] < signal["oof"]["majority"]["logloss"] - 0.02
@@ -167,7 +167,7 @@ def test_models_find_a_planted_signal_and_not_noise(tmp_path, model):
 @needs_ml
 @pytest.mark.parametrize("model", ["xgboost", "lightgbm"])
 def test_logged_and_registered_model_gives_identical_predictions(tmp_path, model):
-    from tgbot.ml import train
+    from pradolab.ml import train
     bars = synthetic_bars(2500, signal=1.0, seed=6)
     cfg = config.resolve({**FAST, **SYN, "model": model, "seed": 7})
     out = train.run(bars, cfg, tmp_path)
@@ -177,9 +177,9 @@ def test_logged_and_registered_model_gives_identical_predictions(tmp_path, model
     expected = oof["p_model"][oof["holdout"]]
     np.testing.assert_array_equal(tracking.load_model(tmp_path, out["model_uri"]).predict(ds.X[rows]), expected)
     reg = tracking.register(tmp_path, out["id"], alias="champion")
-    assert reg["uri"] == f"models:/tgbot-SYN-time-{model}@champion" and reg["version"] == 1
+    assert reg["uri"] == f"models:/pradolab-SYN-time-{model}@champion" and reg["version"] == 1
     np.testing.assert_array_equal(tracking.load_model(tmp_path, reg["uri"]).predict(ds.X[rows]), expected)
-    assert tracking.load(tmp_path, out["id"])["registered"] == f"tgbot-SYN-time-{model} v1 @champion"
+    assert tracking.load(tmp_path, out["id"])["registered"] == f"pradolab-SYN-time-{model} v1 @champion"
 
     again = train.run(bars, cfg, tmp_path)  # fixed seeds: the same run again
     np.testing.assert_array_equal(tracking.load_table(tmp_path, again["id"], "oof.parquet")["p_model"], oof["p_model"])
@@ -198,7 +198,7 @@ def test_logged_and_registered_model_gives_identical_predictions(tmp_path, model
 @needs_ml
 def test_study_prunes_logs_nested_trials_resumes_and_deflates(tmp_path):
     import optuna
-    from tgbot.ml import tune
+    from pradolab.ml import tune
     bars = synthetic_bars(signal=1.5, seed=4)
     cfg = config.resolve({**FAST, **SYN, "model": "xgboost"})
     tracking.ml_dir(tmp_path).mkdir(parents=True)

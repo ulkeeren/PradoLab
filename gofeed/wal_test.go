@@ -13,7 +13,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// Produced by tgbot.record.wal.encode_rows for the same two rows (incl. a 16-byte UTF-8 symbol).
+// Produced by pradolab.record.wal.encode_rows for the same two rows (incl. a 16-byte UTF-8 symbol).
 const pythonRows = "42544355534454000000000000000000000000000000000015cd5b07000000006666666636b6f740b81e85eb51b88e3fe803000000000000ea0300000000000003e5aa03a201000001e5b881e5ae89e4babae7949f5553445400000000000000002a000000000000008d28ed0dbe30893f0000000000709740070000000000000007000000000000006fe8aa03a201000000"
 
 var rows = []Trade{

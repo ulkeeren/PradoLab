@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 from test_ml import FAST, needs_ml, synthetic_bars
 
-from tgbot.ml import config, dataset, fracdiff
-from tgbot.ml.features import NAMES, features
+from pradolab.ml import config, dataset, fracdiff
+from pradolab.ml.features import NAMES, features
 
 
 def walk(n=3000, seed=0):
@@ -86,7 +86,7 @@ def test_ffd_feature_is_causal_and_widens_the_default_embargo():
 
 @needs_ml
 def test_training_with_the_ffd_feature():
-    from tgbot.ml import train
+    from pradolab.ml import train
     bars = synthetic_bars(3000, signal=1.5, seed=6)
     cfg = config.resolve({**FAST, "ffd_d": 0.5})
     ds, sp = dataset.prepare(bars, cfg)

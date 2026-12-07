@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 from test_ml import FAST, needs_ml, synthetic_bars
 
-from tgbot.backtest.overfit import cpcv, cpcv_select, purged_kfold
-from tgbot.ml import config, dataset
+from pradolab.backtest.overfit import cpcv, cpcv_select, purged_kfold
+from pradolab.ml import config, dataset
 
 
 def windows(n=600, h=5):
@@ -92,7 +92,7 @@ def test_selecting_the_best_trial_on_each_split_gives_a_sharpe_per_path():
 
 @needs_ml
 def test_cpcv_paths_in_a_training_run(tmp_path):
-    from tgbot.ml import tracking, train
+    from pradolab.ml import tracking, train
     bars = synthetic_bars(3000, signal=1.5, seed=7)
     cfg = config.resolve({**FAST, "cpcv_groups": 6, "cpcv_k": 2})
     ds, sp = dataset.prepare(bars, cfg)
@@ -119,7 +119,7 @@ def test_selection_cpcv_purges_by_the_span_of_each_row():
 
 
 def test_statarb_cpcv_report():
-    from tgbot.backtest.statarb import print_cpcv
+    from pradolab.backtest.statarb import print_cpcv
     rng = np.random.default_rng(2)
     rep = {"returns": rng.normal(0, 0.01, (900, 3)), "start_row": 199,
            "folds": [(i * 100, i * 100 + 200, i * 100 + 300) for i in range(9)],  # 2 formation + 1 trading block
@@ -131,7 +131,7 @@ def test_statarb_cpcv_report():
 
 @needs_ml
 def test_cpcv_after_a_study_is_marked_as_selected_on_the_same_data(tmp_path):
-    from tgbot.ml import tracking, tune
+    from pradolab.ml import tracking, tune
     bars = synthetic_bars(3000, signal=1.5, seed=8)
     cfg = config.resolve({**FAST, "cpcv_groups": 4, "cpcv_k": 1, "symbol": "SYN", "kind": "time"})
     tracking.ml_dir(tmp_path).mkdir(parents=True)

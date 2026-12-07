@@ -1,6 +1,6 @@
 """Live ramp: run the real feed against Binance with a growing number of symbols.
 
-Starts `python -m tgbot --quiet-bars --top N` for each N, lets it run, and parses the
+Starts `python -m pradolab --quiet-bars --top N` for each N, lets it run, and parses the
 last monitor line (msg/s, feed lag, backlog, gaps, reconnects). Watch for lag p99
 climbing, backlog growing, or gaps/reconnects appearing as N grows.
 
@@ -19,7 +19,7 @@ UNIV = re.compile(r"universe: (\d+) symbols")
 
 
 def run(top: int, seconds: float):
-    cmd = [sys.executable, "-m", "tgbot", "--quiet-bars", "--top", str(top)]
+    cmd = [sys.executable, "-m", "pradolab", "--quiet-bars", "--top", str(top)]
     p = subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True, errors="replace")
     time.sleep(seconds)
     p.terminate()

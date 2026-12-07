@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
-from tgbot.backtest.engine import Market
-from tgbot.backtest.etf import etf
-from tgbot.backtest.multileg import backtest_legs
+from pradolab.backtest.engine import Market
+from pradolab.backtest.etf import etf
+from pradolab.backtest.multileg import backtest_legs
 
 DT = 60_000
 
@@ -106,7 +106,7 @@ def test_bad_shapes_are_refused():
 
 
 def test_a_pair_becomes_one_spread_series_inside_its_fold():
-    from tgbot.backtest.etf import pair_baskets
+    from pradolab.backtest.etf import pair_baskets
     n = 30
     p = np.column_stack([walk(n, 7), walk(n, 8, 0.01, 40.0)])
     folds, cands = [(0, 10, 20)], [[(0, 1, 0.0, 0.5, 1.0, -5.0)]]  # i=0, j=1, beta 0.5
@@ -120,7 +120,7 @@ def test_a_pair_becomes_one_spread_series_inside_its_fold():
 
 
 def test_a_residual_portfolio_is_re_hedged_only_where_asked():
-    from tgbot.backtest.etf import residual_baskets
+    from pradolab.backtest.etf import residual_baskets
     n = 12
     p = np.column_stack([walk(n, 9), walk(n, 10), walk(n, 11)])
     hedge = np.zeros((n, 3, 3))
@@ -156,7 +156,7 @@ def test_with_fill_prices_the_basket_is_sized_on_prices_known_at_the_fill():
 
 
 def test_pair_baskets_reset_at_each_entry_and_pay_funding():
-    from tgbot.backtest.etf import pair_baskets
+    from pradolab.backtest.etf import pair_baskets
     n = 40
     t = grid(n)
     p = np.column_stack([walk(n, 15), walk(n, 16, 0.02, 40.0)])

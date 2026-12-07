@@ -4,12 +4,12 @@ import queue
 import pytest
 
 from stress.pipeline_load import gen
-from tgbot.record.store import compact_closed, compact_hour, segment_path
-from tgbot.record.wal import HOUR_MS, ReadStats, WalWriter, hour_start, read_wal, wal_path
-from tgbot.replay.__main__ import run_replay
-from tgbot.replay.engine import Pacer, replay
-from tgbot.replay.source import SourceStats, trade_stream
-from tgbot.workers import Worker
+from pradolab.record.store import compact_closed, compact_hour, segment_path
+from pradolab.record.wal import HOUR_MS, ReadStats, WalWriter, hour_start, read_wal, wal_path
+from pradolab.replay.__main__ import run_replay
+from pradolab.replay.engine import Pacer, replay
+from pradolab.replay.source import SourceStats, trade_stream
+from pradolab.workers import Worker
 
 EX = "testex"
 T0 = 1_700_000_000_000 // HOUR_MS * HOUR_MS  # an hour boundary

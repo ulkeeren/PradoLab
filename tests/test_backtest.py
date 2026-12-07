@@ -8,19 +8,19 @@ from datetime import date
 import numpy as np
 import pytest
 
-from tgbot.backtest.data import (
+from pradolab.backtest.data import (
     Bars, LoadStats, TimeBarBuilder, activity, load_bars, load_bars_all, suggest_threshold,
 )
-from tgbot.backtest.engine import backtest
-from tgbot.backtest.indicators import ema, rolling_max, rsi, shift, sma
-from tgbot.backtest.scan import scan
-from tgbot.backtest.strategies import STRATEGIES, hold
-from tgbot.bars import TickBarBuilder
-from tgbot.record.store import compact_hour
-from tgbot.record.vision import import_days, load_manifest, parse_day
-from tgbot.record.wal import HOUR_MS, WalWriter
-from tgbot.replay.source import trade_stream
-from tgbot.ui.server import Api, make_server
+from pradolab.backtest.engine import backtest
+from pradolab.backtest.indicators import ema, rolling_max, rsi, shift, sma
+from pradolab.backtest.scan import scan
+from pradolab.backtest.strategies import STRATEGIES, hold
+from pradolab.bars import TickBarBuilder
+from pradolab.record.store import compact_hour
+from pradolab.record.vision import import_days, load_manifest, parse_day
+from pradolab.record.wal import HOUR_MS, WalWriter
+from pradolab.replay.source import trade_stream
+from pradolab.ui.server import Api, make_server
 
 EX = "testex"
 T0 = 1_700_000_000_000 // HOUR_MS * HOUR_MS

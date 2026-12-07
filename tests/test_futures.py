@@ -4,10 +4,10 @@ import re
 import numpy as np
 import pytest
 
-from tgbot.backtest.data import Bars
-from tgbot.backtest.engine import Market, backtest
-from tgbot.backtest.market import load_markets
-from tgbot.record import futures
+from pradolab.backtest.data import Bars
+from pradolab.backtest.engine import Market, backtest
+from pradolab.backtest.market import load_markets
+from pradolab.record import futures
 
 FLAT = [{"cap": math.inf, "mmr": 0.01, "cum": 0.0, "max_leverage": 125}]
 
