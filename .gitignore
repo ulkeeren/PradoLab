@@ -11,3 +11,7 @@ graphify-out/
 gofeed/*.exe
 .venv/
 shmfeed/goproducer/*.exe
+
+# TG-42 engine builds and bench output
+engine/bin/
+engine/rust/target/
