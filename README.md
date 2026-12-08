@@ -637,6 +637,43 @@ The basket's beta to BTC depends on the horizon (`horizon_betas`; non-overlappin
 - The per-day drift table uses the mean of the alts' log returns, not the held basket (a small Jensen difference),
   and leaves out moves across recording outages.
 
+## Trading activity: calendar, self-excitation, forecasts (`pradolab/activity`, TG-44)
+
+When do bursts of trading happen, how much of a burst feeds itself, and how far ahead can it be seen? The recorder
+lost most of its trades in such bursts (TG-14), so this measures them on our own data. Numpy only.
+
+```powershell
+python -m pradolab.activity --root E:	gdata                                  # live recording since 2026-10-06
+python -m pradolab.activity --root E:	gdata --exchange binance_futures_hist  # Vision backfill, since 2023, top symbols
+```
+
+The report lands in `ROOT/ml/activity/report-<exchange>.json` and the UI's Activity page draws it. Per-minute counts
+are cached by day under `ROOT/ml/activity/minutes` (a day of the live recording takes ~20 s the first time).
+
+- **Calendar** (`profile.py`): activity relative to its day's median minute. Intraday shape, hour of the week, an
+  event study around funding settlements (00/08/16 UTC) against 04/12/20 UTC, and burst episodes (over 3x the
+  trailing 6-hour median) with the minute of the hour they started on.
+- **Self-excitation** (`hawkes.py`): Hawkes process, the intensity jumps after each trade and decays. `fit` has one
+  decay (EM with the decay chosen by profile likelihood); `fit_multi` carries six decays at once (half-lives 0.7 ms
+  to 69 s, a sum of exponentials standing in for the power-law kernel real order flow has) and splits the branching
+  ratio by time scale. Fit checked by time rescaling (KS of the compensator increments against Exp(1)).
+- **Durations** (`acd.py`): ACD(1,1), the GARCH of the time between trades.
+- **Forecasts** (`har.py`): HAR on log counts per hour (1, 6, 24 hours, with and without the hour-of-week pattern)
+  and HAR-RV on daily realized variance (1, 5, 22 days), walk-forward with expanding refits, against naive.
+
+First results (live recording, 64 days to 2026-12-08):
+- The busiest minutes of the day are 14:30-16:00 and 00:00 UTC (US open, funding); 22:30-23:00 UTC is the quietest,
+  half the daily median. Weekends are only ~5% quieter than weekdays.
+- Funding minutes are 2.0x their quiet baseline, against 1.6x at other round hours: most of the jump is "the top of
+  an hour", a part is funding.
+- 457 burst episodes; 30% started at :00 or :30 (3% expected by chance), the minutes scheduled releases use.
+- In the largest burst (2026-11-23 13:55 UTC, BTC +3.5%) the outside rate of BTC trades was 14x the same time the
+  day before, while the branching ratio was ~0.99 in both: the market is always near critical, and a burst is
+  mostly more outside news, not a change in how trades feed on each other. Most of the branching sits under 0.1 s
+  (one order's fills and reflex algos); a constant outside rate over a 30-minute window also pushes it up.
+- An hour ahead, "this hour again" (R2 0.68 on log counts) beats HAR (0.64) and the hour-of-week pattern (0.13);
+  the busiest 5% of hours are caught half the time. 64 days are too few for daily HAR-RV; the history report covers it.
+
 ## Meta-labeling and the ETF trick
 
 ### ETF trick (`pradolab/backtest/etf.py`, AFML §2.4.1)
