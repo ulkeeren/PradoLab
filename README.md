@@ -643,8 +643,8 @@ When do bursts of trading happen, how much of a burst feeds itself, and how far 
 lost most of its trades in such bursts (TG-14), so this measures them on our own data. Numpy only.
 
 ```powershell
-python -m pradolab.activity --root E:	gdata                                  # live recording since 2026-10-06
-python -m pradolab.activity --root E:	gdata --exchange binance_futures_hist  # Vision backfill, since 2023, top symbols
+python -m pradolab.activity --root E:\tgdata                                  # live recording since 2026-10-06
+python -m pradolab.activity --root E:\tgdata --exchange binance_futures_hist  # Vision backfill, since 2023, top symbols
 ```
 
 The report lands in `ROOT/ml/activity/report-<exchange>.json` and the UI's Activity page draws it. Per-minute counts
@@ -673,6 +673,20 @@ First results (live recording, 64 days to 2026-12-08):
   (one order's fills and reflex algos); a constant outside rate over a 30-minute window also pushes it up.
 - An hour ahead, "this hour again" (R2 0.68 on log counts) beats HAR (0.64) and the hour-of-week pattern (0.13);
   the busiest 5% of hours are caught half the time. 64 days are too few for daily HAR-RV; the history report covers it.
+
+History (Vision backfill, 1,187 days from 2023-09-01, top symbols):
+- Same calendar: 14:00-16:00 UTC busiest (2.1x the daily median), 21:30-22:30 UTC quietest (0.6x); weekends ~5%
+  quieter. Funding minutes 1.75x against 1.64x at other round hours.
+- 26,342 burst episodes, 10% started at :00 or :30, a third of the live share: over three years most bursts are not
+  scheduled releases.
+- An hour ahead, with three years to learn from, HAR with the hour-of-week pattern (R2 0.70) and plain HAR (0.67)
+  beat "this hour again" (0.62). The live result reversed because 64 days could not fit the pattern.
+- Daily volatility a day ahead: HAR-RV R2 0.32-0.43 on log realized variance across BTC, ETH, SOL, XRP and DOGE,
+  against 0.11-0.32 for "yesterday again". The weekly and monthly averages carry real information.
+- The largest burst (2025-10-10 21:00 UTC crash, BTC -2.8%, 28x the trailing median) went the other way from the
+  live one: the outside rate was the same as the calm day before (1.9 vs 2.0 per second) and the branching ratio
+  rose from 0.81 to 0.99. That burst fed itself (liquidations triggering liquidations). Bursts have both causes;
+  one example does not settle which dominates.
 
 ## Meta-labeling and the ETF trick
 
