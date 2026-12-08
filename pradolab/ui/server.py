@@ -47,6 +47,8 @@ FILES = {
     "/hrp.html": ("hrp.html", "text/html; charset=utf-8"),
     "/hrp.js": ("hrp.js", "text/javascript; charset=utf-8"),
     "/loop.html": ("loop.html", "text/html; charset=utf-8"),
+    "/activity.html": ("activity.html", "text/html; charset=utf-8"),
+    "/activity.js": ("activity.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -420,6 +422,16 @@ class Api:
     def hrp_run(self, run_id) -> dict:
         return jsonable(hrp.load_run(self.root, run_id))
 
+    def activity(self, exchange) -> dict:
+        """The saved activity report (python -m pradolab.activity, TG-44) of one exchange."""
+        if exchange not in ("binance_futures", "binance_futures_hist"):
+            raise ValueError(f"unknown exchange {exchange!r}")
+        path = os.path.join(self.root, "ml", "activity", f"report-{exchange}.json")
+        if not os.path.exists(path):
+            raise ValueError(f"no report yet: python -m pradolab.activity --root {self.root} --exchange {exchange}")
+        with open(path) as f:
+            return json.load(f)
+
     def loop_status(self) -> dict:
         return read_status(self.loop_dir) or {"state": "not started"}
 
@@ -471,6 +483,7 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/ml/metalabel/runs": self.api.ml_metalabel_runs,
                   "/api/ml/metalabel/run": lambda: self.api.ml_metalabel_run(q.get("id")),
                   "/api/hrp/runs": self.api.hrp_runs, "/api/hrp/run": lambda: self.api.hrp_run(q.get("id")),
+                  "/api/activity": lambda: self.api.activity(q.get("exchange", "binance_futures")),
                   "/api/loop": self.api.loop_status}
         if path in routes:
             return self._answer(routes[path])

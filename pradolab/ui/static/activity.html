@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PradoLab – Activity</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .chart { padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
+  .chart svg { display: block; font: 11px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .note { max-width: 900px; margin: 6px 0 10px; font-size: 12px; color: var(--muted); }
+  h2 { font-size: 13px; margin: 18px 0 6px; }
+  .legend span { margin-right: 14px; font-size: 12px; }
+  .legend i { display: inline-block; width: 18px; height: 3px; vertical-align: middle; margin-right: 4px; }
+  .tablewrap { max-height: 360px; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>PradoLab <span>trading activity</span></h1>
+  <p class="hint"><a href="./">← bars &amp; backtest</a> · <a href="hrp.html">HRP</a></p>
+  <form autocomplete="off">
+    <fieldset>
+      <legend>Report</legend>
+      <label>Data <select id="exchange"><option>binance_futures</option><option>binance_futures_hist</option></select></label>
+      <label>Daily volatility of <select id="sym"></select></label>
+    </fieldset>
+  </form>
+  <p class="hint">Reports are made by the CLI and saved under ROOT/ml/activity:<br>
+    <code>python -m pradolab.activity --root E:\tgdata</code></p>
+  <p class="hint">Times are UTC (Türkiye = UTC+3). Activity is the number of aggTrades per minute over the whole
+    market; "relative" divides each minute by its day's median minute.</p>
+</aside>
+<main>
+  <div id="status">Loading…</div>
+  <section id="cards" class="cards"></section>
+
+  <h2>1. Calendar: the shape of a day</h2>
+  <p class="note">Median relative activity of each UTC minute over all recorded days, with the 25–75% band. Dashed
+    lines: funding settlements (00, 08, 16 UTC). The shape repeats every day; that part is predictable from the clock.</p>
+  <div class="chart" id="intraday"></div>
+  <h2>Hour of the week</h2>
+  <div class="chart" id="weekly"></div>
+  <h2>Around funding settlements</h2>
+  <p class="note">Relative activity from 30 minutes before to 30 after each settlement, each event scaled by its own
+    quiet baseline (60 to 31 minutes before), against the same window at 04, 12, 20 UTC.</p>
+  <div class="legend"><span><i style="background:#d9534f"></i>funding</span><span><i style="background:#888"></i>control hours</span></div>
+  <div class="chart" id="funding"></div>
+
+  <h2>2. Bursts</h2>
+  <p class="note">A burst minute has more than 3× the median of the previous 6 hours; consecutive ones form an
+    episode. Scheduled releases start on round minutes, so a pile-up at :00 and :30 is the part of the bursts the
+    calendar could announce; the rest came without warning.</p>
+  <div class="chart" id="startmin"></div>
+  <section id="bursts"></section>
+
+  <h2>3. Does a burst feed itself? Hawkes process on the largest burst</h2>
+  <p class="note">Each trade raises the chance of more trades for a short while (an aftershock). The branching ratio
+    is the share of trades triggered by earlier trades rather than by news from outside: at 0.8, one outside shock
+    leads to 1/(1-0.8) = 5 trades on average. The model carries six memory lengths at once (half-lives 0.7 ms to
+    69 s): "within 0.1 s" is mostly one order's fills and algos reacting, "over 0.7 s" is traders and cascades.
+    μ is the rate of trades that nothing in the market triggered (news, new decisions). KS: how far the residuals
+    are from a perfect fit (0 = perfect), against one memory length and a constant-rate (Poisson) model.</p>
+  <section id="hawkes"></section>
+  <div class="legend"><span><i style="background:#9ab"></i>trades per second</span><span><i style="background:#d9534f"></i>Hawkes intensity</span></div>
+  <div class="chart" id="intensity"></div>
+  <h2>Branching ratio in 5-minute windows around the burst</h2>
+  <p class="note">Red: all time scales. Bars: the part over 0.7 s (people and algorithms reacting to trades, not one
+    order's fills landing a millisecond apart). Near 1 means the market is close to "critical": almost every trade is
+    a reaction to an earlier one. Within a window the outside rate also changes, which a model with a constant μ can
+    only explain as more self-excitation, so these values lean high. ACD persistence near 1 has the same cause.</p>
+  <div class="legend"><span><i style="background:#d9534f"></i>all scales</span><span><i style="background:#4a7bd0"></i>over 0.7 s</span></div>
+  <div class="chart" id="branching"></div>
+
+  <h2>4. One hour ahead: HAR forecast of activity</h2>
+  <p class="note">Next hour's log trade count from this hour, the last 6 hours and the last 24 hours (HAR), with and
+    without the hour-of-week pattern. Fitted on the first 70% of hours, scored on the rest. R² against the test mean;
+    top-5% hit rate: of the hours the forecast ranks busiest, the share that really were.</p>
+  <section id="harh"></section>
+  <div class="legend"><span><i style="background:#9ab"></i>actual</span><span><i style="background:#d9534f"></i>HAR + season</span></div>
+  <div class="chart" id="harplot"></div>
+
+  <h2>5. Daily volatility (HAR-RV)</h2>
+  <p class="note">Tomorrow's realized variance (from 5-minute returns) from today's, the last 5 days' and the last
+    22 days'. Volatility clusters, so yesterday alone already forecasts well; HAR adds the slower memory.</p>
+  <section id="hard"></section>
+  <div class="chart" id="volplot"></div>
+</main>
+<script src="activity.js"></script>
+</body>
+</html>
