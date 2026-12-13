@@ -1,5 +1,5 @@
 # Telegram contact point and the policy sending every alert to it (TG-48). No secrets here: Grafana reads the bot
-# token and chat id from the environment, which start.ps1 sets from E:\monitoring\telegram.ps1 (see README).
+# token and chat id from the environment, which systemd sets from /etc/pradolab/config.env (monitoring/pi/install.sh).
 apiVersion: 1
 contactPoints:
   - orgId: 1

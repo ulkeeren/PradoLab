@@ -15,14 +15,14 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-func TestLoopbackOnly(t *testing.T) {
-	for _, a := range []string{"127.0.0.1:9101", "localhost:9101", "[::1]:9101"} {
-		if err := loopbackOnly(a); err != nil {
+func TestLocalOnly(t *testing.T) {
+	for _, a := range []string{"127.0.0.1:9101", "localhost:9101", "[::1]:9101", "192.168.1.2:9101", "10.0.0.5:9101"} {
+		if err := localOnly(a); err != nil {
 			t.Errorf("%s refused: %v", a, err)
 		}
 	}
-	for _, a := range []string{"0.0.0.0:9101", ":9101", "192.168.1.2:9101", "9101"} {
-		if loopbackOnly(a) == nil {
+	for _, a := range []string{"0.0.0.0:9101", ":9101", "[::]:9101", "8.8.8.8:9101", "9101"} {
+		if localOnly(a) == nil {
 			t.Errorf("%s accepted", a)
 		}
 	}

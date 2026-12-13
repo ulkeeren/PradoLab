@@ -1,6 +1,6 @@
 """Live metrics from the running recorder's log, for Prometheus (TG-48).
 
-    python -m monitoring.logtail --logs E:/tgdata/logs --addr 127.0.0.1:9102
+    python -m monitoring.logtail --logs E:/tgdata/logs --addr 192.168.1.2:9102   # this PC's LAN address
 
 The production recorder has no /metrics endpoint until a gofeed built with --metrics-addr goes live, so this reads its
 newest log file instead: the last status line (every 10 s) and the "shard N dropped" lines, under the same metric
@@ -9,6 +9,7 @@ shows as a gap, not as frozen values.
 """
 import argparse
 import glob
+import ipaddress
 import os
 import threading
 import time
@@ -78,14 +79,25 @@ class Tail:
         return "".join(out)
 
 
+def local(host: str) -> bool:
+    """This machine or the home LAN (the Raspberry Pi scrapes it): no wildcard, no public address."""
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private and not ip.is_unspecified
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--logs", default="E:/tgdata/logs")
     ap.add_argument("--addr", default="127.0.0.1:9102")
     a = ap.parse_args()
     host, port = a.addr.rsplit(":", 1)
-    if host not in ("127.0.0.1", "localhost", "::1"):
-        raise SystemExit("--addr must be a loopback address")
+    if not local(host):
+        raise SystemExit("--addr must be a loopback or private LAN address, e.g. 192.168.1.2:9102")
     tail = Tail(a.logs)
 
     class Handler(BaseHTTPRequestHandler):

@@ -1,22 +1,21 @@
-"""Load the recorder's status-line history into Prometheus as blocks, so the dashboard shows the past too (TG-48).
+"""The recorder's status-line history as a gzipped OpenMetrics file for Prometheus on the Pi (TG-48).
 
-    python -m monitoring.history --logs E:/tgdata/logs --data %LOCALAPPDATA%/pradolab-monitoring/prometheus-data \
-        --promtool E:/monitoring/prometheus-3.17.0.windows-amd64/promtool.exe
+    python -m monitoring.history --logs E:/tgdata/logs --out E:/monitoring/history.om.gz
 
-Run it once, with Prometheus stopped, before the log tail starts scraping: the series carry the log tail's labels
-(job "gofeed-log", instance 127.0.0.1:9102) so history and live data are one series. Lines newer than --before
-(default: now) are left to the log tail.
+monitoring/pi/install.sh turns it into Prometheus blocks with promtool (monitoring/README.md). The series carry the
+log tail's labels (job "gofeed-log", instance "pc"), so history and live data are one series. Lines newer than
+--before (default: now) are left to the log tail: make the file just before installing.
 """
 import argparse
 import glob
+import gzip
 import os
-import subprocess
 import time
 from collections import defaultdict
 
 from monitoring.logs import drop, status
 
-LABELS = 'job="gofeed-log",instance="127.0.0.1:9102"'
+LABELS = 'job="gofeed-log",instance="pc"'
 GAUGES = {"gofeed_msgs_per_s": "aggTrade messages per second", "gofeed_lag_p50_ms": "feed lag p50, ms",
           "gofeed_lag_p99_ms": "feed lag p99, ms", "gofeed_queue": "trades waiting for the WAL writer"}
 COUNTERS = {"gofeed_gaps": "aggTrade id holes", "gofeed_reconnects": "dropped connections",
@@ -59,7 +58,7 @@ def write_openmetrics(series, path: str):
     fams = defaultdict(list)
     for (fam, shard), pts in series.items():
         fams[fam].append((shard, sorted(pts)))
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
+    with (gzip.open if path.endswith(".gz") else open)(path, "wt", encoding="utf-8", newline="\n") as f:
         for fam in sorted(fams):
             counter = fam in COUNTERS
             f.write(f"# HELP {fam} {(COUNTERS if counter else GAUGES)[fam]}\n# TYPE {fam} {'counter' if counter else 'gauge'}\n")
@@ -74,21 +73,14 @@ def write_openmetrics(series, path: str):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--logs", default="E:/tgdata/logs")
-    ap.add_argument("--data", default=os.path.join(os.environ.get("LOCALAPPDATA", "."), "pradolab-monitoring", "prometheus-data"))
-    ap.add_argument("--promtool", default="E:/monitoring/prometheus-3.17.0.windows-amd64/promtool.exe")
     ap.add_argument("--before", type=float, default=time.time(), help="epoch seconds; later lines are skipped")
-    ap.add_argument("--om", default=os.path.join(os.environ.get("TEMP", "."), "pradolab-history.om"),
-                    help="intermediate OpenMetrics file")
+    ap.add_argument("--out", default="E:/monitoring/history.om.gz", help="OpenMetrics file, gzipped if it ends in .gz")
     a = ap.parse_args()
 
     series = collect(a.logs, a.before)
     n = sum(len(v) for v in series.values())
-    print(f"{len(series)} series, {n:,} samples")
-    write_openmetrics(series, a.om)
-    os.makedirs(a.data, exist_ok=True)
-    subprocess.run([a.promtool, "tsdb", "create-blocks-from", "openmetrics", "--max-block-duration=24h", a.om, a.data],
-                   check=True)
-    os.remove(a.om)
+    write_openmetrics(series, a.out)
+    print(f"{len(series)} series, {n:,} samples -> {a.out} ({os.path.getsize(a.out) / 1e6:.0f} MB)")
 
 
 if __name__ == "__main__":

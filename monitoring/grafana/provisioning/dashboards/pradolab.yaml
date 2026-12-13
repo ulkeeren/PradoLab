@@ -5,4 +5,4 @@ providers:
     type: file
     allowUiUpdates: true
     options:
-      path: ${PRADOLAB_MONITORING}/grafana/dashboards # set by monitoring/start.ps1
+      path: ${PRADOLAB_MONITORING}/grafana/dashboards # set by monitoring/pi/install.sh

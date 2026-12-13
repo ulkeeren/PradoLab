@@ -1,5 +1,11 @@
+import gzip
+import json
 import os
+import subprocess
+import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from monitoring import history, logs, logtail
 
@@ -27,11 +33,11 @@ def test_history_openmetrics(tmp_path):
     assert series["gofeed_lag_p99_ms", "1"] == [(logs.status(GO)["t"], 1711.0), (logs.status(GO)["t"] + 10, 1711.0)]
     assert [v for _, v in series["gofeed_shard_reconnects", "3"]] == [1, 1]
     assert len(series["gofeed_msgs_per_s", "all"]) == 3
-    out = tmp_path / "h.om"
+    out = tmp_path / "h.om.gz"
     history.write_openmetrics(series, str(out))
-    text = out.read_text()
+    text = gzip.open(out, "rt").read()
     assert text.endswith("# EOF\n")
-    assert "# TYPE gofeed_gaps counter\n" in text and 'gofeed_gaps_total{job="gofeed-log",instance="127.0.0.1:9102"} 472 ' in text
+    assert "# TYPE gofeed_gaps counter\n" in text and 'gofeed_gaps_total{job="gofeed-log",instance="pc"} 472 ' in text
     # every family's samples sit together, after its TYPE line
     fams = [l.split()[2] for l in text.splitlines() if l.startswith("# TYPE")]
     assert len(fams) == len(set(fams))
@@ -51,3 +57,45 @@ def test_logtail(tmp_path):
     os.utime(old, (time.time() + 5, time.time() + 5))
     tail.poll()
     assert "gofeed_msgs_per_s" not in tail.render() and "gofeed_log_age_seconds" in tail.render()
+
+
+def test_listen_address():
+    assert all(map(logtail.local, ["127.0.0.1", "localhost", "::1", "192.168.1.2", "10.0.0.5"]))
+    assert not any(map(logtail.local, ["0.0.0.0", "::", "8.8.8.8", "", "pc"]))
+
+
+def test_watchdog():
+    """Pings the check while Prometheus shows msg/s from the PC; /fail when it does not or Prometheus is down."""
+    state = {"result": [], "pings": []}
+
+    class Fake(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/api/v1/query"):
+                body = json.dumps({"status": "success", "data": {"result": state["result"]}}).encode()
+            else:
+                state["pings"].append(self.path)
+                body = b"OK"
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+
+    def run(prom):
+        env = dict(os.environ, HEALTHCHECKS_URL=base + "/ping/abc/", PROMETHEUS_URL=prom)
+        subprocess.run([sys.executable, "-I", "monitoring/pi/watchdog.py"], env=env, check=True, capture_output=True)
+        return state["pings"][-1]
+
+    try:
+        state["result"] = [{"metric": {}, "value": [0, "612"]}]
+        assert run(base) == "/ping/abc"
+        state["result"] = []
+        assert run(base) == "/ping/abc/fail"
+        assert run("http://127.0.0.1:1") == "/ping/abc/fail"  # nothing listens there
+    finally:
+        srv.shutdown()

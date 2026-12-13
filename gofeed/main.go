@@ -30,7 +30,7 @@ func main() {
 	barsPerDay := flag.Int("bars-per-day", 50, "target bars/day/symbol for the saved thresholds")
 	perConn := flag.Int("streams-per-conn", 100, "symbols per websocket connection (max 1024); 100 = 8 connections for ~770 symbols, chosen by TG-14 measurements")
 	refreshMin := flag.Float64("refresh-min", -1, "re-read the universe every N minutes (default 30 with --record and no --symbols, else off)")
-	metricsAddr := flag.String("metrics-addr", "", "serve Prometheus metrics on this loopback address, e.g. 127.0.0.1:9101 (default: off)")
+	metricsAddr := flag.String("metrics-addr", "", "serve Prometheus metrics on this loopback or LAN address, e.g. 192.168.1.2:9101 for the Raspberry Pi (default: off)")
 	flag.Bool("quiet-bars", true, "accepted for compatibility with the Python CLI; no bars are built here")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
@@ -39,7 +39,7 @@ func main() {
 		log.Fatalf("bad --writer-tag %q", *tag)
 	}
 	if *metricsAddr != "" {
-		if err := loopbackOnly(*metricsAddr); err != nil {
+		if err := localOnly(*metricsAddr); err != nil {
 			log.Fatal(err)
 		}
 		metricsOn.Store(true)

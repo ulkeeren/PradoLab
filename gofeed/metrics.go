@@ -1,6 +1,6 @@
 package main
 
-// An optional Prometheus text endpoint (--metrics-addr, loopback only) for the feed health dashboard (TG-48):
+// An optional Prometheus text endpoint (--metrics-addr, loopback or home LAN) for the feed health dashboard (TG-48):
 // per connection msg/s, wire bytes, lag p50/p99, ping round trip, TCP stats, gaps and reconnects.
 
 import (
@@ -224,16 +224,17 @@ func b2f(b bool) float64 {
 	return 0
 }
 
-// loopbackOnly refuses any --metrics-addr that is not on this machine.
-func loopbackOnly(addr string) error {
+// localOnly refuses any --metrics-addr that is not this machine or the home network (the Raspberry Pi scrapes it
+// over the LAN): no wildcard, no public address.
+func localOnly(addr string) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return err
 	}
-	if ip := net.ParseIP(host); host == "localhost" || ip != nil && ip.IsLoopback() {
+	if ip := net.ParseIP(host); host == "localhost" || ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
 		return nil
 	}
-	return fmt.Errorf("--metrics-addr must be a loopback address such as 127.0.0.1:9101, got %q", addr)
+	return fmt.Errorf("--metrics-addr must be a loopback or private LAN address such as 192.168.1.2:9101, got %q", addr)
 }
 
 // serveMetrics runs the endpoint until ctx ends; a failure to listen is logged, not fatal: recording goes on.

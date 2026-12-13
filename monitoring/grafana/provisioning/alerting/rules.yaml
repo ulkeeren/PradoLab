@@ -1,5 +1,5 @@
 # Feed health alerts (TG-48). They fire in Grafana's Alerting page; with monitoring/grafana/telegram.yaml provisioned
-# (start.ps1 adds it when the Telegram token is set) they also go to Telegram.
+# (monitoring/pi/install.sh adds it when the Telegram token is set) they also go to Telegram.
 apiVersion: 1
 groups:
   - orgId: 1
