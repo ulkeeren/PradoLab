@@ -66,7 +66,7 @@ def write_openmetrics(series, path: str):
             for shard, pts in sorted(fams[fam], key=lambda x: (x[0] is not None, x[0] or "")):
                 lab = LABELS + (f',shard="{shard}"' if shard is not None else "")
                 for t, v in pts:
-                    f.write(f"{name}{{{lab}}} {v:g} {t:.3f}\n")
+                    f.write(f"{name}{{{lab}}} {v:.15g} {t:.3f}\n")
         f.write("# EOF\n")
 
 

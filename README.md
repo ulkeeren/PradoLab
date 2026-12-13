@@ -1008,6 +1008,18 @@ healthchecks.io check watches the whole chain from outside.
 3. Open `http://<PI_IP>:3000`: the dashboard "PradoLab · Feed sağlığı" is the home page and needs no login; sign in as
    `admin` / `admin` once and change the password. Grafana loads only its Prometheus plugin and downloads nothing.
 
+**On this PC until the Pi is ready**: the same dashboard, alert rules and history on 127.0.0.1 only, from the
+Prometheus 3.17.0 and Grafana OSS 13.4.0 Windows zips (SHA-256 checked) unpacked in `E:\monitoring`, data there too.
+It reads the running recorder's log through the log tail; nothing starts at logon, and there is no healthchecks
+watchdog or Telegram here. The first start loads `E:\monitoring\history.om.gz` (`python -m monitoring.history`).
+```powershell
+powershell -ExecutionPolicy Bypass -File monitoring\windows\start.ps1
+```
+```powershell
+powershell -ExecutionPolicy Bypass -File monitoring\windows\stop.ps1
+```
+Then open http://127.0.0.1:3000 (no login needed to view).
+
 **healthchecks.io**: create a check with period 1 minute and grace 3 minutes, put its ping URL in `config.env`, and
 add an email or Telegram integration there. Every minute the Pi pings it if Prometheus has a non-zero msg/s from the
 PC, and pings `/fail` (an alert at once) if not: recorder dead, PC off, or Prometheus down. A dead Pi or a dead home
@@ -1027,6 +1039,8 @@ Two sources, picked with "Kaynak":
 Panels, as listed in TG-47: excess lag per connection, its slope (ms per second: a growing queue at Binance, the
 earliest warning; ~1000 means the data stopped), total msg/s against excess lag (both up = load; lag up at a normal
 rate = the line or Binance), msg/s per connection, bytes/s, ping round trip, TCP, writer queue, gaps and disconnects.
+While `research/netprobe.ps1` writes `E:\tgdata\logs\netprobe.csv`, the log tail also exports its pings (modem,
+1.1.1.1, 8.8.8.8: highest per scrape and unanswered ones) and the PC's TCP segments resent and received (panels 9, 10).
 
 Alerts (Grafana > Alerting): "Bir bağlantının gecikmesi büyüyor" (a connection's p99 lag grows faster than 50 ms/s for
 30 s) and "Bütün bağlantılar geride" (even the best connection over 1 s behind the baseline for 30 s). For Telegram:

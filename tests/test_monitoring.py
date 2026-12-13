@@ -99,3 +99,29 @@ def test_watchdog():
         assert run("http://127.0.0.1:1") == "/ping/abc/fail"  # nothing listens there
     finally:
         srv.shutdown()
+
+
+def test_netprobe(tmp_path):
+    csv = tmp_path / "netprobe.csv"
+    head = "time,ms_192.168.1.1,ms_1.1.1.1,resent,received\n"
+    csv.write_text(head + "2026-12-13 21:00:00,0,56,100,5000\n")
+    p = logtail.Netprobe(str(csv))
+    p.poll()  # starts at the end: the old row is not counted
+    with open(csv, "a") as f:
+        f.write("2026-12-13 21:00:01,1,-1,101,5100\n2026-12-13 21:00:02,0,80,102,5200\n2026-12-13 21:00:0")
+    p.poll()
+    text = p.render()
+    assert 'netprobe_ping_ms{target="1.1.1.1"} 80' in text and 'netprobe_ping_ms{target="192.168.1.1"} 1' in text
+    assert 'netprobe_ping_timeouts_total{target="1.1.1.1"} 1' in text
+    assert "netprobe_tcp_segments_received_total 5200\n" in text and "netprobe_tcp_segments_resent_total 102\n" in text
+    assert "netprobe_ping_ms{" not in p.render()  # the peak restarts with each scrape
+    csv.write_text(head + "2026-12-14 09:00:00,0,-1,1,10\n")  # netprobe started again: a shorter file
+    p.poll()
+    assert 'netprobe_ping_timeouts_total{target="1.1.1.1"} 2' in p.render()
+
+
+def test_counters_keep_precision():
+    s = logs.status(GO.replace("recorded=136033687", "recorded=136033687123"))
+    t = logtail.Tail(".")
+    t.last = dict(s, t=time.time())
+    assert "gofeed_recorded_total 136033687123\n" in t.render()
