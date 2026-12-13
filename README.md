@@ -978,6 +978,8 @@ experiment. So the line itself should be fixed too:
 and `PradoLab Compact` (hourly; closed hours + 5 min grace become Parquet; a WAL is deleted 48 h after its hour, only if
 its segment reads back with the same row count). Compaction log: `E:\tgdata\logs\compact.log`. Remove with
 `Unregister-ScheduledTask -TaskName 'PradoLab Recorder' -Confirm:$false` (same for `PradoLab Compact`).
+Add `-AtBoot` (from an admin PowerShell) to start at boot whether or not anyone signs in: a Windows Update restart
+that waits at the sign-in screen otherwise stops the recording until someone signs in (2026-12-10: 18 hours lost).
 The tasks run while you are logged on (no admin rights needed); the machine must not sleep. `-Go` makes the recorder
 task run the Go listener. The recorder task runs at normal priority: Task Scheduler's default (below normal) let
 Windows throttle it into seconds of lag and disconnects.
