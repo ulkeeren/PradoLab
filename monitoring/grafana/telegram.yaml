@@ -1,0 +1,20 @@
+# Telegram contact point and the policy sending every alert to it (TG-48). No secrets here: Grafana reads the bot
+# token and chat id from the environment, which start.ps1 sets from E:\monitoring\telegram.ps1 (see README).
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: telegram
+    receivers:
+      - uid: telegram
+        type: telegram
+        settings:
+          bottoken: "${TELEGRAM_BOT_TOKEN}"
+          chatid: "${TELEGRAM_CHAT_ID}"  # quoted: a chat id is a number, Telegram settings want a string
+          parse_mode: None
+policies:
+  - orgId: 1
+    receiver: telegram
+    group_by: [alertname]
+    group_wait: 10s
+    group_interval: 1m
+    repeat_interval: 1h

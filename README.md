@@ -972,6 +972,49 @@ experiment. So the line itself should be fixed too:
   "Allow downloads from other PCs". Other bulk downloaders (OneDrive, Steam, browsers) have their own limits;
   `stress/burst/spikes.ps1` shows which process fills the line.
 
+### Feed health dashboard (`monitoring/`, TG-48)
+
+Prometheus and Grafana on this PC, listening on 127.0.0.1 only. Programs in `E:\monitoring` (Prometheus 3.17.0 and
+Grafana OSS 13.4.0 Windows zips, SHA-256 checked); their data in `%LOCALAPPDATA%\pradolab-monitoring`, on the internal
+SSD, because `E:` is the USB disk the recorder writes to and Grafana's first start alone runs ~800 SQLite migrations.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File monitoring\start.ps1         # log tail :9102, Prometheus :9090, Grafana :3000
+powershell -ExecutionPolicy Bypass -File monitoring\start.ps1 -Stop
+```
+
+Nothing starts at logon: run it again after a reboot. Grafana loads only its Prometheus plugin and downloads nothing
+(its default first start fetches 7 app plugins from grafana.com and runs 15 unused data-source processes).
+
+Open http://127.0.0.1:3000 (the dashboard "PradoLab · Feed sağlığı" is the home page; viewing needs no login, editing
+needs the `admin` login, whose first password Grafana asks you to change). Two sources, picked with "Kaynak":
+- `gofeed-log`: the running recorder's newest log, read by `python -m monitoring.logtail` (msg/s and p99 lag per
+  connection, queue, gaps, reconnects, disconnects). The history since 2026-10-06 was loaded once with
+  `python -m monitoring.history` (Prometheus stopped; it writes blocks with promtool), under the same labels, so the
+  past and the live tail are one series. Lag lines of the Python recorder are often negative (its clock correction was
+  off); excess lag, p99 minus the trailing 6 h median of p50, cancels a steady clock error.
+- `gofeed`: a gofeed started with `--metrics-addr 127.0.0.1:9101` serves `/metrics` itself, adding per connection the
+  wire bytes (TLS, compressed), our ping's round trip (a ping every 5 s; the pong queues behind the data Binance has
+  not sent yet) and TCP stats read with `SIO_TCP_INFO` (Windows 10 1703+, no admin rights): smoothed and minimum RTT,
+  receive window, bytes that arrived out of order (a lost packet ahead of them), retransmission timeouts. The byte,
+  ping and TCP panels always read this source. The production recorder gets it only when an exe with the flag goes
+  live; until then those panels are empty.
+
+Panels, as listed in TG-47: excess lag per connection, its slope (ms per second: a growing queue at Binance, the
+earliest warning; ~1000 means the data stopped), total msg/s against excess lag (both up = load; lag up at a normal
+rate = the line or Binance), msg/s per connection, bytes/s, ping round trip, TCP, writer queue, gaps and disconnects.
+Retention is 5 years (the data is a few MB per month).
+
+Alerts (Grafana > Alerting): "Bir bağlantının gecikmesi büyüyor" (a connection's p99 lag grows faster than 50 ms/s for
+30 s) and "Bütün bağlantılar geride" (even the best connection over 1 s behind the baseline for 30 s). To get them on
+Telegram:
+1. In Telegram, talk to `@BotFather`, send `/newbot`, and copy the token it gives.
+2. Send your new bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` in a browser; the number
+   at `"chat":{"id":...}` is your chat id.
+3. Create `E:\monitoring\telegram.ps1` (outside the repo) with
+   `$env:TELEGRAM_BOT_TOKEN = '<token>'; $env:TELEGRAM_CHAT_ID = '<chat id>'` and run `start.ps1` again. It then
+   provisions `monitoring/grafana/telegram.yaml`, which reads both from the environment and sends every alert there.
+
 ### Autostart and automatic compaction (Windows Task Scheduler)
 
 `powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1` registers `PradoLab Recorder` (supervisor at logon)

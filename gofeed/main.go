@@ -30,12 +30,20 @@ func main() {
 	barsPerDay := flag.Int("bars-per-day", 50, "target bars/day/symbol for the saved thresholds")
 	perConn := flag.Int("streams-per-conn", 100, "symbols per websocket connection (max 1024); 100 = 8 connections for ~770 symbols, chosen by TG-14 measurements")
 	refreshMin := flag.Float64("refresh-min", -1, "re-read the universe every N minutes (default 30 with --record and no --symbols, else off)")
+	metricsAddr := flag.String("metrics-addr", "", "serve Prometheus metrics on this loopback address, e.g. 127.0.0.1:9101 (default: off)")
 	flag.Bool("quiet-bars", true, "accepted for compatibility with the Python CLI; no bars are built here")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 
 	if !validTag(*tag) {
 		log.Fatalf("bad --writer-tag %q", *tag)
+	}
+	if *metricsAddr != "" {
+		if err := loopbackOnly(*metricsAddr); err != nil {
+			log.Fatal(err)
+		}
+		metricsOn.Store(true)
+		pingEvery = 5 * time.Second // the ping round trip is a metric now
 	}
 	if *perConn < 1 || *perConn > 1024 {
 		log.Fatalf("--streams-per-conn must be 1..1024, got %d", *perConn)
@@ -126,6 +134,14 @@ func main() {
 	}
 
 	every(10*time.Minute, refreshClock) // the PC clock drifts; a stale offset makes lag figures meaningless
+
+	if metricsOn.Load() {
+		m := newMetrics()
+		list := func() []*Shard { shardsMu.Lock(); defer shardsMu.Unlock(); return slices.Clone(shards) }
+		every(5*time.Second, func() { m.tick(list(), st.msgs.Load()) })
+		go serveMetrics(ctx, *metricsAddr, m, feedState{st: st, written: &written, failed: &failed,
+			queue: func() int { return len(trades) }, symbols: &nSymbols, shards: list})
+	}
 
 	lastMsgs, lastT, lastShard := int64(0), time.Now(), map[*Shard]int64{}
 	every(10*time.Second, func() {

@@ -1,0 +1,14 @@
+# Feed health (TG-48). Started by monitoring/start.ps1; everything listens on 127.0.0.1 only.
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  # gofeed started with --metrics-addr 127.0.0.1:9101: per connection bytes, ping round trip, TCP stats
+  - job_name: gofeed
+    static_configs:
+      - targets: ["127.0.0.1:9101"]
+  # python -m monitoring.logtail: the running recorder's status lines (same names as the history import)
+  - job_name: gofeed-log
+    static_configs:
+      - targets: ["127.0.0.1:9102"]

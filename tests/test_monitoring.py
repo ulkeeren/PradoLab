@@ -1,0 +1,53 @@
+import os
+import time
+
+from monitoring import history, logs, logtail
+
+GO = ("2026/12/13 17:31:33.295682 623 msg/s | feed lag p50=459ms p99=2141ms | queue=7 | recorded=136033687 failed=0 "
+      "gaps=472 reconnects=8 bad=0 | shards 8/8 | msg/s/p99ms per shard: 79/2292 152/1711")
+PY = ("2026-10-20 00:00:00,441 INFO    tgbot: 453 msg/s | feed lag p50=-1633ms p99=-1481ms | backlog=[0, 2, 0, 1] | "
+      "bars=106097 gaps=5 reconnects=3 | sink written=106097 dropped=0")
+DROP = "2026/12/11 14:16:57.676947 shard 3 dropped: websocket: close 1006 (abnormal closure): unexpected EOF"
+
+
+def test_status_lines():
+    s = logs.status(GO)
+    assert (s["rate"], s["p50"], s["p99"], s["queue"]) == (623, 459, 2141, 7)
+    assert (s["gaps"], s["reconnects"], s["recorded"]) == (472, 8, 136033687)
+    assert s["per"] == [(79, 2292), (152, 1711)]
+    p = logs.status(PY)  # negative lag: the Python recorder's clock correction was off; the line still counts
+    assert (p["p50"], p["p99"], p["queue"], p["recorded"]) == (-1633, -1481, 3, 106097) and "per" not in p
+    assert logs.drop(DROP)[1] == "3"
+    assert logs.status(DROP) is None and logs.drop(GO) is None
+
+
+def test_history_openmetrics(tmp_path):
+    (tmp_path / "tgbot-A-1.log").write_text("\n".join([DROP, GO, GO.replace("17:31:33", "17:31:43"), PY]) + "\n")
+    series = history.collect(str(tmp_path), before=time.time())
+    assert series["gofeed_lag_p99_ms", "1"] == [(logs.status(GO)["t"], 1711.0), (logs.status(GO)["t"] + 10, 1711.0)]
+    assert [v for _, v in series["gofeed_shard_reconnects", "3"]] == [1, 1]
+    assert len(series["gofeed_msgs_per_s", "all"]) == 3
+    out = tmp_path / "h.om"
+    history.write_openmetrics(series, str(out))
+    text = out.read_text()
+    assert text.endswith("# EOF\n")
+    assert "# TYPE gofeed_gaps counter\n" in text and 'gofeed_gaps_total{job="gofeed-log",instance="127.0.0.1:9102"} 472 ' in text
+    # every family's samples sit together, after its TYPE line
+    fams = [l.split()[2] for l in text.splitlines() if l.startswith("# TYPE")]
+    assert len(fams) == len(set(fams))
+
+
+def test_logtail(tmp_path):
+    now = time.strftime("%Y/%m/%d %H:%M:%S.000000")
+    log = tmp_path / "tgbot-A-2.log"
+    log.write_text(DROP + "\n" + GO.replace("2026/12/13 17:31:33.295682", now) + "\n" + "2026/12/13 17:31:4")
+    tail = logtail.Tail(str(tmp_path))
+    tail.poll()
+    text = tail.render()
+    assert 'gofeed_lag_p99_ms{shard="1"} 1711' in text and 'gofeed_shard_reconnects_total{shard="3"} 1' in text
+    assert "gofeed_queue 7" in text
+    old = tmp_path / "tgbot-A-3.log"  # a stale recorder: no values, so Prometheus shows a gap
+    old.write_text(GO + "\n")
+    os.utime(old, (time.time() + 5, time.time() + 5))
+    tail.poll()
+    assert "gofeed_msgs_per_s" not in tail.render() and "gofeed_log_age_seconds" in tail.render()

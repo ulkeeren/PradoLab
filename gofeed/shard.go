@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"log"
@@ -22,10 +23,11 @@ import (
 
 var wsBase = "wss://fstream.binance.com/market/stream?streams=" // a var so tests can point it at a fake server
 
-const (
-	pingEvery   = 30 * time.Second
-	readTimeout = 70 * time.Second // no frame (data, ping or pong) for this long = dead connection
-)
+const readTimeout = 70 * time.Second // no frame (data, ping or pong) for this long = dead connection
+
+// pingEvery is how often we ping Binance; --metrics-addr shortens it to measure the round trip (well inside Binance's
+// 10 incoming messages per second per connection).
+var pingEvery = 30 * time.Second
 
 type Stats struct {
 	msgs, badMsgs, reconnects, gaps atomic.Int64
@@ -48,6 +50,12 @@ type Shard struct {
 	lagMu     sync.Mutex
 	lag       []float64        // local receive time - exchange event time, ms
 	lastAgg   map[string]int64 // only touched by the shard's own goroutine
+
+	// for /metrics (metrics.go)
+	bytes, gaps, reconnects atomic.Int64
+	mlag                    []float64    // like lag, drained by the metrics window; filled only while metricsOn
+	pingNs                  atomic.Int64 // last ping -> pong round trip, ns; 0 = none yet
+	tcp                     net.Conn     // the live TCP connection under the TLS, for its TCP stats; under mu
 }
 
 func newShard(id int, symbols []string) *Shard {
@@ -200,6 +208,7 @@ func (s *Shard) run(ctx context.Context, out chan<- Trade, st *Stats) {
 		}
 		log.Printf("shard %d dropped: %v; reconnecting in %v", s.id, err, backoff)
 		st.reconnects.Add(1)
+		s.reconnects.Add(1)
 		select {
 		case <-ctx.Done():
 			return
@@ -214,12 +223,13 @@ func (s *Shard) session(ctx context.Context, syms []string, out chan<- Trade, st
 	// Compression (permessage-deflate) cuts the bytes per message ~1.5x. Without it, in the 23.11.2026 burst the
 	// home line could not carry both recorders and Binance kept dropping this one while Python (compressed) held on.
 	d := websocket.Dialer{HandshakeTimeout: 15 * time.Second, Proxy: http.ProxyFromEnvironment, ReadBufferSize: 64 << 10,
-		EnableCompression: true}
+		EnableCompression: true, NetDialContext: s.dial}
 	c, resp, err := d.DialContext(ctx, wsBase+strings.Join(streams(syms), "/"), nil)
 	if err != nil {
 		return false, err
 	}
 	defer c.Close()
+	defer func() { s.mu.Lock(); s.tcp = nil; s.mu.Unlock() }()
 	s.mu.Lock()
 	s.conn = c
 	var missed, stale []string // added or dropped while we were dialing
@@ -243,7 +253,13 @@ func (s *Shard) session(ctx context.Context, syms []string, out chan<- Trade, st
 
 	alive := func() { c.SetReadDeadline(time.Now().Add(readTimeout)) }
 	alive()
-	c.SetPongHandler(func(string) error { alive(); return nil })
+	c.SetPongHandler(func(data string) error { // our ping carries its send time; the pong echoes it
+		alive()
+		if len(data) == 8 {
+			s.pingNs.Store(max(1, time.Now().UnixNano()-int64(binary.BigEndian.Uint64([]byte(data)))))
+		}
+		return nil
+	})
 	c.SetPingHandler(func(data string) error { // Binance pings us; answering keeps the connection, like the default handler
 		alive()
 		err := c.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(5*time.Second))
@@ -261,7 +277,8 @@ func (s *Shard) session(ctx context.Context, syms []string, out chan<- Trade, st
 			case <-done:
 				return
 			case <-t.C:
-				c.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+				c.WriteControl(websocket.PingMessage, binary.BigEndian.AppendUint64(nil, uint64(time.Now().UnixNano())),
+					time.Now().Add(5*time.Second))
 			}
 		}
 	}()
@@ -323,13 +340,18 @@ func (s *Shard) handle(raw []byte, out chan<- Trade, st *Stats) {
 	}
 	st.msgs.Add(1)
 	s.msgs.Add(1)
+	lag := recvMs + st.offset() - float64(d.EventTime)
 	s.lagMu.Lock()
-	s.lag = append(s.lag, recvMs+st.offset()-float64(d.EventTime))
+	s.lag = append(s.lag, lag)
+	if metricsOn.Load() {
+		s.mlag = append(s.mlag, lag)
+	}
 	s.lagMu.Unlock()
 
 	// aggTrade ids are sequential per symbol: a hole means trades we never received
 	if prev, ok := s.lastAgg[d.Symbol]; ok && d.AggID != prev+1 {
 		st.gaps.Add(1)
+		s.gaps.Add(1)
 		log.Printf("%s: agg id gap %d -> %d", d.Symbol, prev, d.AggID)
 	}
 	s.lastAgg[d.Symbol] = d.AggID
