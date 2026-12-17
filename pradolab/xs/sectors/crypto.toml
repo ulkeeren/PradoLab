@@ -1,0 +1,105 @@
+# PradoLab sector map: crypto. Hand-curated; there is no official crypto sector standard. Loosely follows the
+# DACS / Messari split (currency, smart-contract platforms, DeFi, culture...) with the groups this lab needs.
+#
+# Keys are instrument ids: the exchange symbol without its quote currency (BTCUSDT -> BTC, 1000PEPEUSDT -> 1000PEPE),
+# so a 1000x contract and an unrelated ticker that happens to share the base never collide. An id sits in one
+# sector only (the loader refuses duplicates). Ids missing here are reported as "Other": add them in a new version.
+#
+# Bump `version` on every change and say what changed below; results record the version they used.
+# 1 (2026-12-17): first map, Binance USD-M perps listed 2020-2026.
+
+version = 1
+updated = "2026-12-17"
+excluded = ["TradFi", "Index", "Stable"]  # not crypto sectors: left out of the crypto universe by default
+
+[sectors]
+# Payments, proof-of-work and privacy coins: the "currency" group.
+Currency = ["BTC", "LTC", "BCH", "BSV", "XRP", "XLM", "DASH", "XMR", "ZEC", "XVG", "ZEN", "DGB", "RVN", "XEM",
+  "1000XEC", "ACH", "COTI", "SXP", "PUNDIX", "KAS", "USTC"]
+
+# Smart-contract platforms (layer 1).
+L1 = ["ETH", "SOL", "ADA", "AVAX", "DOT", "ATOM", "NEAR", "TRX", "EOS", "A", "ALGO", "APT", "SUI", "SEI", "TON",
+  "ICP", "HBAR", "EGLD", "FTM", "S", "KAVA", "CELO", "ONE", "ZIL", "NEO", "GAS", "QTUM", "ONT", "ONG", "IOTA", "VET",
+  "VTHO", "XTZ", "WAVES", "ETC", "ETHW", "CFX", "FLOW", "MINA", "ROSE", "ASTR", "KSM", "LUNA", "LUNA2", "1000LUNC",
+  "CKB", "IOST", "ICX", "KLAY", "KAIA", "BERA", "MON", "XPL", "SOMI", "AERGO", "AMB", "ARK", "BTS", "CC", "CHR",
+  "DUSK", "FOGO", "G", "GLMR", "HIVE", "INIT", "IP", "KDA", "MOVR", "NIGHT", "NTRN", "NULS", "PHAROS", "REEF",
+  "REI", "SAGA", "SCRT", "STABLE", "STEEM", "STRAX", "SYS", "TAC", "TOMO", "VIC", "M"]
+
+# Scaling: rollups, sidechains, Bitcoin layer 2s, appchain stacks.
+L2 = ["MATIC", "POL", "ARB", "OP", "STRK", "ZK", "MANTA", "METIS", "SKL", "LRC", "OMG", "DYM", "ALT", "STX", "MERL",
+  "BTR", "B2", "BOB", "HEMI", "TAIKO", "LINEA", "SCR", "MEGA", "MOVE", "AZTEC", "CYBER", "ERA", "KAT", "LAYER", "LSK",
+  "SONIC", "SOON", "SOPH", "ZRC"]
+
+# Decentralised finance: DEXs, lending, derivatives, liquid staking and restaking, stablecoin protocols, yield.
+DeFi = ["UNI", "AAVE", "MKR", "SKY", "COMP", "CRV", "SUSHI", "1INCH", "SNX", "YFI", "YFII", "BAL", "BNT", "KNC", "DYDX",
+  "GMX", "PERP", "LDO", "RPL", "FXS", "FRAX", "CVX", "LQTY", "PENDLE", "JUP", "RAY", "RAYSOL", "CAKE", "JOE", "DODO",
+  "ALPHA", "ALPACA", "RUNE", "INJ", "ENA", "ETHFI", "EIGEN", "MORPHO", "AERO", "VELODROME", "USUAL", "RESOLV",
+  "DRIFT", "AEVO", "HFT", "LISTA", "SOLV", "ZRX", "AKRO", "ANC", "ANT", "APR", "AUCTION", "AVNT", "BABY", "BADGER",
+  "BAKE", "BANANA", "BANK", "BARD", "BB", "BEL", "BOND", "BR", "BSW", "BZRX", "C98", "CAP", "CETUS", "CHESS", "CLO",
+  "COW", "DEEP", "DEGO", "DEXE", "DF", "DOLO", "EUL", "EVAA", "F", "FF", "FIDA", "FIS", "FLM", "FLUID", "FOLKS",
+  "FORTH", "FRONT", "GRVT", "HAEDAL", "HIFI", "HOME", "HUMA", "IDEX", "IR", "JST", "JTO", "KERNEL", "KMNO", "LEND",
+  "LEVER", "LINA", "LIT", "MAGMA", "MAV", "MET", "MILK", "MITO", "MLN", "MMT", "MYX", "OGN", "ORCA", "ORDER",
+  "PUFFER", "PUMPBTC", "QUICK", "RDNT", "REZ", "RIVER", "RSR", "SPELL", "SPK", "SRM", "STBL", "STO", "SUN", "SWELL",
+  "THE", "TRADOOR", "TREE", "TURTLE", "UNFI", "VELVET", "WLFI", "XVS", "YALA", "YB", "DODOX", "EDGE", "NOM", "WET", "BTW"]
+
+# Centralised and decentralised exchange tokens, wallets and launchpads.
+Exchange = ["BNB", "FTT", "ASTER", "HYPE", "WOO", "TWT", "SFP", "PUMP", "FORM"]
+
+# Meme coins, including Bitcoin BRC-20 tokens.
+Meme = ["DOGE", "1000SHIB", "1000PEPE", "1000FLOKI", "1000BONK", "WIF", "BOME", "MEW", "POPCAT", "NEIRO", "NEIROETH",
+  "TURBO", "PNUT", "MOODENG", "GOAT", "FARTCOIN", "TRUMP", "MELANIA", "PENGU", "SPX", "BRETT", "PEOPLE", "MEME",
+  "1MBABYDOGE", "CHILLGUY", "PIPPIN", "ACT", "BANANAS31", "BROCCOLI714", "BROCCOLIF3B", "MUBARAK", "DOGS", "1000CAT",
+  "CAT", "1000CHEEMS", "1000RATS", "1000SATS", "ORDI", "1000000MOG", "1000000BOB", "1000WHY", "MYRO", "PONKE", "TST",
+  "TUT", "USELESS", "GIGGLE", "4", "B", "BAN", "BULLA", "DEGEN", "HIPPO", "JELLYJELLY", "KOMA", "MARSCOIN", "PENG",
+  "SLERF", "TOSHI", "VINE", "WEN", "CLANKER", "哈基米", "币安人生", "我踏马来了", "牛来", "龙虾", "IDOL"]
+
+# AI: agents, compute, data and model networks.
+AI = ["FET", "AGIX", "OCEAN", "RNDR", "RENDER", "TAO", "WLD", "ARKM", "AI16Z", "VIRTUAL", "AIXBT", "GRIFFAIN",
+  "ZEREBRO", "SWARMS", "COOKIE", "CGPT", "IO", "NMR", "AKT", "GRASS", "PHB", "VANA", "KAITO", "SAHARA", "AI", "AIOT",
+  "AIN", "SKYAI", "BLUAI", "COAI", "UAI", "AIA", "AIO", "AIGENSYN", "RECALL", "SAPIEN", "PROMPT", "VVV", "ALCH",
+  "0G", "AGT", "ALLO", "ARC", "ARIA", "ATH", "AVA", "AVAAI", "AWE", "BID", "CARV", "ELSA", "FLOCK", "HOLO", "IN",
+  "KITE", "LYN", "MIRA", "NEWT", "OPEN", "PORT3", "Q", "SENT", "SHELL", "SIREN", "TRUST", "VANRY", "TA", "XNY", "US", "UB", "JCT"]
+
+# Gaming, metaverse, NFTs, fan tokens and social / tap-to-earn apps.
+Gaming = ["AXS", "SAND", "MANA", "GALA", "ENJ", "ILV", "IMX", "APE", "MAGIC", "YGG", "PIXEL", "PORTAL", "BIGTIME",
+  "BEAMX", "VOXEL", "ALICE", "TLM", "GMT", "SUPER", "XAI", "ACE", "MAVIA", "AGLD", "HIGH", "GHST", "WAXP", "NFP",
+  "BLUR", "RARE", "MBOX", "ALPINE", "CHZ", "SANTOS", "ASR", "OG", "NOT", "HMSTR", "CATI", "MEMEFI", "1000X", "A2Z",
+  "ANIME", "ARTY", "AUDIO", "B3", "BEAT", "BIRB", "BNX", "COCOS", "COMBO", "CROSS", "D", "DAR", "DOOD", "ESPORTS",
+  "FIGHT", "FUN", "GUN", "KGEN", "LOKA", "MBL", "ME", "MOCA", "NXPC", "PLAY", "RONIN", "SLP", "SPORTFUN", "TNSR",
+  "UXLINK", "ZORA", "RAVE", "GUA", "POWER", "EDU"]
+
+# Infrastructure: oracles, interoperability and bridges, storage, DePIN, indexing, identity, ZK proving.
+Infra = ["LINK", "PYTH", "BAND", "TRB", "API3", "UMA", "DIA", "RED", "AT", "GRT", "FIL", "AR", "STORJ", "SC", "BTT",
+  "1000BTTC", "HNT", "IOTX", "ANKR", "RLC", "GLM", "ZRO", "W", "AXL", "QNT", "TIA", "SSV", "LPT", "THETA", "ENS", "ID",
+  "MASK", "CTSI", "NKN", "ARPA", "CELR", "SYN", "STG", "OMNI", "ZETA", "POWR", "JASMY", "MDT", "KEY", "OXT", "ORBS",
+  "2Z", "ACU", "ACX", "ATA", "BAS", "BAT", "BICO", "BLESS", "BLZ", "BMT", "BREV", "C", "CTK", "CVC", "CYS", "DENT",
+  "ENSO", "FHE", "FIO", "FLUX", "GAL", "GPS", "GTC", "H", "HOT", "HYPER", "ICNT", "IRYS", "KEEP", "LA", "LOOM", "MTL",
+  "NAORIS", "NIL", "NU", "OBOL", "PARTI", "PHA", "PROM", "PROVE", "RAD", "REN", "RIF", "SAFE", "SIGN", "SKATE", "SNT",
+  "SQD", "STMX", "STPT", "SXT", "T", "TANSSI", "VIDT", "WAL", "WCT", "XPIN", "ZAMA", "ZKC", "ZKJ", "ZKP", "ZBT", "ON", "GWEI", "HEI", "ESP", "BILL"]
+
+# Tokenised real-world assets and on-chain credit.
+RWA = ["ONDO", "OM", "MANTRA", "PLUME", "POLYX", "CFG", "SYRUP", "TRU", "EDEN", "LUMIA", "RLS"]
+
+# Not crypto sectors (see `excluded`).
+TradFi = ["XAU", "XAUT", "PAXG", "XAG", "XPT", "XPD", "CL", "BZ", "NATGAS", "COPPER", "USDBRL",
+  "AAOI", "AAPL", "ABBV", "ACN", "ADBE", "AKAM", "ALAB", "AMAT", "AMC", "AMD", "AMDL", "AMGN", "AMZN", "ANET",
+  "ANTHROPIC", "APLD", "APP", "ARM", "ASML", "ASTS", "AVGO", "AXTI", "BABA", "BAC", "BE", "BITO", "BMNR", "BRKB", "BYD",
+  "CCJ", "CEG", "CIEN", "COHR", "COIN", "COST", "CRCL", "CRDO", "CRM", "CRML", "CRWD", "CRWV", "CSCO",
+  "CSOPSAMSUNG2L", "CSOPSKHYNIX2L", "CVNA", "CXMT", "DDOG", "DELL", "DIS", "DJT", "DKNG", "EBAY", "EQT", "ETN", "EWJ",
+  "EWT", "EWY", "EWZ", "EWZS", "FLNC", "FOXCONN", "FRHC", "GDX", "GEV", "GLW", "GME", "GOOGL", "GPRO", "GS", "GTLB",
+  "HANMI", "HD", "HIMS", "HK0625", "HK0700", "HK0992", "HK1810", "HK1888", "HOOD", "HPE", "HUT", "HYUNDAI", "IBIT",
+  "IBKR", "IBM", "IGV", "INTC", "IONQ", "IREN", "IWM", "JNJ", "JPM", "KLAC", "KO", "KODEX200", "KUAISHOU",
+  "LGELECTRONICS", "LITE", "LLY", "LRCX", "MARA", "MCD", "MDB", "MEDIATEK", "MEITUAN", "MELI", "META", "MINIMAX", "MP",
+  "MRK", "MRNA", "MRVL", "MSFT", "MSTR", "MSTU", "MU", "MUU", "NAVER", "NBIS", "NET", "NFLX", "NIO", "NKE",
+  "NOK", "NOW", "NVD", "NVDA", "NVDL", "NVO", "OKLO", "ONDS", "OPENAI", "ORCL", "OXY", "PANW", "PATH", "PDD", "PFE",
+  "PLTR", "POPMART", "PYPL", "QCOM", "QQQ", "RDDT", "RDW", "RIVN", "RKLB", "SAMSUNG", "SAMSUNGEM", "SHOP", "SKHY",
+  "SKHYNIX", "SMCI", "SMH", "SMR", "SNDK", "SNOW", "SNPS", "SOFI", "SONY", "SOXL", "SOXS", "SOXX", "SPCX", "SPY",
+  "SQQQ", "TEAM", "TEM", "TENCENT", "TER", "TMF", "TQQQ", "TSLA", "TSLL", "TSM", "TTWO", "TXN", "TZA", "UBER", "UNH",
+  "UNITREE", "URNM", "USAR", "UVXY", "VKTX", "WDC", "WMT", "XBI", "XIAOMI", "XLE", "XOM", "ZHIPU", "ZHONGJI", "ZM",
+  "ZS"]
+
+# Exchange-built baskets and ratios.
+Index = ["DEFI", "BTCDOM", "FOOTBALL", "BLUEBIRD"]
+
+# Stablecoins.
+Stable = ["USDC", "BUSD", "TUSD", "USDP", "FDUSD"]

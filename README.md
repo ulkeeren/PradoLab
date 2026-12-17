@@ -637,6 +637,25 @@ The basket's beta to BTC depends on the horizon (`horizon_betas`; non-overlappin
 - The per-day drift table uses the mean of the alts' log returns, not the held basket (a small Jensen difference),
   and leaves out moves across recording outages.
 
+## Sectors: a daily cross-section since 2020 (`pradolab/xs`)
+
+Compare coins with each other, inside their sector or across all, and test any strategy the same way (TG-52).
+
+- **Sector map** (`pradolab/xs/sectors/crypto.toml`): there is no official crypto sector standard, so the map is
+  hand-curated and versioned: Currency, L1, L2, DeFi, Exchange, Meme, AI, Gaming, Infra and RWA, plus TradFi, Index
+  and Stable, which are left out of the crypto universe. Keys are instrument ids (the symbol without its quote), so
+  an equity map with tickers would plug into the same code.
+- **Daily panel** (`python -m pradolab.xs panel --root E:\tgdata`, about a minute, cached in `ROOT/xs/`): 2,540 days
+  from 1-minute mark prices, delisted coins included. Signals see the midnight close; trades fill an hour later;
+  funding is summed per holding day. The universe is the month's top 50 USDT perps by trading activity over the
+  three months before (Vision's archive sizes), so it never knows which coins survived. Days when Binance's own
+  mark files are missing for every symbol are flagged and not traded.
+- **Lab** (`pradolab/xs/lab.py`): cross-sectional ranks and z-scores (overall or per sector), rolling betas to BTC,
+  and the residual return of each coin after its sector and its beta (a per-day regression on sector dummies and
+  beta; applied to a weight vector, the same projection is the hedge). A strategy is any function that returns
+  weights; `evaluate` charges fees, slippage and funding and matches the multi-leg engine (exactly without costs);
+  `run_trials` adds the Deflated Sharpe, PBO and CPCV over the trials.
+
 ## Trading activity: calendar, self-excitation, forecasts (`pradolab/activity`, TG-44)
 
 When do bursts of trading happen, how much of a burst feeds itself, and how far ahead can it be seen? The recorder
