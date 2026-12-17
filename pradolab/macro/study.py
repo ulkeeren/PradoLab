@@ -182,7 +182,7 @@ def mark_busy(anns, t0, n_min):
 def overlap_bursts(anns, total, t0) -> dict:
     """TG-44: burst episodes (minutes over 3x the trailing 6-hour median trade count) and the announcements."""
     eps, _ = profile.bursts(total, t0)
-    times = np.array(sorted(a["ts"] for a in anns if a["exact"]))
+    times = np.array(sorted({a["ts"] for a in anns if a["exact"]}))  # PCE and GDP often share the minute
     starts = np.array([e["start"] for e in eps])
     if not len(starts) or not len(times):
         return {"bursts": int(len(starts))}
@@ -211,14 +211,14 @@ def overlap_lag(anns, log_dir) -> dict:
     # the logs are in the machine's local time; timestamp() of a naive datetime reads it in that zone -> UTC
     starts = np.array([int(t[e[0]].timestamp() * 1000) for e in eps])
     lo, hi = int(t[go][0].timestamp() * 1000), int(t[go][-1].timestamp() * 1000)
-    times = np.array([a["ts"] for a in anns if a["exact"] and lo <= a["ts"] <= hi])
+    times = np.array(sorted({a["ts"] for a in anns if a["exact"] and lo <= a["ts"] <= hi}))
     hit = [s for s in starts if ((times >= s - 10 * MIN) & (times <= s + 2 * MIN)).any()]
     span_min = (hi - lo) / MIN
     return {"episodes": int(len(starts)), "releases": int(len(times)), "at_release": len(hit),
             "chance_at_release": float(len(starts) * len(times) * 12 / max(span_min, 1)),
             "from": lo, "to": hi, "burst_started": int(sum(ratio[e[0]] >= fh.BURST for e in eps)),
             "hits": [{"start": int(s), "kinds": [a["kind"] for a in anns
-                                                 if a["exact"] and s - 2 * MIN <= a["ts"] <= s + 10 * MIN]}
+                                                 if a["exact"] and s - 10 * MIN <= a["ts"] <= s + 2 * MIN]}
                      for s in hit]}
 
 

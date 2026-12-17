@@ -824,6 +824,31 @@ chance.
 Untracked releases (jobless claims, PPI, retail sales) can sit in the control days, which makes the measured effects
 slightly smaller, not larger.
 
+Release days come from each release's FRED calendar, which also lists days that announce nothing: CPI's February
+seasonal-factor revision, the payroll benchmark notice and BEA side tables. A past day counts only if the release's
+own series got a new vintage that day (CPI: CPIAUCNS, payrolls: PAYEMS, PCE: PCEPI, GDP: the real GDP level GDPC1,
+so that an unchanged growth estimate still counts). October 2025 was never collected (the shutdown), so November
+2025's CPI m/m and October 2026's CPI y/y stay empty. FRED adds the coming year's BLS and BEA dates only once the
+agencies publish them, so in December the January CPI and payroll dates can be missing.
+
+**Results** (Binance USD-M history, September 2023 to December 2026, 247 announcements; the full explanation with
+charts is the "Makro açıklamalar ve kripto" page). In the first 5 minutes BTC volatility against the same minutes on
+quiet days, median per event:
+- CPI 4.1x, payrolls 3.8x, FOMC 3.3x. Every CPI and FOMC announcement and 38 of 39 payroll releases moved more than
+  their controls. Top-100 USD volume is 6-9x. ETH and SOL react about as much. Volatility drops below 1.5x after
+  about 15-20 minutes. At FOMC a second bump comes with the press conference at +30 minutes, and volatility stays
+  above 1.2x for about two hours.
+- PCE 1.9x and GDP 1.6x, gone within minutes. The two often share the minute (15 of 39).
+- ECB 1.2x, BoJ 1.1x (approximate times), TCMB 0.9x: crypto barely notices them.
+- The first 5 minutes' direction is split about evenly. Minutes 5-60 continue it in 38-56% of events by kind, which
+  is within what coin flips give for 27-39 events. The size of the move is predictable, its direction is not without
+  the surprise.
+- TG-44 bursts: 144 of 17,668 bursts start in the minute of a release or within 3 minutes after it, against about 12
+  by chance, and 124 of 226 releases are followed by one. But only 115 of the 2,152 bursts on :00/:30 are releases,
+  so the :00/:30 rhythm mostly comes from elsewhere.
+- TG-47 lag: in the 18 days of recorder logs, 3 of 543 lag episodes start right after a release (payrolls on 4
+  December, FOMC on 9 December), against about 1 by chance.
+
 ## Meta-labeling and the ETF trick
 
 ### ETF trick (`pradolab/backtest/etf.py`, AFML §2.4.1)
