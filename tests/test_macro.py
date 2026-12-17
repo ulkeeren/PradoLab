@@ -141,7 +141,7 @@ def test_fred_vintages_first_release_previous_revised():
         (date(2026, 3, 11), date(9999, 12, 31), date(2025, 12, 1), 100.2),
         (date(2026, 3, 11), date(9999, 12, 31), date(2026, 2, 1), 100.8),  # February: +0.2% on the revised Jan
     ]
-    rows = s.us_metric_rows("cpi_mm", rel, vint)
+    rows = s.us_metric_rows("cpi_mm", rel, vint, today=date(2026, 4, 9))
     jan, feb, apr = rows
     assert (jan["actual"], jan["previous"], jan["revised"]) == (0.3, 0.2, 0.4)
     assert (feb["actual"], feb["previous"]) == (0.2, 0.4)  # previous: January as revised that day
@@ -157,6 +157,13 @@ def test_fred_gdp_second_estimate_previous_is_advance():
     adv, sec = s.us_metric_rows("gdp", rel, vint)
     assert (adv["actual"], adv["previous"]) == (1.4, 2.0) and "Q4 2025" in adv["title"]
     assert (sec["actual"], sec["previous"], sec["revised"]) == (1.9, 1.4, 1.9)
+    # third estimate unchanged at 1.9: no new growth vintage, but the level series moved that day -> still an event;
+    # a BEA side-table day (neither moved) is dropped, a coming day is kept
+    rel += [date(2026, 3, 26), date(2026, 4, 2), date(2026, 4, 30)]
+    rows = s.us_metric_rows("gdp", rel, vint, event_days={date(2026, 1, 29), date(2026, 2, 26), date(2026, 3, 26)},
+                            today=date(2026, 4, 20))
+    assert [r["id"][-8:] for r in rows] == ["20260129", "20260226", "20260326", "20260430"]
+    assert (rows[2]["actual"], rows[2]["previous"]) == (1.9, 1.9) and rows[3]["actual"] is None
 
 
 def test_fred_json_parsers():

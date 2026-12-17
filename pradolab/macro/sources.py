@@ -443,6 +443,11 @@ METRICS = {
     "core_pce_mm": ("PCE", "PCEPILFE", "pct", 1, "% m/m", "Core PCE m/m"),
     "gdp": ("GDP", "A191RL1Q225SBEA", "level", 0, "% q/q ann.", "Real GDP"),
 }
+# A release date is an announcement only if this series got a new vintage that day. The release calendars also list
+# days that move no market: CPI's seasonal-factor revision in February (only the adjusted series change), the payroll
+# benchmark notice, BEA side tables. GDP is tested on the real level, because an unchanged growth estimate (2.1% then
+# 2.1%) leaves the growth series without a new vintage.
+EVENT_SERIES = {"CPI": "CPIAUCNS", "NFP": "PAYEMS", "PCE": "PCEPI", "GDP": "GDPC1"}
 
 
 def fred_url(path: str, key: str, **params) -> str:
@@ -478,25 +483,30 @@ def _metric(vint: dict, d: date, how: str, lag: int, quarterly: bool) -> float |
     p = vint.get(_period_back(d, lag, quarterly))
     if p is None:
         return None
-    return round(v - p, 1) if how == "diff" else round((v / p - 1) * 100, 2)
+    return round(v - p, 1) if how == "diff" else round((v / p - 1) * 100, 1)  # 1 decimal, as published
 
 
-def us_metric_rows(metric: str, releases: list[date], vintages: list[tuple]) -> list[dict]:
+def us_metric_rows(metric: str, releases: list[date], vintages: list[tuple], event_days: set | None = None,
+                   today: date | None = None) -> list[dict]:
     """One row per release day: actual = the newest period as published that day (first release); previous = the
     same period's earlier estimate if it had one (GDP second and third estimates), else the period before as revised
-    that day; revised = the same period today."""
+    that day; revised = the same period today. event_days: the days the kind's EVENT_SERIES got a vintage (default:
+    this series' own); past release days outside it are no announcement and are dropped."""
     kind, series, how, lag, unit, title = METRICS[metric]
     quarterly = metric == "gdp"
     snap = lambda day: {o: v for rs, re_, o, v in vintages if rs <= day <= re_}
     latest = snap(date(9999, 12, 31))
-    starts = {rs for rs, _, _, _ in vintages}
+    days = {rs for rs, _, _, _ in vintages} if event_days is None else event_days
+    settled = (today or date.today()) - timedelta(days=3)  # FRED posts a vintage the same day; allow a little slack
     out = []
     for i, r in enumerate(releases):
+        if r not in days and r < settled:
+            continue
         ts = et_ms(r.year, r.month, r.day, 8, 30)
         actual = previous = revised = None
         newest = None
         vr = snap(r)
-        if vr and r in starts:  # a vintage began that day: the release is out
+        if vr and r in days:  # the release is out
             newest = max(vr)
             actual = _metric(vr, newest, how, lag, quarterly)
             before = snap(r - timedelta(days=1))
@@ -519,12 +529,17 @@ def us_data(http: Http, key: str, start=date(2020, 1, 1), log=print) -> list[dic
                                  realtime_end="9999-12-31", include_release_dates_with_no_data="true",
                                  sort_order="asc", limit=10000))
         dates[kind] = [d for d in parse_release_dates(body) if d >= start]
+    events = {}
+    for kind, series in EVENT_SERIES.items():
+        body = http.get(fred_url("series/vintagedates", key, series_id=series,
+                                 realtime_start=(start - timedelta(days=60)).isoformat(), limit=10000))
+        events[kind] = {date.fromisoformat(d) for d in json.loads(body)["vintage_dates"]}
     out = []
     for metric, (kind, series, how, lag, unit, title) in METRICS.items():
         body = http.get(fred_url("series/observations", key, series_id=series,
                                  realtime_start=(start - timedelta(days=60)).isoformat(), realtime_end="9999-12-31",
                                  observation_start=(start - timedelta(days=800)).isoformat(), limit=100000))
-        rows = us_metric_rows(metric, dates[kind], parse_vintages(body))
+        rows = us_metric_rows(metric, dates[kind], parse_vintages(body), events[kind])
         log(f"fred {metric}: {len(rows)} releases, {sum(r['actual'] is not None for r in rows)} with values")
         out += rows
     return out
