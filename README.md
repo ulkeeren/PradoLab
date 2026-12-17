@@ -802,8 +802,8 @@ the only route.
   is not bypassed here.
 - No free consensus source for the data releases allows storing its forecasts. ForexFactory's terms forbid copying
   its calendar, including forecasts, and Investing.com, Trading Economics and MarketWatch forbid scraping. So
-  `expected` and `surprise` stay empty for US data. The news service's `macro_calendar` source (TG-20) still polls
-  ForexFactory's weekly feed; given those terms it should be switched off.
+  `expected` and `surprise` stay empty for US data. For the same reason the news service's `macro_calendar` source
+  (TG-20, ForexFactory's weekly feed) is switched off (`enabled = false`).
 
 A source that fails during an update keeps its rows from the last snapshot. Past decisions are fetched once; later
 updates reuse them.
@@ -1203,6 +1203,13 @@ rate = the line or Binance), msg/s per connection, bytes/s, ping round trip, TCP
 While `research/netprobe.ps1` writes `E:\tgdata\logs\netprobe.csv`, the log tail also exports its pings (modem,
 1.1.1.1, 8.8.8.8: highest per scrape and unanswered ones) and the PC's TCP segments resent and received (panels 9, 10).
 
+Macro announcements (TG-54) show as yellow markers on every graph (toggle "Makro açıklamalar"), five minutes wide,
+titled with the release (FOMC, CPI, NFP, PCE, GDP, ECB, TCMB; BoJ once its time is known). The log tail exports an
+announcement for five minutes from its time (`--macro-root`, default `E:\tgdata`, newest snapshot of
+`python -m pradolab.macro update`). `start.ps1` loads the ones since its last start into Prometheus (the first start:
+the last 90 days), and `python -m monitoring.history` puts those of its log period in the history file for the Pi.
+Labels carry no values, so updating the events does not add a second marker.
+
 Alerts (Grafana > Alerting): "Bir bağlantının gecikmesi büyüyor" (a connection's p99 lag grows faster than 50 ms/s for
 30 s) and "Bütün bağlantılar geride" (even the best connection over 1 s behind the baseline for 30 s). For Telegram:
 talk to `@BotFather`, send `/newbot` and copy the token; send the new bot any message, open
@@ -1322,12 +1329,12 @@ trust = 60                      # optional: 0..100, the most trusted copy of a s
 timeout = 10                    # optional: seconds per request (default 30, GDELT 60)
 max_age = "2d"                  # optional: flagged stale when the newest item is older ("90m", "6h", "3d")
 
-[[source]]                      # calendar: "ff_json" (weekly macro JSON), "fomc_html" (Fed meetings),
-                                # "tcmb_ppk_html" (TCMB rate decisions; its url takes {year})
+[[source]]                      # calendar: "fomc_html" (Fed meetings), "tcmb_ppk_html" (TCMB rate decisions;
+                                # its url takes {year}), "ff_json" (a weekly macro JSON with forecasts)
 id = "calendar_example"
 type = "calendar"
-format = "ff_json"
-url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+format = "fomc_html"
+url = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
 
 [[source]]                      # any JSON news API; ${VAR} comes from the environment or .env
 id = "api_example"
@@ -1368,8 +1375,9 @@ Both adapters are built and unit-tested with fakes, but **not live-tested**. Cre
 - GDELT asks for at most one request per 5 s and refreshes every 15 min. On 2026-11-30 it refused this IP even 10 s
   apart (a "Please limit requests" text with HTTP 200, later plain HTTP 429). Both count as 429 here, and a 429 without
   Retry-After waits at least one poll interval.
-- The weekly macro calendar feed has time, country, impact, forecast and previous, but no `actual`, so it does not
-  emit release items. The code handles `actual` for any feed that has one.
+- The weekly macro calendar feed (ForexFactory, `macro_calendar`) is switched off: its terms forbid copying the
+  calendar, forecasts included (TG-54). It had no `actual` either. The `ff_json` code handles `actual` for any feed
+  of that shape that has one.
 - Binance's robots.txt disallows `/bapi/`, so Binance announcements come from its official Telegram channel.
 - `t.me/s` works only for public channels with the web preview enabled, and it is polled (about 20 s), not pushed.
 - The ECB's certificate chains to a root that the Windows store here lacks; `certifi` is loaded next to the system

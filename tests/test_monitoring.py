@@ -125,3 +125,27 @@ def test_counters_keep_precision():
     t = logtail.Tail(".")
     t.last = dict(s, t=time.time())
     assert "gofeed_recorded_total 136033687123\n" in t.render()
+
+
+def test_macro_markers(tmp_path):
+    from monitoring import macro
+    row = lambda kind, title, ts, exact=True, actual=1.0: {"kind": kind, "title": title, "ts": ts, "exact": exact,
+                                                            "actual": actual}
+    t = 1_797_000_000_000
+    rows = [row("CPI", "CPI m/m (Nov 2026)", t), row("CPI", "Core CPI m/m (Nov 2026)", t),
+            row("FOMC", 'FOMC rate decision: 4-4.25% "x"', t + 3600_000),
+            row("BOJ", "BoJ rate decision", t, exact=False, actual=None)]  # a guessed time: left out until the result
+    anns = macro.announcements(rows)
+    assert anns == [(t / 1000, "CPI", "CPI m/m; Core CPI m/m"), (t / 1000 + 3600, "FOMC", "FOMC rate decision")]
+    live = macro.Live(str(tmp_path))
+    live.anns = anns
+    assert 'pradolab_macro_event{kind="CPI",title="CPI m/m; Core CPI m/m"} 1\n' in live.render(t / 1000 + 299)
+    assert "{" not in live.render(t / 1000 + 300) and "{" not in live.render(t / 1000 - 1)
+    empty = macro.Live(str(tmp_path))
+    empty.poll()  # no snapshot under the root: nothing to show
+    assert empty.anns == [] and empty.render(t / 1000) == macro.HELP
+    om = macro.openmetrics([(1.5, "TCMB", 'a "b" \\ c')])
+    assert 'pradolab_macro_event{job="gofeed-log",instance="pc",kind="TCMB",title="a \\"b\\" \\\\ c"} 1 1.500\n' in om
+    out = tmp_path / "h.om"
+    history.write_openmetrics({}, str(out), om)
+    assert out.read_text().endswith(om + "# EOF\n")

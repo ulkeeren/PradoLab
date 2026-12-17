@@ -15,6 +15,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from monitoring import macro
 from monitoring.logs import drop, status
 
 STALE_S = 60
@@ -145,11 +146,12 @@ def main():
     ap.add_argument("--logs", default="E:/tgdata/logs")
     ap.add_argument("--addr", default="127.0.0.1:9102")
     ap.add_argument("--netprobe", default="E:/tgdata/logs/netprobe.csv", help="research/netprobe.ps1's CSV, if present")
+    ap.add_argument("--macro-root", default="E:/tgdata", help="TG-54 announcements under <root>/macro become markers")
     a = ap.parse_args()
     host, port = a.addr.rsplit(":", 1)
     if not local(host):
         raise SystemExit("--addr must be a loopback or private LAN address, e.g. 192.168.1.2:9102")
-    tail, probe, lock = Tail(a.logs), Netprobe(a.netprobe), threading.Lock()
+    tail, probe, events, lock = Tail(a.logs), Netprobe(a.netprobe), macro.Live(a.macro_root), threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -157,12 +159,12 @@ def main():
                 self.send_error(404)
                 return
             with lock:
-                for src in (tail, probe):
+                for src in (tail, probe, events):
                     try:
                         src.poll()
-                    except OSError:  # a file is being rotated: answer with what we have
+                    except (OSError, ValueError, ImportError):  # a file is being rotated, or no pyarrow: answer with what we have
                         pass
-                body = (tail.render() + probe.render()).encode()
+                body = (tail.render() + probe.render() + events.render()).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

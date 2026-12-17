@@ -37,7 +37,7 @@ function Start-Part($name, $exe, $argList, $dir) {
 }
 
 Start-Part 'logtail' $Python @('-m', 'monitoring.logtail', '--logs', $Logs, '--netprobe', (Join-Path $Logs 'netprobe.csv'),
-    '--addr', '127.0.0.1:9102') (Split-Path $mon)
+    '--macro-root', (Split-Path $Logs), '--addr', '127.0.0.1:9102') (Split-Path $mon)
 
 $prom = Join-Path $Root 'prometheus-3.17.0.windows-amd64'
 $data = Join-Path $Root 'prometheus-data'
@@ -56,6 +56,22 @@ if ((Test-Path $hist) -and -not (Test-Path $marker)) {
     Remove-Item $om
     New-Item -ItemType File $marker | Out-Null
 }
+# Macro announcements (TG-54) since the last start become dashboard markers; the log tail shows new ones live.
+$mmark = Join-Path $data 'pradolab-macro-loaded'  # epoch seconds up to which they are loaded
+New-Item -ItemType Directory -Force $data | Out-Null
+$mom = Join-Path $env:TEMP 'pradolab-macro.om'
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$margs = @('-m', 'monitoring.macro', '--root', "`"$(Split-Path $Logs)`"", '--before', $now, '--out', "`"$mom`"")
+if (Test-Path $mmark) { $margs += @('--after', (Get-Content $mmark)) }
+if (Test-Path $mom) { Remove-Item $mom }
+$p = Start-Process -FilePath $Python -ArgumentList $margs -WorkingDirectory (Split-Path $mon) -Wait -PassThru -WindowStyle Hidden
+$ok = $p.ExitCode -eq 0
+if ($ok -and (Test-Path $mom)) {
+    & (Join-Path $prom 'promtool.exe') tsdb create-blocks-from openmetrics --max-block-duration=24h $mom $data | Out-Null
+    $ok = $LASTEXITCODE -eq 0
+    Remove-Item $mom
+}
+if ($ok) { Set-Content $mmark $now } else { Write-Warning 'macro markers not loaded; the next start tries again' }
 $cfg = Join-Path $Root 'prometheus.yml'
 (Get-Content (Join-Path $mon 'prometheus.yml')) -replace 'PC_IP', '127.0.0.1' | Set-Content -Encoding ascii $cfg
 Start-Part 'prometheus' (Join-Path $prom 'prometheus.exe') @(
