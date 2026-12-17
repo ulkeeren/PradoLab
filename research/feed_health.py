@@ -92,6 +92,32 @@ def windows_updates(path):
     return out
 
 
+def episodes(rows):
+    """Arrays of the status rows (time, msg/s, p50, p99, Go?, daily baseline, its per-row value, excess p99,
+    rate over the trailing hour's median) and the episodes behind: lists of row indices, Go recorder only."""
+    t = np.array([r[0] for r in rows])
+    rate = np.array([r[1] for r in rows])
+    p50 = np.array([r[2] for r in rows])
+    p99 = np.array([r[3] for r in rows])
+    go = np.array([r[4] == "go" for r in rows])
+    day = np.array([x.date() for x in t])
+    base = {d: float(np.median(p50[day == d])) for d in set(day)}
+    b = np.array([base[d] for d in day])
+    excess = p99 - b
+    med = np.array([np.median(rate[max(0, i - 360):i + 1]) for i in range(len(rate))])  # trailing hour
+    ratio = rate / np.maximum(med, 1)
+    idx = [i for i in np.flatnonzero(go) if excess[i] > SLOW_MS]
+    eps, cur = [], []
+    for i in idx:
+        if cur and t[i] - t[cur[-1]] > GAP:
+            eps.append(cur)
+            cur = []
+        cur.append(i)
+    if cur:
+        eps.append(cur)
+    return t, rate, p50, p99, go, base, b, excess, ratio, eps
+
+
 def knee(rate, excess, edges):
     """Per rate bin: count, median excess, share of lines behind."""
     out = []
@@ -116,17 +142,7 @@ def main():
     a = ap.parse_args()
 
     rows, drops = read_logs(a.logs)
-    t = np.array([r[0] for r in rows])
-    rate = np.array([r[1] for r in rows])
-    p50 = np.array([r[2] for r in rows])
-    p99 = np.array([r[3] for r in rows])
-    go = np.array([r[4] == "go" for r in rows])
-    day = np.array([x.date() for x in t])
-    base = {d: float(np.median(p50[day == d])) for d in set(day)}
-    b = np.array([base[d] for d in day])
-    excess = p99 - b
-    med = np.array([np.median(rate[max(0, i - 360):i + 1]) for i in range(len(rate))])  # trailing hour
-    ratio = rate / np.maximum(med, 1)
+    t, rate, p50, p99, go, base, b, excess, ratio, eps = episodes(rows)
 
     print(f"{len(rows):,} status lines, {t[0]:%Y-%m-%d} .. {t[-1]:%Y-%m-%d}")
     for name, sel in (("Python recorder", ~go), ("Go recorder", go)):
@@ -143,16 +159,6 @@ def main():
     print_knee(f"\n   per connection ({sh[0][0]:%m-%d} on), msg/s -> excess p99",
                knee(srate, sex, [0, 50, 100, 200, 400, 700, 1000, 1500, 1e9]))
 
-    # episodes, Go recorder only
-    idx = [i for i in np.flatnonzero(go) if excess[i] > SLOW_MS]
-    eps, cur = [], []
-    for i in idx:
-        if cur and t[i] - t[cur[-1]] > GAP:
-            eps.append(cur)
-            cur = []
-        cur.append(i)
-    if cur:
-        eps.append(cur)
     bf = backfill_intervals(os.path.join(a.logs, "backfill.log"))
     wu = windows_updates(a.wu)
 

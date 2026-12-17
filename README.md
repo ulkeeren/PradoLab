@@ -758,6 +758,97 @@ History (Vision backfill, 1,187 days from 2023-09-01, top symbols):
   rose from 0.81 to 0.99. That burst fed itself (liquidations triggering liquidations). Bursts have both causes;
   one example does not settle which dominates.
 
+## Macro calendar and event study (`pradolab/macro`, TG-54)
+
+Scheduled announcements (Fed decisions, US inflation and jobs data) move markets at known minutes. This keeps their
+calendar with time, previous, expected and actual values, and measures how crypto trades around them. It uses only
+stdlib, numpy and pyarrow, so it runs on the recorder's Python.
+
+```powershell
+python -m pradolab.macro update --root E:\tgdata      # all sources; writes a new version only when something changed
+python -m pradolab.macro upcoming --root E:\tgdata    # next 30 days in Istanbul and UTC time, plus Fed probabilities
+python -m pradolab.macro study --root E:\tgdata       # event study -> ROOT/macro/study/study-binance_futures_hist.json
+```
+
+Storage is versioned: every update that changes a table writes a new snapshot and never rewrites an old one, so
+older files show what was known when (an upcoming meeting before its decision, a first print before its revision).
+
+```
+ROOT/macro/events/events-<UTC yyyymmddTHHMMSSZ>.parquet     id, kind, country, title, ts (UTC ms), utc, istanbul,
+                                                           exact, press_ts, previous, expected, actual, surprise,
+                                                           revised, unit, expected_src, url, source
+ROOT/macro/fed_probs/fed_probs-<stamp>.parquet             date, period_start, p_cut, p_hike, current_range
+```
+
+| Events | Dates and time | Actual | Source terms |
+|---|---|---|---|
+| FOMC | federalreserve.gov calendar (2021 on) and the 2020 history page; the time is read from each statement's "For release at" line (2:00 p.m. ET; the unscheduled 2020 meetings 10:00 a.m. and 5:00 p.m.); press conference +30 min | target range from the statement | public domain, cite the Board |
+| ECB | decision archive per year and the Governing Council calendar; 13:45 CET until 2022-07-20, 14:15 CET since (press conference 14:30, then 14:45) | deposit facility rate from the ECB Data Portal | reuse with the source acknowledged |
+| BoJ | statements per year (time = end of the meeting on decision day, the statement follows within minutes, so marked approximate `~`) and the meeting schedule | call-rate target from the statement | non-commercial copies, credit the Bank of Japan |
+| TCMB PPK | yearly PPK page, 14:00 Istanbul | one-week repo rate from the decision press release | quoting with the source; commercial use needs permission |
+| US CPI, PCE, payrolls, GDP | FRED release dates (past and scheduled), 08:30 ET | first release from ALFRED vintages (what the market saw), `revised` = today's value; CPI/core m/m, CPI y/y, payrolls, unemployment, PCE/core m/m, real GDP | FRED API terms; needs a free key |
+
+The US part needs `FRED_API_KEY`. Create the key yourself at fredaccount.stlouisfed.org (API Keys) and put
+`FRED_API_KEY=...` in the git-ignored `.env` of the folder you run from (or pass `--env-file`). The key is read like
+the news service's secrets and never logged. Without a key, `update` skips the US rows and keeps the other sources.
+FRED's terms forbid scripted downloads from the website itself, and bls.gov answers scripts with 403, so the API is
+the only route.
+
+**Expectations.**
+- Fed: what the market prices comes from the Atlanta Fed Market Probability Tracker: the "probability of a 25 bp cut
+  or hike by" each of the next four quarterly SOFR periods, derived from SOFR futures options. CME data is used with
+  CME's permission, so this is for personal research only; do not republish the numbers.
+- Kalshi and Polymarket would give per-meeting odds, but both refuse connections from Turkey (TLS reset). That block
+  is not bypassed here.
+- No free consensus source for the data releases allows storing its forecasts. ForexFactory's terms forbid copying
+  its calendar, including forecasts, and Investing.com, Trading Economics and MarketWatch forbid scraping. So
+  `expected` and `surprise` stay empty for US data. The news service's `macro_calendar` source (TG-20) still polls
+  ForexFactory's weekly feed; given those terms it should be switched off.
+
+A source that fails during an update keeps its rows from the last snapshot. Past decisions are fetched once; later
+updates reuse them.
+
+**Event study** (`study.py`). It uses the per-minute cache of TG-44 (BTC, ETH, SOL; Vision history since
+2023-09-01; earlier dates build the cache first, which takes hours of disk reads). Each announcement's minutes from
+-60 to +180 are compared with the same clock minutes on up to 10 nearby days of the same weekday class with no event
+in the window. US releases at 08:30 New York time fall into an hour that is busy anyway, so comparing with an
+average minute would measure the clock, not the news. Per kind and symbol it reports:
+- the volatility curve (event over control, 1 = normal);
+- per-event window ratios for volatility and USD volume, with the share of events above their own controls;
+- the first 5 minutes' direction and whether minutes 5-60 continue or reverse it;
+- how long volatility stays above 1.5x and 1.2x of normal;
+- the largest moves.
+
+It also checks whether TG-44's burst starts and TG-47's recorder lag episodes fall on these minutes more often than
+chance.
+Untracked releases (jobless claims, PPI, retail sales) can sit in the control days, which makes the measured effects
+slightly smaller, not larger.
+
+Release days come from each release's FRED calendar, which also lists days that announce nothing: CPI's February
+seasonal-factor revision, the payroll benchmark notice and BEA side tables. A past day counts only if the release's
+own series got a new vintage that day (CPI: CPIAUCNS, payrolls: PAYEMS, PCE: PCEPI, GDP: the real GDP level GDPC1,
+so that an unchanged growth estimate still counts). October 2025 was never collected (the shutdown), so November
+2025's CPI m/m and October 2026's CPI y/y stay empty. FRED adds the coming year's BLS and BEA dates only once the
+agencies publish them, so in December the January CPI and payroll dates can be missing.
+
+**Results** (Binance USD-M history, September 2023 to December 2026, 247 announcements; the full explanation with
+charts is the "Makro açıklamalar ve kripto" page). In the first 5 minutes BTC volatility against the same minutes on
+quiet days, median per event:
+- CPI 4.1x, payrolls 3.8x, FOMC 3.3x. Every CPI and FOMC announcement and 38 of 39 payroll releases moved more than
+  their controls. Top-100 USD volume is 6-9x. ETH and SOL react about as much. Volatility drops below 1.5x after
+  about 15-20 minutes. At FOMC a second bump comes with the press conference at +30 minutes, and volatility stays
+  above 1.2x for about two hours.
+- PCE 1.9x and GDP 1.6x, gone within minutes. The two often share the minute (15 of 39).
+- ECB 1.2x, BoJ 1.1x (approximate times), TCMB 0.9x: crypto barely notices them.
+- The first 5 minutes' direction is split about evenly. Minutes 5-60 continue it in 38-56% of events by kind, which
+  is within what coin flips give for 27-39 events. The size of the move is predictable, its direction is not without
+  the surprise.
+- TG-44 bursts: 144 of 17,668 bursts start in the minute of a release or within 3 minutes after it, against about 12
+  by chance, and 124 of 226 releases are followed by one. But only 115 of the 2,152 bursts on :00/:30 are releases,
+  so the :00/:30 rhythm mostly comes from elsewhere.
+- TG-47 lag: in the 18 days of recorder logs, 3 of 543 lag episodes start right after a release (payrolls on 4
+  December, FOMC on 9 December), against about 1 by chance.
+
 ## Meta-labeling and the ETF trick
 
 ### ETF trick (`pradolab/backtest/etf.py`, AFML §2.4.1)

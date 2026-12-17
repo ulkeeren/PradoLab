@@ -86,7 +86,8 @@ def bursts(g, t0, k=3.0, window=360, min_ratio_minutes=1, prices=None):
     if n > window:
         from numpy.lib.stride_tricks import sliding_window_view
         w = sliding_window_view(g, window)[:-1]
-        med[window:] = np.nanmedian(w, axis=1)
+        for a in range(0, len(w), 50_000):  # in chunks: three years at once needs ~5 GB (1.7M x 360 copies)
+            med[window + a:window + a + 50_000] = np.nanmedian(w[a:a + 50_000], axis=1)
     ratio = g / med
     hot = np.nan_to_num(ratio, nan=0.0) > k
     out = []
