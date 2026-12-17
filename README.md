@@ -656,6 +656,28 @@ Compare coins with each other, inside their sector or across all, and test any s
   weights; `evaluate` charges fees, slippage and funding and matches the multi-leg engine (exactly without costs);
   `run_trials` adds the Deflated Sharpe, PBO and CPCV over the trials.
 
+### Trend and mean reversion (`pradolab/xs/strategies.py`, TG-53)
+
+`python -m pradolab.xs strategies --root E:\tgdata` runs 22 trials of four textbook strategies, fixed in advance:
+time-series momentum scaled to 40% volatility per coin (Moskowitz–Ooi–Pedersen 2012; 30–365-day lookbacks),
+cross-sectional momentum (top fifth long, bottom fifth short, weekly; 7–56 days; overall or inside each sector),
+short-term reversal (the same book on the last 1–7 days, daily) and residual mean reversion (Avellaneda–Lee 2010:
+an Ornstein–Uhlenbeck fit to each coin's sector- and beta-neutral residual, s-score entries at 1.25 or 2, the book
+hedged against sectors and beta). Costs: 5 bps fee + 2 bps slippage per side, funding included.
+
+Results, 2021-01-01 to 2026-12-14 (2,173 days, top 50 crypto perps a month):
+- Only trend following held up. Time-series momentum with a 30-day lookback made 11.7% a year at 18.5% volatility
+  (Sharpe 0.69, worst drawdown −18%), against BTC's −1.9% a year after funding at 58% volatility. CPCV picked
+  it on training years and it stayed positive on every test path (median Sharpe 0.69). But its Deflated Sharpe over
+  the 22 trials is 22%, far from the 95% that would count as evidence, and the 180-day version lost money.
+- Cross-sectional momentum paid only in 2021 and 2025. Picking its best parameters on past years lost on every CPCV
+  path (median −0.34).
+- Short-term reversal is real before costs (Sharpe 0.58 for one-day reversal inside sectors), but it turns its book
+  over 240–560 times a year, and fees of 17–40% a year turn it into a loss.
+- Residual mean reversion lost even before costs: at daily frequency, crypto residuals over weeks trend rather than
+  revert.
+- PBO over all trials is 29%.
+
 ## Trading activity: calendar, self-excitation, forecasts (`pradolab/activity`, TG-44)
 
 When do bursts of trading happen, how much of a burst feeds itself, and how far ahead can it be seen? The recorder

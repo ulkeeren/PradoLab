@@ -171,3 +171,11 @@ def test_hole_days_hold_the_book():
     w = [[0.5, -0.5], [0.0, 0.0], [np.nan, np.nan], [np.nan, np.nan]]
     res = lab.evaluate(make_panel(fill, universe=uni, hole=[False, True, False, False]), w, fee_bps=0, slippage_bps=0)
     assert res["turnover"][1] == 0 and res["net"][1] == pytest.approx(0.5 * 0.2 + 0.5 * 0.1)
+
+
+def test_a_held_symbol_that_leaves_the_universe_is_closed():
+    fill = [[100.0, 100.0], [110.0, 100.0], [110.0, 100.0], [110.0, 100.0]]
+    uni = [[True, True], [True, False], [True, True], [True, True]]  # symbol 1 drops out on a no-trade row
+    res = lab.evaluate(make_panel(fill, universe=uni), [[0.5, 0.5], [np.nan] * 2, [np.nan] * 2, [np.nan] * 2],
+                       fee_bps=0, slippage_bps=0)
+    assert res["gross"][1] == pytest.approx(0.55 / 1.05) and res["gross"][2] == res["gross"][1]
