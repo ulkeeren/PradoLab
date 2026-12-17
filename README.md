@@ -678,7 +678,9 @@ Results, 2021-01-01 to 2026-12-14 (2,173 days, top 50 crypto perps a month):
   it on training years and it stayed positive on every test path (median Sharpe 0.69). But its Deflated Sharpe over
   the 22 trials is 22%, far from the 95% that would count as evidence, and the 180-day version lost money.
 - Cross-sectional momentum paid only in 2021 and 2025. Picking its best parameters on past years lost on every CPCV
-  path (median −0.34).
+  path (median −0.34). Its best setting (28 days, inside sectors, 4× over the period) owes that to one short squeeze:
+  RAVE rose eightfold in three days in April 2026 while the book held it long. Without its five best days, all in
+  March–April 2026, it ends at 0.8×; trend following still ends at 1.5×.
 - Short-term reversal is real before costs (Sharpe 0.58 for one-day reversal inside sectors), but it turns its book
   over 240–560 times a year, and fees of 17–40% a year turn it into a loss.
 - Residual mean reversion lost even before costs: at daily frequency, crypto residuals over weeks trend rather than
