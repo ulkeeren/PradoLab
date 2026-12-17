@@ -53,8 +53,8 @@ from .statarb import _returns, _stamp, fill_prices, load_days, tradable, walk_fo
 METHODS = ("hrp", "equal_weight", "inverse_vol", "min_variance_long", "min_variance", "mean_variance")
 
 
-def linkage(d) -> np.ndarray:
-    """Single linkage of the N x N distance matrix `d`: an (N - 1) x 4 matrix in scipy's format."""
+def linkage(d, method: str = "single") -> np.ndarray:
+    """Single (or "average") linkage of the N x N distance matrix `d`: an (N - 1) x 4 matrix in scipy's format."""
     d = np.array(d, dtype=float)
     n = len(d)
     np.fill_diagonal(d, np.inf)
@@ -64,7 +64,10 @@ def linkage(d) -> np.ndarray:
         i, j = divmod(int(np.argmin(sub)), len(active))
         a, b = active[i], active[j]
         out.append([min(ids[a], ids[b]), max(ids[a], ids[b]), sub[i, j], size[a] + size[b]])
-        d[a] = d[:, a] = np.minimum(d[a], d[b])  # single linkage: the closest member
+        if method == "single":  # the closest member
+            d[a] = d[:, a] = np.minimum(d[a], d[b])
+        else:  # average: the mean distance over all member pairs
+            d[a] = d[:, a] = (size[a] * d[a] + size[b] * d[b]) / (size[a] + size[b])
         d[a, a] = np.inf
         ids[a], size[a] = n + k, size[a] + size[b]
         active.remove(b)

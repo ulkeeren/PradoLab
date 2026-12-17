@@ -1,10 +1,12 @@
 """python -m pradolab.xs panel --root E:\\tgdata [--start 2020-01-01] [--end 2026-12-15] [--top 50]
 python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-bps 5] [--slippage-bps 2]
+python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
 
 `panel` builds (or loads from ROOT/xs/) the daily sector panel and prints its coverage: universe size per year, names
 per sector, and the universe symbols the sector map does not list yet. `strategies` runs every trend and
 mean-reversion trial (strategies.GRID) from `--since`, with the benchmarks and the overfitting checks, and saves
-the report under ROOT/xs/runs/. Coins the map does not list are left out of the analysis universe (no sector).
+the report under ROOT/xs/runs/. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds
+each rule's mean weight and risk share per sector. Coins the map does not list are left out of the analysis universe (no sector).
 Runs in Windows background mode (low CPU and disk priority): the recorder shares the disk.
 """
 import argparse
@@ -140,9 +142,23 @@ def run(args, specs, bench_weights, name: str):
         bench[k] = {**res["metrics"], "yearly": lab.yearly(res["day"], res["net"])}
         bench_net[k] = res["net"]
     print_report(rep, bench)
-    save(rep, bench, bench_net, args.out or os.path.join(args.root, "xs", "runs", f"{name}-{args.since}-{args.end}"),
-         args)
-    return p, rep
+    out = args.out or os.path.join(args.root, "xs", "runs", f"{name}-{args.since}-{args.end}")
+    save(rep, bench, bench_net, out, args)
+    return out, rep, ctx
+
+
+def alloc_sectors(out: str, rep: dict, ctx: dict):
+    """Print and save every allocation rule's mean weight and risk share per sector."""
+    from .alloc import sector_summary
+    rows = {f"{m['family']} {m['params']['lookback']}d": sector_summary(ctx[("alloc", m["family"], m["params"]["lookback"])])
+            for m in rep["trials"]}
+    sectors = sorted({s for v in rows.values() for s in v["risk"]})
+    print(f"\nrisk share per sector (mean over the monthly rebalances), effective number of sectors by risk")
+    print(f"{'rule':<24}" + "".join(f"{s[:8]:>9}" for s in sectors) + f"{'eff.':>7}")
+    for k, v in rows.items():
+        print(f"{k:<24}" + "".join(f"{v['risk'].get(s, 0) * 100:>8.0f}%" for s in sectors) + f"{v['effective_sectors']:>7.1f}")
+    with open(os.path.join(out, "sectors.json"), "w", encoding="utf-8") as f:
+        json.dump(rows, f, indent=1)
 
 
 def main():
@@ -150,6 +166,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     add_panel_args(sub.add_parser("panel", help="build the daily panel and show its coverage"))
     add_run_args(sub.add_parser("strategies", help="trend and mean-reversion trials with the overfitting checks"))
+    add_run_args(sub.add_parser("alloc", help="long-only allocation rules (sector tree, HRP, NCO, ...) compared"))
     args = ap.parse_args()
     sys.stdout.reconfigure(errors="replace")
     background()
@@ -158,6 +175,10 @@ def main():
     elif args.cmd == "strategies":
         from .strategies import GRID, benchmarks
         run(args, GRID, benchmarks, "strategies")
+    elif args.cmd == "alloc":
+        from .alloc import GRID
+        from .strategies import benchmarks
+        alloc_sectors(*run(args, GRID, lambda p, ctx: {"btc_long": benchmarks(p, ctx)["btc_long"]}, "alloc"))
 
 
 if __name__ == "__main__":
