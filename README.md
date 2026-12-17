@@ -37,6 +37,8 @@ result goes through the same overfitting checks, so what it reports can be trust
   - A cross-sectional panel on a common dollar-bar clock.
   - A multi-leg backtest engine with cross and isolated margin and funding.
   - Pairs (Engle–Granger) and PCA-residual (Avellaneda–Lee) stat-arb, tested walk-forward.
+  - A hand-curated sector map and a daily panel since 2020 (delisted coins included) with sector- and
+    beta-neutral residuals, sector risk parity against HRP and NCO, and textbook momentum and reversal strategies.
 - **Execution layer.** Paper and Binance futures testnet backends with idempotent client order IDs. An order whose
   outcome is unknown is never resent. A paper-trading loop sizes positions by volatility target, enforces
   per-symbol, total and daily-loss limits, and has a kill switch that cancels and flattens.
@@ -62,8 +64,13 @@ result goes through the same overfitting checks, so what it reports can be trust
   - Every portfolio rule lost money but one (mean-variance, +0.1%). The second universe was chosen after seeing the first, so both runs count
     together: across all 22 trials the best Deflated Sharpe is 14% (an unconstrained mean-variance book) and PBO
     is 23%.
+- **Momentum and reversal, 2021–2026** (top 50 crypto perps a month, daily, costs and funding included): only
+  time-series momentum survived costs (Sharpe 0.69, 12% a year at 18% volatility), and even it is not evidence
+  after 22 trials (Deflated Sharpe 22%). Reversal is eaten by fees; residual mean reversion loses before costs.
+- **Sector risk parity, 2021–2026:** spreads the risk over about 8 sectors (HRP and 1/N about 4–5). Minimum
+  variance and NCO had the lowest volatility by holding mostly BTC-like coins and BNB; HRP had the highest.
 - **Next:**
-  - Rerun everything on the multi-year history, which is downloading now.
+  - Rerun the intraday studies on the multi-year history.
   - News and sentiment features.
 
 ## Architecture
@@ -677,6 +684,26 @@ Results, 2021-01-01 to 2026-12-14 (2,173 days, top 50 crypto perps a month):
 - Residual mean reversion lost even before costs: at daily frequency, crypto residuals over weeks trend rather than
   revert.
 - PBO over all trials is 29%.
+
+### Allocation across sectors (`pradolab/xs/alloc.py`, TG-51)
+
+`python -m pradolab.xs alloc --root E:\tgdata` compares long-only books, rebalanced monthly from the past 90 or 180
+days of returns, on the same universe, costs and funding:
+- the sector tree: inverse variance (or equal risk) inside each sector, equal risk contribution across sectors;
+- the same rule on clusters found in the data (average linkage, as many clusters as sectors);
+- HRP on the data tree, NCO (minimum variance inside and across groups) on sectors and on data clusters;
+- 1/N, inverse variance, long-only minimum variance.
+
+Results, 2021–2026 (17 trials):
+- The sector tree spreads the risk: about 8 sectors' worth of risk (inverse of the summed squared risk shares)
+  against 4–5 for 1/N, inverse variance and HRP, and 2 for minimum variance and NCO, which put 60–70% of the risk
+  in the currency coins (BTC, XRP, LTC...) and about 25% in BNB.
+- Out-of-sample volatility: minimum variance and NCO were lowest (62–70% a year), then inverse variance (80–83%),
+  the sector tree (81–92%) and 1/N (88%). HRP on the data tree was the highest (94–97%) and the sector rule on
+  data clusters close to it (93–97%): in crypto the tree found in the data did not reduce risk.
+- Returns: long-only altcoin books mostly lost to BTC. With 90-day windows the sector tree made 19–22% a year
+  against −27% for 1/N and −11% for HRP, because 1/N puts most money in the sectors with the most coins (DeFi, L1,
+  Infra). That gap is one history, not a law: the best Deflated Sharpe (minimum variance, 90 days) is 78%.
 
 ## Trading activity: calendar, self-excitation, forecasts (`pradolab/activity`, TG-44)
 
