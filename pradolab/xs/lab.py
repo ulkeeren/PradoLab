@@ -175,10 +175,10 @@ def evaluate(p, weights, *, fee_bps: float = 5.0, slippage_bps: float = 2.0, sta
     held = np.zeros(w_in.shape[1])
     for i, t in enumerate(rows):
         row = w_in[t]
-        if p.hole[t] or np.isnan(row).all():
+        if p.hole[t]:
             tgt = held
         else:
-            tgt = np.where(p.universe[t], np.nan_to_num(row), 0.0)
+            tgt = np.where(p.universe[t], held if np.isnan(row).all() else np.nan_to_num(row), 0.0)
         r = np.nan_to_num(R[t])  # shortcut: a NaN holding return (a hole in the mark data) counts as 0
         traded = np.abs(tgt - held).sum()
         pnl, fund = float(tgt @ r), float(tgt @ np.nan_to_num(p.funding[t]))
