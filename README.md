@@ -1133,6 +1133,82 @@ experiment. So the line itself should be fixed too:
   "Allow downloads from other PCs". Other bulk downloaders (OneDrive, Steam, browsers) have their own limits;
   `stress/burst/spikes.ps1` shows which process fills the line.
 
+### Feed health dashboard (`monitoring/`, TG-48)
+
+Prometheus and Grafana run on a Raspberry Pi 4 on the home network, not on this PC: the PC only serves its metrics on
+its LAN address, and the Pi scrapes them every 5 s, keeps 5 years (a few MB a month) and shows the dashboard. A
+healthchecks.io check watches the whole chain from outside.
+
+**On the PC** (both PC and Pi need fixed LAN addresses: a DHCP reservation in the modem)
+1. Firewall, once, in an admin PowerShell (`<PI_IP>` is the Pi's address):
+   ```powershell
+   New-NetFirewallRule -DisplayName 'PradoLab metrics for the Pi' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 9101,9102 -RemoteAddress <PI_IP> -Profile Any
+   ```
+   If Windows then asks whether `tgfeed.exe` or `pythonw.exe` may use the network, allow private networks: Cancel adds
+   a block rule, and block rules beat this one.
+2. Until a gofeed with metrics goes live, the log tail exports the running recorder's status lines (from the repo
+   root; it does not start at logon): `pythonw -m monitoring.logtail --addr <PC_IP>:9102`
+3. gofeed with `--metrics-addr <PC_IP>:9101` serves `/metrics` itself (off without the flag; only loopback or private
+   LAN addresses are accepted). Going live with it needs the user's approval, like any production exe change.
+
+**On the Pi** (Raspberry Pi OS or Debian, arm64; Prometheus from Debian, Grafana from apt.grafana.com)
+1. From the PC, copy the folder and a fresh history file (status lines since 2026-10-06, ~20 MB gzipped):
+   ```powershell
+   python -m monitoring.history
+   ```
+   ```powershell
+   scp -r monitoring <user>@<PI_IP>:~/
+   ```
+   ```powershell
+   scp E:\monitoring\history.om.gz <user>@<PI_IP>:~/monitoring/pi/
+   ```
+2. On the Pi: `cd ~/monitoring/pi && cp config.env.example config.env && nano config.env` (PC address, healthchecks
+   ping URL, optional Telegram token and chat id; `config.env` is git-ignored), then `sudo bash install.sh`. It
+   installs and starts everything, loads the history once (promtool), and prints the scrape targets; run it again
+   after changing `config.env`.
+3. Open `http://<PI_IP>:3000`: the dashboard "PradoLab · Feed sağlığı" is the home page and needs no login; sign in as
+   `admin` / `admin` once and change the password. Grafana loads only its Prometheus plugin and downloads nothing.
+
+**On this PC until the Pi is ready**: the same dashboard, alert rules and history on 127.0.0.1 only, from the
+Prometheus 3.17.0 and Grafana OSS 13.4.0 Windows zips (SHA-256 checked) unpacked in `E:\monitoring`, data there too.
+It reads the running recorder's log through the log tail; nothing starts at logon, and there is no healthchecks
+watchdog or Telegram here. The first start loads `E:\monitoring\history.om.gz` (`python -m monitoring.history`).
+```powershell
+powershell -ExecutionPolicy Bypass -File monitoring\windows\start.ps1
+```
+```powershell
+powershell -ExecutionPolicy Bypass -File monitoring\windows\stop.ps1
+```
+Then open http://127.0.0.1:3000 (no login needed to view).
+
+**healthchecks.io**: create a check with period 1 minute and grace 3 minutes, put its ping URL in `config.env`, and
+add an email or Telegram integration there. Every minute the Pi pings it if Prometheus has a non-zero msg/s from the
+PC, and pings `/fail` (an alert at once) if not: recorder dead, PC off, or Prometheus down. A dead Pi or a dead home
+internet sends nothing, and healthchecks.io alerts when the ping is late.
+
+Two sources, picked with "Kaynak":
+- `gofeed-log`: the log tail (msg/s and p99 lag per connection, queue, gaps, reconnects, disconnects). The history
+  carries the same labels (`instance="pc"`), so past and live are one series. Lag lines of the Python recorder are
+  often negative (its clock correction was off); excess lag, p99 minus the trailing 6 h median of p50, cancels a
+  steady clock error.
+- `gofeed`: the new endpoint, adding per connection the wire bytes (TLS, compressed), our ping's round trip (a ping
+  every 5 s; the pong queues behind the data Binance has not sent yet) and TCP stats read with `SIO_TCP_INFO`
+  (Windows 10 1703+, no admin rights): smoothed and minimum RTT, receive window, bytes that arrived out of order (a
+  lost packet ahead of them), retransmission timeouts. The byte, ping and TCP panels always read this source, so they
+  stay empty until it is live.
+
+Panels, as listed in TG-47: excess lag per connection, its slope (ms per second: a growing queue at Binance, the
+earliest warning; ~1000 means the data stopped), total msg/s against excess lag (both up = load; lag up at a normal
+rate = the line or Binance), msg/s per connection, bytes/s, ping round trip, TCP, writer queue, gaps and disconnects.
+While `research/netprobe.ps1` writes `E:\tgdata\logs\netprobe.csv`, the log tail also exports its pings (modem,
+1.1.1.1, 8.8.8.8: highest per scrape and unanswered ones) and the PC's TCP segments resent and received (panels 9, 10).
+
+Alerts (Grafana > Alerting): "Bir bağlantının gecikmesi büyüyor" (a connection's p99 lag grows faster than 50 ms/s for
+30 s) and "Bütün bağlantılar geride" (even the best connection over 1 s behind the baseline for 30 s). For Telegram:
+talk to `@BotFather`, send `/newbot` and copy the token; send the new bot any message, open
+`https://api.telegram.org/bot<TOKEN>/getUpdates` and take the number at `"chat":{"id":...}`; put both in `config.env`
+and run `install.sh` again.
+
 ### Autostart and automatic compaction (Windows Task Scheduler)
 
 `powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1` registers `PradoLab Recorder` (supervisor at logon)
