@@ -13,6 +13,7 @@ import os
 import time
 from collections import defaultdict
 
+from monitoring import macro
 from monitoring.logs import drop, status
 
 LABELS = 'job="gofeed-log",instance="pc"'
@@ -54,7 +55,7 @@ def collect(log_dir: str, before: float):
     return series
 
 
-def write_openmetrics(series, path: str):
+def write_openmetrics(series, path: str, extra: str = ""):
     fams = defaultdict(list)
     for (fam, shard), pts in series.items():
         fams[fam].append((shard, sorted(pts)))
@@ -67,7 +68,7 @@ def write_openmetrics(series, path: str):
                 lab = LABELS + (f',shard="{shard}"' if shard is not None else "")
                 for t, v in pts:
                     f.write(f"{name}{{{lab}}} {v:.15g} {t:.3f}\n")
-        f.write("# EOF\n")
+        f.write(extra + "# EOF\n")
 
 
 def main():
@@ -75,12 +76,16 @@ def main():
     ap.add_argument("--logs", default="E:/tgdata/logs")
     ap.add_argument("--before", type=float, default=time.time(), help="epoch seconds; later lines are skipped")
     ap.add_argument("--out", default="E:/monitoring/history.om.gz", help="OpenMetrics file, gzipped if it ends in .gz")
+    ap.add_argument("--macro-root", default="E:/tgdata", help="TG-54 announcements of the log period become markers")
     a = ap.parse_args()
 
     series = collect(a.logs, a.before)
     n = sum(len(v) for v in series.values())
-    write_openmetrics(series, a.out)
-    print(f"{len(series)} series, {n:,} samples -> {a.out} ({os.path.getsize(a.out) / 1e6:.0f} MB)")
+    first = min((t for pts in series.values() for t, _ in pts), default=a.before)
+    anns = [x for x in macro.load(a.macro_root) if first <= x[0] < a.before]
+    write_openmetrics(series, a.out, macro.openmetrics(anns, LABELS) if anns else "")
+    print(f"{len(series)} series, {n:,} samples, {len(anns)} announcements -> {a.out} "
+          f"({os.path.getsize(a.out) / 1e6:.0f} MB)")
 
 
 if __name__ == "__main__":

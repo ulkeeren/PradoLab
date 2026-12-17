@@ -13,6 +13,31 @@
   "from": "now-6h",
   "to": "now"
  },
+ "annotations": {
+  "list": [
+   {
+    "name": "Makro açıklamalar",
+    "enable": true,
+    "hide": false,
+    "iconColor": "#F2CC0C",
+    "datasource": {
+     "type": "prometheus",
+     "uid": "prometheus"
+    },
+    "expr": "pradolab_macro_event",
+    "step": "60s",
+    "titleFormat": "{{kind}}",
+    "textFormat": "{{title}}",
+    "tagKeys": "kind",
+    "useValueForTime": false,
+    "target": {
+     "refId": "Anno",
+     "expr": "pradolab_macro_event",
+     "interval": "60s"
+    }
+   }
+  ]
+ },
  "templating": {
   "list": [
    {

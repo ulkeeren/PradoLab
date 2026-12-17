@@ -210,6 +210,7 @@ type = "calendar"
 format = "ff_json"
 url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
 interval = 900
+enabled = false                   # ForexFactory's terms forbid copying its calendar, forecasts included (TG-54)
 
 [[source]]
 id = "fomc_calendar"              # meetings; emits an item when the statement link appears on decision day
