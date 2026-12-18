@@ -952,6 +952,22 @@ python -m pradolab.paper margin BTCUSDT isolated                       # or cros
 - Not modelled: tick/lot size, minimum notional, IOC/FOK/post-only, ADL, latency and queue position (TG-10). Funding
   settlements missed while the server is down are charged once, at the last rate it saw.
 
+### US stocks and other markets (TG-56)
+
+US stocks come from Binance itself: 216 `TRADIFI_PERPETUAL` contracts with `underlyingType` `EQUITY` (NVDA, AAPL,
+TSLA, SPY, QQQ, ...), plus HK/KR/TW/CN equities, commodities and FX. The recorder already writes them with `--tradfi`
+(the scheduled task does), and the paper server takes them like any symbol
+(`python -m pradolab.paper order NVDAUSDT BUY 0.1`; tried live on 18 Dec 2026: bought and closed 0.1 NVDA). They are USDT-margined perps, not the shares: they trade 24/7
+(no US session or holidays), pay funding, have no SEC fee or short-sale rules, and their volume is Binance's own.
+When the US market is closed the price is set by Binance traders alone, so it can jump at the open.
+
+Sources checked in December 2026, if the real market rules are ever needed:
+- **US shares:** Alpaca is free: real-time IEX trades and quotes for 30 symbols, plus a paper API (email signup).
+  The full market (SIP) costs $99/month. Massive (formerly Polygon) charges $199/month for real-time trades and quotes.
+- **Borsa Istanbul:** automated use counts as non-display, and that needs a data agreement signed directly with Borsa
+  Istanbul. IBKR has no BIST access. AlgoLab (Deniz Yatırım) needs a live brokerage account and has no sandbox. Free
+  15-minute delayed sites, Yahoo/yfinance included, forbid scraping or storing the data, or leave it unclear.
+
 ## Execution layer and testnet
 
 `pradolab/exec/` puts the paper server and Binance USDⓈ-M futures **testnet** behind one interface (`place`, `cancel`,
