@@ -1,6 +1,7 @@
 """python -m pradolab.xs panel --root E:\\tgdata [--start 2020-01-01] [--end 2026-12-15] [--top 50]
 python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-bps 5] [--slippage-bps 2]
 python -m pradolab.xs classics --root E:\\tgdata [--only trend,indicators,sessions,news] [--out DIR]
+python -m pradolab.xs learned --root E:\\tgdata [--only rank,meta] [--out DIR]
 python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
 python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:\\tgdata\\logs\\paper-books.log]
 
@@ -9,7 +10,8 @@ per sector, and the universe symbols the sector map does not list yet. `strategi
 mean-reversion trial (strategies.GRID) from `--since`, with the benchmarks and the overfitting checks, and saves
 the report under ROOT/xs/runs/. `classics` does it for the textbook strategies of well-known authors (classics/) and
 the 1-minute clock and news strategies (intraday.GRIDS: sessions, news) on top of those trials, so the overfitting
-checks count them all; `--only` runs some modules alone. `alloc` does the same for the long-only allocation rules
+checks count them all; `--only` runs some modules alone. `learned` adds the gradient boosting strategies (learned/) to all of
+those; it needs the environment of requirements-ml.txt. `alloc` does the same for the long-only allocation rules
 (alloc.GRID) and adds each rule's mean weight and risk share per sector. `books` trades three of the strategies on
 paper accounts, live (pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no
 sector).
@@ -194,10 +196,11 @@ def main():
     add_panel_args(sub.add_parser("panel", help="build the daily panel and show its coverage"))
     add_run_args(sub.add_parser("strategies", help="trend and mean-reversion trials with the overfitting checks"))
     add_run_args(sub.add_parser("alloc", help="long-only allocation rules (sector tree, HRP, NCO, ...) compared"))
-    c = sub.add_parser("classics", help="textbook strategies of well-known authors, with every trial counted")
-    add_run_args(c)
-    c.add_argument("--only", help="comma-separated modules of pradolab/xs/classics, or sessions, news; the checks then "
-                                  "count only these")
+    for name, what, where in (("classics", "textbook strategies of well-known authors", "classics, or sessions, news"),
+                              ("learned", "gradient boosting strategies", "learned")):
+        c = sub.add_parser(name, help=f"{what}, with every trial counted")
+        add_run_args(c)
+        c.add_argument("--only", help=f"comma-separated modules of pradolab/xs/{where}; the checks then count only these")
     b = sub.add_parser("books", help="paper accounts that trade the trend and mean-reversion strategies every day")
     b.add_argument("action", choices=("run", "status"))
     b.add_argument("--root", required=True)
@@ -212,13 +215,15 @@ def main():
     elif args.cmd == "strategies":
         from .strategies import GRID, benchmarks
         run(args, GRID, benchmarks, "strategies")
-    elif args.cmd == "classics":
-        from . import classics
+    elif args.cmd in ("classics", "learned"):
+        from . import classics, learned
         from .strategies import GRID, benchmarks
-        only = args.only.split(",") if args.only else [*classics.modules(), *intraday.GRIDS]
-        specs = [t for name in only for t in intraday.GRIDS.get(name) or classics.grid([name])]
-        specs = specs if args.only else GRID + specs
-        run(args, specs, benchmarks, "classics", candles=True)
+        textbook = lambda names: [t for n in names for t in intraday.GRIDS.get(n) or classics.grid([n])]  # noqa: E731
+        if args.only:
+            specs = (textbook if args.cmd == "classics" else learned.grid)(args.only.split(","))
+        else:
+            specs = GRID + textbook([*classics.modules(), *intraday.GRIDS]) + (learned.grid() if args.cmd == "learned" else [])
+        run(args, specs, benchmarks, args.cmd, candles=True)
     elif args.cmd == "alloc":
         from .alloc import GRID
         from .strategies import benchmarks
