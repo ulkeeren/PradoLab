@@ -277,6 +277,17 @@ What `qc` found for the top 20 symbols over Oct 6-Nov 30 2026: the recorder miss
 374 M) in short gaps on 36 days, plus 47 hours with no live data at all (Oct 7, Nov 11, Nov 21, Nov 25 ...). It has
 no trade Binance lacks, and prices, times and sides match everywhere. Full report: `meta/backfill-qc.json`.
 
+### Open interest and long/short ratios (`pradolab/record/metrics.py`, TG-62)
+
+```powershell
+python -m pradolab.record metrics --root E:\tgdata --symbols BTCUSDT,ETHUSDT   # a rerun fetches only missing days
+```
+
+One row every 5 minutes from Binance's daily metrics files (BTCUSDT since 2020-09, ETHUSDT since 2021-12): open interest,
+the long/short ratio of the "top traders" by accounts and by position size, the same ratio over all accounts, and taker
+buy over sell volume. Stored in `ROOT/futures/exchange=binance_futures/metrics/`. The taker ratio is stamped with the start of
+its 5 minutes, so it may be used one row late at the earliest.
+
 ## Gradient boosting (ML tab)
 
 XGBoost and LightGBM classifiers on our own bars, for learning and for research. They need packages the live recorder
@@ -716,6 +727,34 @@ Romano and Wolf's survivors, Lo's standard error of a Sharpe ratio), which the r
 - Five trials lost everything on a single short: RAVE rose 84-fold in 17 days in April 2026, MYX 12-fold in three days
   in September 2025. `lab.evaluate` ends an account there; an exchange would have liquidated it earlier.
 - The flat 2 bps slippage flatters every rule that traded RAVE on those days, the Turtles above all.
+
+### Popular indicators, session opens and news (TG-61)
+
+`classics` also runs 17 trials of what trading sites teach, at their usual settings, so the checks now count 90:
+- **Daily** (`classics/popular.py`): Supertrend, Parabolic SAR, Ichimoku, golden cross, Stochastic, CCI, Aroon. The best is
+  Ichimoku (Sharpe 0.53); Supertrend makes 0.35. Supertrend, Ichimoku, Aroon and the 30-day trend rule correlate 0.83 to
+  0.92 with each other, so three of them agreeing is about one confirmation.
+- **On 1-minute candles of BTC and ETH** (`intraday.py`; `--only sessions,news`): opening range breakouts at the Hong Kong,
+  London and New York opens (with daylight saving), the London breakout, intraday momentum, Bitcoin's evening hours, the
+  drift before Fed decisions, following or fading the first five minutes after FOMC, CPI and payrolls, and the retail
+  straddle. A decision fills at the next minute's open, stops fill at their level or worse, and funding and costs are charged.
+
+| | Trades a year | Gross bps per trade | Break-even cost per side (we pay 7) | Sharpe before, after costs |
+|---|---|---|---|---|
+| Opening range, Hong Kong / London / New York | 518 | 4.9 / 2.5 / 6.5 | 2.4 / 1.2 / 3.3 | 1.15, −2.14 / 0.58, −2.69 / 1.03, −1.16 |
+| London breakout | 246 | 7.7 | 3.8 | 0.76, −0.62 |
+| Bitcoin 21:00-23:00 UTC | 363 | 5.1 | 2.6 | 1.16, −1.99 |
+| Before FOMC | 16 | 25.7 | 11.8 | 0.21, 0.09 |
+| Straddle on FOMC, CPI, payrolls | 62 | 20.9 | 10.4 | 0.89, 0.30 |
+
+- Nothing survives. The clock rules may have a small edge before costs, but less than half of what they cost to trade.
+- The straddle's profit comes from the mark price, whose wicks are shorter: on real trades of the same 190 releases it
+  makes about 7 bps a trade before costs and loses after them. Price a rule with stops on trades before believing it.
+- With 90 trials the SPA p-value of the best one is 16.5% (no trial survives at 5%). Its Deflated Sharpe falls from 27% to 2%,
+  mostly because that formula reads the spread of all Sharpes as luck, and rules that surely lose (down to −4.5) widen
+  it. With the spread that pure noise has it would be 60%. Lead with the SPA here; 95% is out of reach either way.
+- Not tested: trading the surprise of a release (no licensed consensus history, TG-57) and unscheduled headlines (the news
+  archive is too short).
 
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
