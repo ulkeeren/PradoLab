@@ -22,7 +22,8 @@ def market(start, r, funding=None):
     close = 100 * np.cumprod(np.vstack([np.ones(r.shape[1]), 1 + r[:-1]]), axis=0)
     t, n = r.shape
     return DailyPanel(date(start) + np.arange(t, dtype=np.int64) * DAY,
-                      ["BTCUSDT"] + [f"S{j}USDT" for j in range(1, n)], ["A"] * n, close, close, np.ones((t, n), bool), np.zeros((t, n)) if funding is None else funding,
+                      ["BTCUSDT"] + [f"S{j}USDT" for j in range(1, n)], ["A"] * n, close, close, np.ones((t, n), bool),
+                      np.zeros((t, n)) if funding is None else funding,
                       np.ones((t, n), bool), np.zeros(t, bool), {})
 
 
@@ -134,7 +135,7 @@ def test_a_crowd_needs_an_unusual_rate_beyond_the_default():
     base[99, 1:5] = 2e-3, -2e-3, 2.9e-4, 5e-5  # the last two are unusual, but no crowd pays
     p = market("2024-01-01", noise(t), base)
     side = ev.crowd(p)
-    assert not side[99].any() and side[100, 1:5].tolist() == [1, -1, 0, 0]  # row 99's funding is paid after its decision
+    assert not side[99].any() and side[100, 1:5].tolist() == [1, -1, 0, 0]  # row 99's funding is paid after row 99
     assert side[106, 1:3].tolist() == [1, -1] and not side[107, 1:3].any()
     assert ev.funding_extreme(p, {}, side=-1)[100, 1:3].tolist() == [-0.1, 0.1]
     ctx = lab.context(p)

@@ -12,9 +12,9 @@ None of these has a clean academic source for a perpetual; the futures books and
   Markets", 1986). Price up + open interest up: new longs, the rise is strong. Price down + open interest up: new
   shorts, the fall is strong. Price up + open interest down: shorts covering, a weak rise. Price down + open interest
   down: longs giving up, the fall is near its end. `oi="up"` trades the first two WITH the price, `oi="down"` the last
-  two AGAINST it, each flat otherwise, so the two trials never hold a coin on the same day and add up to the whole table. Moves are over 7
-  days, a full week because weekends are quiet; open interest is counted in coins, since in dollars it rises with the
-  price.
+  two AGAINST it, each flat otherwise, so the two trials never hold a coin on the same day and add up to the whole
+  table. Moves are over 7 days, a full week because weekends are quiet; open interest is counted in coins, since in
+  dollars it rises with the price.
 - `oi_flush`: a one-day fall of the open interest beyond 2 sd is a wave of liquidations, which push the price too far.
   Take the other side of that day's price move for two days (the horizon of `events.crash_rebound`).
 - `crowding`: all accounts against the top traders. When the log ratio of the all-accounts long/short ratio to the top
