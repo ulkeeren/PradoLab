@@ -7,6 +7,7 @@
     reload            asks the supervisor for a zero-gap handover to a fresh child process
     status-<pid>.json heartbeat written by each recorder process every few seconds
 """
+import ctypes
 import json
 import os
 import time
@@ -29,6 +30,15 @@ def mtime(path: str) -> float:
         return os.path.getmtime(path)
     except OSError:
         return 0.0
+
+
+def background():
+    """Idle CPU and very low I/O priority: the recorder goes first. Not PROCESS_MODE_BACKGROUND_BEGIN, which also caps
+    the memory in use (about 32 MB): numpy then ran 15 times slower on 9 times the CPU."""
+    if os.name == "nt":
+        me = ctypes.c_void_p(-1)  # this process; a plain -1 is cut to 32 bits and silently refused
+        ctypes.windll.kernel32.SetPriorityClass(me, 0x40)  # IDLE_PRIORITY_CLASS
+        ctypes.windll.ntdll.NtSetInformationProcess(me, 33, ctypes.byref(ctypes.c_ulong(0)), 4)  # ProcessIoPriority
 
 
 class Control:

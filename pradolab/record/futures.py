@@ -15,6 +15,7 @@ uses the binance_futures venue. Defaults cover the recording's own range and sym
 missing at the ends of each symbol's mark price file.
 """
 import glob
+import gzip
 import json
 import logging
 import math
@@ -54,14 +55,15 @@ def futures_dir(root, exchange: str) -> str:
 def request_json(url: str, body: bytes | None = None, retries: int = 5):
     """GET (or POST `body`) and parse JSON. Waits as told on 429/418, backs off on network and 5xx errors, and
     sleeps out the minute when the IP's request weight gets close to Binance's 2400/min."""
-    headers = {"User-Agent": "pradolab"}
+    headers = {"User-Agent": "pradolab", "Accept-Encoding": "gzip"}  # 2-3x less on the line the recorder shares
     if body is not None:
         headers["Content-Type"] = "application/json"
     for attempt in range(retries):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=30) as r:
                 used = int(r.headers.get("x-mbx-used-weight-1m") or 0)
-                data = json.loads(r.read().decode("utf-8"))
+                raw = r.read()
+            data = json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
             if used > 1800:
                 time.sleep(61 - time.time() % 60)
             return data

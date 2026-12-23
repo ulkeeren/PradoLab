@@ -676,7 +676,7 @@ Results, 2021-01-01 to 2026-12-14 (2,173 days, top 50 crypto perps a month):
 - Only trend following held up. Time-series momentum with a 30-day lookback made 11.7% a year at 18.5% volatility
   (Sharpe 0.69, worst drawdown −18%), against BTC's −1.9% a year after funding at 58% volatility. CPCV picked
   it on training years and it stayed positive on every test path (median Sharpe 0.69). But its Deflated Sharpe over
-  the 22 trials is 22%, far from the 95% that would count as evidence, and the 180-day version lost money.
+  the 22 trials is 21%, far from the 95% that would count as evidence, and the 180-day version lost money.
 - Cross-sectional momentum paid only in 2021 and 2025. Picking its best parameters on past years lost on every CPCV
   path (median −0.34). Its best setting (28 days, inside sectors, 4× over the period) owes that to one short squeeze:
   RAVE rose eightfold in three days in April 2026 while the book held it long. Without its five best days, all in
@@ -693,9 +693,9 @@ Three of these strategies trade around the clock on paper, each on its own accou
 
 | Book | Strategy | Sharpe after costs, 2021–2026 | Before costs |
 |---|---|---|---|
-| `trend` | time-series momentum, 30 days | 0.69 (Deflated Sharpe 22% over the 22 trials) | |
+| `trend` | time-series momentum, 30 days | 0.69 (Deflated Sharpe 21% over the 22 trials) | 0.78 |
 | `reversal` | one-day reversal inside sectors | −0.49 (it turns its book over about 540× a year) | 0.58 |
-| `residual_mr` | residual mean reversion, 90 days, entry at 1.25 | −0.55 | −0.32 |
+| `residual_mr` | residual mean reversion, 90 days, entry at 1.25 | −0.52 | −0.24 |
 
 They run to compare live paper with the backtest, not because they are expected to earn: two of them lost money in the
 backtest after costs, and the trend result is not evidence of an edge.
