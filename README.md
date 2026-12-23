@@ -687,6 +687,36 @@ Results, 2021-01-01 to 2026-12-14 (2,173 days, top 50 crypto perps a month):
   revert.
 - PBO over all trials is 29%.
 
+### Textbook strategies (`pradolab/xs/classics/`, TG-59)
+
+`python -m pradolab.xs classics --root E:\tgdata [--only trend,indicators]` runs 51 more trials after well-known authors,
+one module per theme, together with the 22 above, so the checks count all 73. Parameters are the published ones, fixed
+before the first run; each module's docstring names its sources and every deviation. The first run downloads daily
+candles (`pradolab/xs/ohlcv.py`, about 8 minutes, then cached). `tests/test_classics.py` checks every trial for
+look-ahead by cutting the future off.
+
+| Module | Authors | Best Sharpe after costs |
+|---|---|---|
+| `trend` | Carver (EWMAC, breakout), Clenow, the Turtles | 1.12 (Turtle 55/20, one unit), 0.73 (Clenow), 0.34 (Carver) |
+| `indicators` | Wilder, Connors, Bollinger, Kaufman, Appel, Faber | 0.25 (KAMA) |
+| `factors` | carry, betting against beta, idiosyncratic volatility, MAX, Amihud, value and momentum | 0.20 (one-year carry) |
+| `alphas` | Kakushadze's formulaic alphas, combined as Grinold and Kahn | −0.49 |
+| `meanrev` | Khandani and Lo, Chan (half-life, Kalman, Johansen), Gatev pairs | −0.17 (Kalman) |
+| `regimes` | Hamilton and Baum (HMM), Lo and MacKinlay, Moreira and Muir, Kelly and Thorp | 0.56 (volatility-managed trend; 0.69 without) |
+
+Whether the best of them is luck is tested in `pradolab/backtest/reality.py` (White's Reality Check, Hansen's SPA,
+Romano and Wolf's survivors, Lo's standard error of a Sharpe ratio), which the reports now include:
+- The Turtle rule is not established. Its Deflated Sharpe over the 73 trials is 27% and the SPA p-value 15%; no trial
+  survives at 5%. The older Reality Check gives 4.5%, but it compares raw means, so the most volatile trial decides
+  it, and this one runs at 116% volatility and lost 86% at its worst. 73 independent trials without any edge would
+  show a best Sharpe of about 1.0.
+- The 30-day trend strategy's Deflated Sharpe falls from 21% to 5% now that 73 trials are counted. PBO is 36%.
+- Many rules are one bet: ADX and KAMA correlate 0.84 and 0.75 with 30-day trend, RSI(14) and Bollinger reversion
+  about −0.8. The 73 trials amount to about 17 independent ones.
+- Five trials lost everything on a single short: RAVE rose 84-fold in 17 days in April 2026, MYX 12-fold in three days
+  in September 2025. `lab.evaluate` ends an account there; an exchange would have liquidated it earlier.
+- The flat 2 bps slippage flatters every rule that traded RAVE on those days, the Turtles above all.
+
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
 Three of these strategies trade around the clock on paper, each on its own account of 10,000 USDT:
