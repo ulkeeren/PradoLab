@@ -55,6 +55,19 @@ def test_a_break_waits_for_the_day_that_confirms_the_swing():
     assert not smc.level_events(c + 1, c - 1, c, 2)[0].any()
 
 
+@pytest.mark.parametrize("n", [2, 5])
+def test_no_event_of_a_day_changes_when_later_days_arrive(n):
+    # test_classics cuts the history at two days only, which misses a swing used on its own day; here at every day
+    rng = np.random.default_rng(1)
+    c = 100 * np.exp(np.cumsum(rng.normal(0, 0.03, 250)))
+    h, l = c * np.exp(rng.uniform(0, 0.03, 250)), c / np.exp(rng.uniform(0, 0.03, 250))
+    full = smc.level_events(h, l, c, n)
+    assert (full[0] != 0).sum() > 5 and (full[1] != 0).sum() > 5
+    for k in range(1, 250):
+        for now, later in zip(smc.level_events(h[:k], l[:k], c[:k], n), full):
+            assert np.array_equal(now, later[:k], equal_nan=True), k
+
+
 def test_structure_is_long_after_a_bullish_break_and_short_after_a_bearish_one():
     path = [20, 21, 22, 21, 20, 19, 20, 21, 23, 24, 23, 21, 18, 17]  # closes; the wicks are 0.5
     s = side([(x, x + .5, x - .5, x) for x in path], smc.structure, n=2)
