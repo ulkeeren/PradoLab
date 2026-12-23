@@ -52,7 +52,7 @@ def main():
                 print(f"{os.path.basename(f)}: unreadable ({type(e).__name__}), delete it if its process is gone")
                 continue
             age = time.time() - st["updated"]
-            state = "running" if alive(st["pid"]) and age < 30 else "STALE (process gone?)"
+            state = "running" if age < 30 else "STALE (process gone?)"  # not alive(): it can't open a boot task's process
             print(f'pid {st["pid"]} tag={st["tag"] or "-"} {state}: {st["symbols"]} symbols, '
                   f'{st["shards_connected"]}/{st["shards_total"]} connections, {st["recorded"]:,} trades recorded, '
                   f'{st["reconnects"]} reconnects, {st["gaps"]} gaps, up {(time.time() - st["started"]) / 3600:.1f} h, '

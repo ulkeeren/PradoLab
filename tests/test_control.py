@@ -87,3 +87,15 @@ def test_two_overlapping_recorders_merge_and_dedupe(tmp_path):
     assert compact_closed(tmp_path, EX, now_ms=T0 + HOUR_MS + 60_000) == {}
     assert compact_closed(tmp_path, EX, now_ms=T0 + HOUR_MS + 400_000) == {T0: 8}
     assert [r[1] for r in trade_stream(tmp_path, EX, start_ms=T0, end_ms=T0 + HOUR_MS)] == list(range(1, 9))
+
+
+def test_a_pid_file_left_by_a_power_cut_does_not_block_the_supervisor(tmp_path, monkeypatch):
+    from pradolab import supervisor
+
+    pidfile = tmp_path / "supervisor.pid"
+    pidfile.write_text(str(os.getppid()))  # a live process
+    monkeypatch.setattr(supervisor, "boot_time", lambda: time.time() - 60)
+    assert supervisor.running_supervisor(str(pidfile)) == os.getppid()
+    os.utime(pidfile, (time.time() - 3600,) * 2)  # written before the boot: the pid is someone else's now
+    assert supervisor.running_supervisor(str(pidfile)) is None
+    assert supervisor.running_supervisor(str(tmp_path / "missing")) is None

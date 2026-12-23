@@ -83,6 +83,26 @@ def other_tag(tag: str) -> str:
     return TAGS[1] if tag == TAGS[0] else TAGS[0]
 
 
+def boot_time() -> float:
+    """When Windows started (time.time() clock); 0 elsewhere."""
+    if os.name != "nt":
+        return 0.0
+    import ctypes
+    ticks = ctypes.windll.kernel32.GetTickCount64
+    ticks.restype = ctypes.c_uint64
+    return time.time() - ticks() / 1000
+
+
+def running_supervisor(pidfile: str) -> int | None:
+    """The pid in `pidfile` if that supervisor still runs. A file from before the last boot was left by a power cut:
+    its pid may belong to any other program now, and trusting it would keep the recorder from starting."""
+    try:
+        pid = int(open(pidfile, encoding="ascii").read().strip())
+    except (OSError, ValueError):
+        return None
+    return pid if pid != os.getpid() and mtime(pidfile) > boot_time() and alive(pid) else None
+
+
 def main():
     argv = sys.argv[1:]
     extra = argv[argv.index("--") + 1:] if "--" in argv else []
@@ -103,11 +123,8 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s", handlers=handlers)
 
     pidfile = os.path.join(ctl.dir, "supervisor.pid")
-    try:
-        other = int(open(pidfile, encoding="ascii").read().strip())
-    except (OSError, ValueError):
-        other = None
-    if other and other != os.getpid() and alive(other):
+    other = running_supervisor(pidfile)
+    if other:
         log.error("another supervisor (pid %d) is already running for %s, exiting", other, root)
         return
     with open(pidfile, "w", encoding="ascii") as f:
