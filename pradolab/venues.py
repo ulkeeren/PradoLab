@@ -181,6 +181,62 @@ def _hyperliquid_tiers(get) -> dict[str, list[dict]]:
     return out
 
 
+# --- order rules ---------------------------------------------------------------------------------------------------
+
+def _rule(step, min_qty, tick, min_notional=0.0, **more) -> dict:
+    return {"step": float(step), "min_qty": float(min_qty), "tick": float(tick), "min_notional": float(min_notional), **more}
+
+
+def _binance_rules(get) -> dict[str, dict]:
+    out = {}
+    for s in get(f"{futures.REST}/fapi/v1/exchangeInfo")["symbols"]:
+        f = {x["filterType"]: x for x in s["filters"]}
+        if s["status"] == "TRADING":
+            out[s["symbol"]] = _rule(f["LOT_SIZE"]["stepSize"], f["LOT_SIZE"]["minQty"], f["PRICE_FILTER"]["tickSize"],
+                                     f.get("MIN_NOTIONAL", {}).get("notional", 0))
+    return out
+
+
+def _bybit_rules(get) -> dict[str, dict]:
+    out, cursor = {}, ""
+    while True:
+        page = _data(get(f"{BYBIT}/v5/market/instruments-info?category=linear&status=Trading&limit=1000&cursor={cursor}"))
+        for s in page["list"]:
+            if s["symbol"].endswith("USDT"):
+                lot = s["lotSizeFilter"]
+                out[s["symbol"]] = _rule(lot["qtyStep"], lot["minOrderQty"], s["priceFilter"]["tickSize"],
+                                         lot.get("minNotionalValue") or 0)
+        cursor = page.get("nextPageCursor")
+        if not cursor:
+            return out
+
+
+def _okx_rules(get) -> dict[str, dict]:
+    size = okx_contracts(get)  # lots and minimums are in contracts
+    return {x["instId"]: _rule(float(x["lotSz"]) * size[x["instId"]], float(x["minSz"]) * size[x["instId"]], x["tickSz"])
+            for x in _data(get(f"{OKX}/api/v5/public/instruments?instType=SWAP")) if x["instId"] in size}
+
+
+def _hyperliquid_rules(get) -> dict[str, dict]:
+    """Prices: at most 5 significant digits and 6 - szDecimals decimals. Every order is worth 10 USDC or more."""
+    return {u["name"]: _rule(10.0 ** -u["szDecimals"], 10.0 ** -u["szDecimals"], 10.0 ** (u["szDecimals"] - 6), 10, digits=5)
+            for u in get(HYPERLIQUID, b'{"type":"meta"}')["universe"] if not u.get("isDelisted")}
+
+
+ORDER_RULES = {"binance_futures": _binance_rules, "bybit_futures": _bybit_rules, "okx_futures": _okx_rules,
+               "hyperliquid_futures": _hyperliquid_rules}
+
+
+def order_rules(venue: str, get=futures.request_json) -> dict[str, dict]:
+    """{our symbol: {"step", "min_qty", "tick", "min_notional"}} of the contracts that trade now, in our units."""
+    own = ORDER_RULES[venue](get)
+    if venue == "binance_futures":
+        return own  # its spelling is ours
+    clean = lambda x: float(f"{x:.12g}")  # noqa: E731  0.0001, not 0.00010000000000000002
+    return {ours: {**own[s], "step": clean(own[s]["step"] / k), "min_qty": clean(own[s]["min_qty"] / k),
+                   "tick": clean(own[s]["tick"] * k)} for ours, (s, k) in names(own).items()}
+
+
 # --- funding -------------------------------------------------------------------------------------------------------
 
 def _bybit_funding(s: str, start: int, end: int, get) -> list[tuple]:
@@ -220,6 +276,21 @@ def _hyperliquid_funding(s: str, start: int, end: int, get) -> list[tuple]:
         start = out[-1][1] + 1
         time.sleep(2.4)  # a full page weighs 45 of the 1200 a minute allows
     return out
+
+
+def _binance_funding(s: str, start: int, end: int, get) -> list[tuple]:
+    page = get(f"{futures.REST}/fapi/v1/fundingRate?symbol={s}&startTime={start}&endTime={end - 1}&limit=1000")
+    return [(s, int(r["fundingTime"]), float(r["fundingRate"])) for r in page]
+
+
+def missed_funding(root, venue: str, symbol: str, start: int, end: int, get=futures.request_json) -> list[tuple]:
+    """[(settlement time, rate)] of our `symbol` in [start, end), oldest first, for a paper account that was switched off.
+    shortcut: on Binance the first 1000 settlements (41 days at one an hour)."""
+    if venue == "binance_futures":
+        rows = _binance_funding(symbol, start, end, get)
+    else:
+        rows = SOURCES[venue][1](names(futures.load_brackets(root, venue))[symbol][0], start, end, get)
+    return sorted((t // 60_000 * 60_000, rate) for _, t, rate in rows)
 
 
 SOURCES = {"bybit_futures": (_bybit_tiers, _bybit_funding), "okx_futures": (_okx_tiers, _okx_funding),

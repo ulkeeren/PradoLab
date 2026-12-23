@@ -117,7 +117,7 @@ def read_state(path: str) -> dict:
 def summary(s: dict, paper: Paper) -> dict:
     a, notional = paper.account(), [p["notional"] for p in paper.positions()]
     eq = a["totalMarginBalance"]
-    return {"equity": eq, "fees": a["fees"], "funding": a["funding"], "slippage": s["slippage"],
+    return {"equity": eq, "fees": a["fees"], "funding": a["funding"], "spread": a["spread"], "slippage": s["slippage"],
             "gross": sum(map(abs, notional)) / eq if eq > 0 else 0.0, "net": sum(notional) / eq if eq > 0 else 0.0}
 
 
@@ -420,7 +420,7 @@ def status(root):
         held.close()
     print("runner: " + ("NOT running" if held else "running"))
     brackets, now = load_brackets(root, EXCHANGE), now_ms()
-    print(f"{'book':<12}{'start':>11}{'equity':>11}{'PnL':>9}{'PnL %':>8}{'fees':>8}{'funding':>9}{'slippage':>9}"
+    print(f"{'book':<12}{'start':>11}{'equity':>11}{'PnL':>9}{'PnL %':>8}{'fees':>8}{'funding':>9}{'spread':>8}{'slippage':>9}"
           f"{'gross':>7}{'net':>7}{'pos':>5}  last decision (saved)")
     for name in BOOKS:
         try:
@@ -433,5 +433,5 @@ def status(root):
         pnl = v["equity"] - BALANCE
         last = f"{_date(s['decided'])}, {s['late_min']:,.0f} min late" if s["decided"] else "none"
         print(f"{name:<12}{_date(s['started']):>11}{v['equity']:>11,.2f}{pnl:>+9.2f}{pnl / BALANCE:>+8.2%}"
-              f"{v['fees']:>8.2f}{v['funding']:>+9.2f}{v['slippage']:>9.2f}{v['gross']:>7.2f}{v['net']:>+7.2f}"
+              f"{v['fees']:>8.2f}{v['funding']:>+9.2f}{v['spread']:>8.2f}{v['slippage']:>9.2f}{v['gross']:>7.2f}{v['net']:>+7.2f}"
               f"{len(paper.positions()):>5}  {last} ({(now - s['time']) / MINUTE_MS:,.0f} min ago)")

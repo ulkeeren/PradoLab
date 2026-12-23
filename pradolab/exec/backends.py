@@ -118,6 +118,7 @@ class Paper(Execution):
         return self.rest.request("GET", "/fapi/v1/userTrades", {"limit": 1000}, signed=True)
 
     def start(self):
+        self.filters = filters_from(self.rest.request("GET", "/fapi/v1/exchangeInfo"))  # as the testnet: the server's venue
         self._last = max((f["id"] for f in self._trades()), default=0)  # older fills are history, not news
         threading.Thread(target=self._poll, daemon=True, name="paper-fills").start()
         return self

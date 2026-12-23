@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PradoLab – paper accounts</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  main.paper { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  .wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 6px 0 14px; }
+  th, td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  td small { display: block; color: var(--muted); font-size: 11px; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  .hint { color: var(--muted); font-size: 12px; }
+  h1 { font-size: 22px; } h2 { font-size: 15px; margin-top: 20px; }
+</style>
+</head>
+<body>
+<main class="paper">
+  <p class="hint"><a href="./">← bars &amp; backtest</a> · <a href="loop.html">Paper loop →</a></p>
+  <h1>Paper accounts</h1>
+  <h2>What trading cost (USDT; small: bps of the traded volume)</h2>
+  <div class="wrap"><table id="accounts"></table></div>
+  <p class="hint"><b>Fee</b>: the exchange's fee without a volume discount. <b>Spread</b>: from the mid price to the best price.
+    <b>Slippage</b>: from the best price to the average fill, for eating deeper into the book. <b>Delay</b>: how far the price moved
+    while the order was on its way (the daily strategies decide and fill on one snapshot, so they have none). <b>Funding</b>: paid between longs and shorts. Red is paid, green is earned. All come from the
+    live order book and the exchange's own rates, not from an assumption.</p>
+  <p class="hint" id="note"></p>
+  <h2>Latest fills</h2>
+  <div class="wrap"><table id="fills"></table></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const f = (x, d = 2) => Number(x).toLocaleString("en-US", {minimumFractionDigits: d, maximumFractionDigits: d});
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const signed = x => `<span class="${x >= 0 ? "up" : "down"}">${x >= 0 ? "+" : "−"}${f(Math.abs(x))}</span>`;
+const KEYS = ["fee", "spread", "slippage", "delay", "funding", "liquidation"];
+
+function cost(x, volume, digits = 2) {  // x > 0 = paid
+  if (x == null) return "–";
+  if (!x) return f(0, digits);
+  const bps = volume ? `<small>${f(Math.abs(x) / volume * 1e4, 2)} bps</small>` : "";
+  return `<span class="${x > 0 ? "down" : "up"}">${x > 0 ? "" : "+"}${f(Math.abs(x), digits)}</span>${bps}`;
+}
+function table(el, head, rows, empty) {
+  el.innerHTML = `<tr>${head.map(h => `<th>${h}</th>`).join("")}</tr>` +
+    (rows.length ? rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")
+                 : `<tr><td colspan="${head.length}">${empty}</td></tr>`);
+}
+const ago = ms => { const m = (Date.now() - ms) / 6e4; return m < 1 ? "now" : m < 120 ? `${Math.round(m)} min ago` : `${Math.round(m / 60)} h ago`; };
+
+async function refresh() {
+  let d;
+  try {
+    const r = await fetch("api/paper");
+    d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+  } catch (e) { $("note").textContent = `Not updated: ${e.message}`; return; }
+  table($("accounts"), ["Account", "Equity", "PnL", "Before costs", "Fee", "Spread", "Slippage", "Delay", "Funding", "Liquidation", "Traded"],
+    d.accounts.map(a => [`${esc(a.name)}<small>${a.kind === "book" ? "daily strategy" : "paper server"} · ${ago(a.updated)}</small>`,
+      f(a.equity), signed(a.pnl), signed(a.before_costs), ...KEYS.map(k => cost(a.costs[k], k === "funding" || k === "liquidation" ? 0 : a.volume)),
+      `${f(a.volume, 0)}<small>${a.fills} fills</small>`]), "no paper account under this root yet");
+  const old = d.accounts.reduce((n, a) => n + a.no_spread, 0);
+  $("note").textContent = old ? `${old} fills are older than the spread column and are missing there.` : "";
+  table($("fills"), ["Time (UTC)", "Account", "Symbol", "Side", "Qty", "Price", "Fee", "Spread", "Slippage", "Delay"],
+    d.fills.map(r => [new Date(r.time).toISOString().slice(5, 19).replace("T", " "), esc(r.account), esc(r.symbol),
+      r.liquidation ? "liquidated" : r.side + (r.maker ? " (maker)" : ""), +r.qty, +Number(r.price).toPrecision(8),
+      ...[r.commission, r.spread, r.slippage, r.delay].map(x => cost(x, r.quoteQty, 4))]), "none");
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

@@ -1074,9 +1074,17 @@ python -m pradolab.paper serve --root E:\tgdata --exchange bybit_futures --port 
   exchange's own ones are not imitated. It needs the tiers from `record futures --exchange ...` first. Hyperliquid shows 5
   levels a side at 0.5 s, so larger market orders are refused there.
 
-- Market orders walk the live `depth20@100ms` book: the fill price is the VWAP of the levels taken, `slippage` is that
-  against the best price at arrival (USDT). An order larger than the 20 visible levels is **rejected whole**: we cannot
-  price what we cannot see. On BTCUSDT those levels span only a few dollars and one side often holds under 1 BTC.
+- **Costs (TG-64).** Every fill lists what it cost in USDT: `commission`, `spread` (mid to best price), `slippage` (best price to
+  the VWAP) and `delay` (how far the mid moved while the order travelled). Together they are the distance from the mid at which
+  you sent it. `paper account` has the totals, and `paper.html` in the UI shows them for every account, the daily books included.
+- An order meets the book of one round trip after it was sent, measured on the open connection (about 290 ms from home, 350 to
+  580 ms to Hyperliquid, Dec 2026); so does a cancel. The exchange's own matching time is not in it.
+- The exchange's lot step, tick, smallest quantity and smallest value are enforced (read at start): a wrong order is rejected here
+  as it would be there. The server hands them out as `/fapi/v1/exchangeInfo`, and `exec`'s paper backend rounds to them.
+- The fee is that of an account without a volume tier. Set `--taker-bps` / `--maker-bps` to your own (Binance takes 10% off when
+  fees are paid in BNB). Stock and commodity perps can have other fees, which no public endpoint gives.
+- Market orders walk the live `depth20@100ms` book: the fill price is the VWAP of the levels taken. An order larger than the
+  20 visible levels is **rejected whole**: we cannot price what we cannot see. On BTCUSDT those levels span only a few dollars and one side often holds under 1 BTC.
 - Limit orders take the book as taker up to their price, the rest rests. A limit priced past the last visible level
   must fit in the visible levels (else rejected whole, like a market order). A resting order fills as maker only when a
   public trade prints strictly through its price (no queue position), at most that trade's size, so partial fills happen.
@@ -1090,8 +1098,8 @@ python -m pradolab.paper serve --root E:\tgdata --exchange bybit_futures --port 
 - State in `<root>/paper/`: `state.json` (rewritten atomically after every change and every 5 s; a restart resumes,
   trailing stops included), `fills.jsonl`, `funding.jsonl`, `orders.jsonl` (orders that left the book). `--balance`
   only seeds a new account. Delete the folder to start over.
-- Not modelled: tick/lot size, minimum notional, IOC/FOK/post-only, ADL, latency and queue position (TG-10). Funding
-  settlements missed while the server is down are charged once, at the last rate it saw.
+- Funding settlements missed while the server was down are charged at their real rates when it starts, on the last mark it saw.
+- Not modelled: IOC/FOK/post-only, ADL and queue position (TG-10).
 
 ### US stocks and other markets (TG-56)
 

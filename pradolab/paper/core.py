@@ -1,4 +1,5 @@
-"""Paper trading core for USDT perpetuals, with Binance's order rules at every venue: matching, fees, positions, margin, funding, liquidation. No IO.
+"""Paper trading core for USDT perpetuals, with Binance's order types at every venue: matching, fees, positions, margin,
+funding, liquidation. No IO.
 
 All state is one JSON-able dict (`Paper.s`), so the server persists it as is. Times are epoch ms.
 
@@ -25,6 +26,15 @@ Matching (we see the top 20 levels and the public trades, never our place in the
 - reduceOnly is rejected when it cannot reduce the position; its quantity is cut to the position at every fill, and
   a resting one expires once the position is gone.
 - Orders that leave the book (FILLED, CANCELED, EXPIRED) are collected in `Paper.closed` for the server to log.
+- `rules` (venues.order_rules) are the exchange's own limits on an order: the lot step, the tick, the smallest quantity and
+  the smallest value. An order that breaks one is rejected, as there.
+
+What a taker fill costs, in USDT, > 0 = paid; the totals are in the account. Together with the fee they are exactly the
+distance from the mid price at which the order was sent:
+- `delay`: how far the mid moved until the order arrived (only with `req["arrivalMid"]`; it can be a gain);
+- `spread`: from the mid to the best price, half of the bid-ask spread;
+- `slippage`: from the best price to the fill's VWAP, for eating more than the best level.
+A maker fill has none of them: it traded at its own price.
 
 Costs and risk are those of pradolab/backtest/engine.py: fees on traded notional (taker 5 bps, maker 2 bps by default);
 funding = positionAmt * mark * rate at each settlement (> 0 means paid: longs pay a positive rate); liquidation when
@@ -34,8 +44,7 @@ the remaining maintenance margin is lost (`liquidationFee`; Hyperliquid: a taker
 unrealised PnL minus their maintenance margin backs a position; isolated: only its own wallet (notional / leverage
 moved out of the cross wallet at each increase; funding is taken from it; fees from the cross wallet).
 New exposure needs initial margin (notional / leverage) from the available balance, and a position may not exceed
-the bracket limit of its leverage. Not modelled: tick and lot size, minimum notional, IOC/FOK/post-only, ADL, latency
-and queue position (TG-10).
+the bracket limit of its leverage. Not modelled: IOC/FOK/post-only, ADL and queue position (TG-10).
 """
 import math
 import re
@@ -49,6 +58,7 @@ TYPE_PARAMS = {"MARKET": (), "LIMIT": ("price",), TRAILING: ("callbackRate", "ac
 CALLBACK_RATES = (0.1, 10.0)  # percent, Binance's range
 MARGIN_TYPES = {"ISOLATED": "isolated", "CROSSED": "cross", "CROSS": "cross"}
 DEFAULT_LEVERAGE = 20  # Binance's default for a symbol never traded
+COSTS = ("delay", "spread", "slippage")  # besides the fee
 DUST = 1e-9  # quantities are rounded to this, so that 0.003 - 0.001 - 0.002 is flat
 SYMBOL = re.compile(r"[A-Z0-9]{2,30}")
 CLIENT_ID = re.compile(r"[.A-Z:/a-z0-9_-]{1,36}")  # Binance's rule for newClientOrderId
@@ -65,7 +75,7 @@ class Reject(ValueError):
 def new_state(balance: float) -> dict:
     return {"balance": float(balance), "positions": {}, "orders": {}, "marks": {}, "nextOrderId": 1,
             "nextTradeId": 1, "fees": 0.0, "funding": 0.0, "realizedPnl": 0.0, "liquidationFees": 0.0,
-            "liquidations": 0}
+            "liquidations": 0, **dict.fromkeys(COSTS, 0.0)}
 
 
 def parse_symbol(v) -> str:
@@ -142,6 +152,14 @@ def walk(levels: list, qty: float, buy: bool, limit: float | None = None) -> tup
     return got, quote
 
 
+def mid(book: dict | None) -> float | None:
+    return (book["bids"][0][0] + book["asks"][0][0]) / 2 if book and book["bids"] and book["asks"] else None
+
+
+def _off(x: float, step: float) -> bool:
+    return abs(x / step - round(x / step)) > 1e-6
+
+
 def _trail(o: dict, price: float) -> bool:
     """Moves a trailing stop on a trade price; True when that trade triggers it."""
     buy = o["side"] == "BUY"
@@ -158,8 +176,11 @@ def _trail(o: dict, price: float) -> bool:
 
 class Paper:
     def __init__(self, state: dict, brackets: dict | None = None, taker_bps: float = 5.0, maker_bps: float = 2.0,
-                 liq_to_book: bool = False):
+                 liq_to_book: bool = False, rules: dict | None = None):
         self.s = state
+        for k in COSTS:  # an account saved before these were counted
+            state.setdefault(k, 0.0)
+        self.rules = rules or {}  # {SYMBOL: {"step", "min_qty", "tick", "min_notional"}}, pradolab.venues.order_rules
         self.brackets = brackets or {}  # {SYMBOL: tiers}, pradolab.record.futures.load_brackets
         self.taker, self.maker, self.liq_to_book = taker_bps / 1e4, maker_bps / 1e4, liq_to_book
         self._markets: dict[str, Market] = {}
@@ -241,14 +262,15 @@ class Paper:
         return {"totalWalletBalance": wallet, "crossWalletBalance": self.s["balance"],
                 "totalUnrealizedProfit": upnl, "totalMarginBalance": wallet + upnl,
                 "availableBalance": max(self.available(), 0.0), "totalMaintMargin": sum(p["maintMargin"] for p in pos),
-                **{k: self.s[k] for k in ("realizedPnl", "fees", "funding", "liquidationFees", "liquidations")}}
+                **{k: self.s[k] for k in ("realizedPnl", "fees", "funding", "liquidationFees", "liquidations", *COSTS)}}
 
     def open_orders(self, sym: str | None = None) -> list[dict]:
         return [o for o in self.s["orders"].values() if sym is None or o["symbol"] == sym]
 
     # --- requests ----------------------------------------------------------------------------------------------
     def place(self, req: dict, book: dict, now: int) -> tuple[dict, list[dict]]:
-        """`req` from parse_order, `book` {"bids", "asks"} best first. Returns (order, fills); raises Reject."""
+        """`req` from parse_order, `book` {"bids", "asks"} best first, as the order meets it. `req["arrivalMid"]`: the mid
+        when it was sent, if that was earlier. Returns (order, fills); raises Reject."""
         sym, side, qty, price, typ = req["symbol"], req["side"], req["quantity"], req["price"], req["type"]
         buy = side == "BUY"
         if req["reduceOnly"]:
@@ -260,6 +282,7 @@ class Paper:
         if not levels:
             raise Reject(-1007, f"no {'asks' if buy else 'bids'} in the {sym} book")
         touch, last = levels[0][0], levels[-1][0]
+        self._check_rules(req, qty, touch)
         if typ == "MARKET" or (typ == "LIMIT" and (price > last if buy else price < last)):
             got, quote = _check_depth(levels, qty, buy)  # a limit's rest would rest past liquidity we cannot see
         if not req["reduceOnly"]:
@@ -276,23 +299,47 @@ class Paper:
                          activated=req["activationPrice"] is None, extreme=None, triggered=False)
             self.s["orders"][str(oid)] = order
             return order, []
-        fills = self._take(order, levels, qty, now, price)
+        fills = self._take(order, levels, qty, now, price, mid(book), req.get("arrivalMid"))
         if order["status"] != "FILLED":  # only a limit gets here: the rest rests
             self.s["orders"][str(oid)] = order
         return order, fills
+
+    def _check_rules(self, req: dict, qty: float, touch: float):
+        sym, price, r = req["symbol"], req["price"], self.rules.get(req["symbol"])
+        if r is None:
+            if self.rules:
+                raise Reject(-1121, f"Invalid symbol {sym}: it does not trade at this exchange.")
+            return
+        if req["reduceOnly"] and qty >= abs(self.pos(sym)["positionAmt"]) - DUST:
+            return  # closing all of it is always allowed
+        if _off(qty, r["step"]):
+            raise Reject(-1111, f"Precision is over the maximum: {sym} trades in steps of {r['step']:g}, got {qty:g}.")
+        if qty < r["min_qty"] - DUST:
+            raise Reject(-4003, f"Quantity less than {r['min_qty']:g}, the smallest {sym} order.")
+        for p in (price, req["activationPrice"]):
+            # Hyperliquid also allows only 5 digits, except for whole numbers
+            if p and (_off(p, r["tick"]) or (r.get("digits") and p % 1 and float(f"{p:.{r['digits']}g}") != p)):
+                raise Reject(-4014, f"Price not increased by tick size: {sym} prices move in steps of {r['tick']:g}"
+                                    + (f" and at most {r['digits']} digits." if r.get("digits") else "."))
+        if not req["reduceOnly"] and qty * (price or touch) < r["min_notional"]:
+            raise Reject(-4164, f"Order's notional must be no smaller than {r['min_notional']:g} USDT, got "
+                                f"{qty * (price or touch):.2f}.")
 
     def _room(self, sym: str, buy: bool) -> float:
         """How much a reduce-only order on this side may still trade: the opposite position, if any."""
         q = self.pos(sym)["positionAmt"]
         return abs(q) if q * (1 if buy else -1) < 0 else 0.0
 
-    def _take(self, o: dict, levels: list, qty: float, now: int, limit: float | None = None) -> list[dict]:
-        """Order `o` takes `qty` from the book as a taker, not past `limit`; returns its fill, if any."""
+    def _take(self, o: dict, levels: list, qty: float, now: int, limit: float | None = None, mid: float | None = None,
+              arrival: float | None = None) -> list[dict]:
+        """Order `o` takes `qty` from the book as a taker, not past `limit`; returns its fill, if any. `mid`: the book's,
+        `arrival`: when the order was sent."""
         touch = levels[0][0]
         got, quote = walk(levels, qty, o["side"] == "BUY", limit)
         if got <= DUST:
             return []
-        fill = self._fill(o["symbol"], o["orderId"], o["side"], got, round(quote / got, 8), False, now, touch)
+        fill = self._fill(o["symbol"], o["orderId"], o["side"], got, round(quote / got, 8), False, now, touch,
+                          mid=mid, arrival=arrival)
         self._executed(o, got, quote, now)
         return [fill]
 
@@ -384,7 +431,7 @@ class Paper:
         only when it cannot trade at all: no margin at the trigger, or no position left to reduce."""
         buy, first = o["side"] == "BUY", not o.get("triggered")
         o["triggered"] = True
-        levels = book["asks" if buy else "bids"] if book else []
+        levels, m = book["asks" if buy else "bids"] if book else [], mid(book)
         if price is not None:
             for lvl in levels:
                 lvl[0] = max(lvl[0], price) if buy else min(lvl[0], price)
@@ -401,7 +448,7 @@ class Paper:
         except Reject as e:
             self._close(o, "EXPIRED", now, expireReason=str(e))
             return []
-        return self._take(o, levels, left, now) if levels else []
+        return self._take(o, levels, left, now, mid=m) if levels else []
 
     def on_mark(self, sym: str, mark: float, rate: float, next_funding: int, now: int) -> tuple[list, list]:
         """A mark price update: settles funding when the next funding time moved on (the settlement used the rate
@@ -412,7 +459,7 @@ class Paper:
         # GET /fapi/v1/fundingRate for the gap
         if prev and next_funding > prev["nextFundingTime"]:
             p = self.s["positions"].get(sym)
-            if p and p["positionAmt"]:
+            if p and p["positionAmt"] and prev["fundingRate"]:
                 pay = p["positionAmt"] * mark * prev["fundingRate"]  # > 0: paid
                 if p["marginType"] == "isolated":
                     p["isolatedWallet"] -= pay
@@ -459,7 +506,7 @@ class Paper:
         if o["status"] == "FILLED":
             self._close(o, "FILLED", now)
 
-    def _fill(self, sym, order_id, side, qty, price, maker, now, touch=None, fee_rate=None) -> dict:
+    def _fill(self, sym, order_id, side, qty, price, maker, now, touch=None, fee_rate=None, mid=None, arrival=None) -> dict:
         p = self.pos(sym)
         q, entry, iso = p["positionAmt"], p["entryPrice"], p["marginType"] == "isolated"
         dq = qty if side == "BUY" else -qty
@@ -493,5 +540,10 @@ class Paper:
                 "quoteQty": qty * price, "commission": fee, "commissionAsset": "USDT", "realizedPnl": realized,
                 "maker": maker, "time": now}
         if touch is not None:
-            fill.update(touchPrice=touch, slippage=round((price - touch) * dq, 8) + 0.0)  # > 0: cost against the best price
+            m = touch if mid is None else mid  # one side of the book is empty: no spread to speak of
+            costs = {"spread": (m, touch), "slippage": (touch, price), **({"delay": (arrival, m)} if arrival else {})}
+            costs = {k: round((b - a) * dq, 8) + 0.0 for k, (a, b) in costs.items()}
+            fill.update(touchPrice=touch, midPrice=m, **costs)
+            for k, v in costs.items():
+                self.s[k] += v
         return fill

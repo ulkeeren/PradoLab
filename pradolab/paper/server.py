@@ -8,7 +8,11 @@ left the book: filled, canceled, expired; append-only logs).
 Market data comes from the server's own websocket connections, only for symbols with open orders or positions (and
 the symbol of an order being placed): <sym>@depth20@100ms on /public/stream for fills, <sym>@aggTrade and
 <sym>@markPrice@1s on /market/stream for resting limits and trailing stops, mark price, funding and liquidation. A change of symbols
-reconnects. The other exchanges' streams are in feeds.py. Nothing but these public streams goes to an exchange; no API key is used. Binds to 127.0.0.1 only.
+reconnects. The other exchanges' streams are in feeds.py. Nothing but these public streams goes to an exchange; no API
+key is used. Binds to 127.0.0.1 only.
+
+An order takes effect one round trip to the exchange after it was sent (the ping time of these connections), on the book
+of that moment; so does a cancel.
 """
 import asyncio
 import json
@@ -24,8 +28,8 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
 from .. import venues
-from ..record.futures import load_brackets
-from .core import Paper, Reject, new_state, parse_order, parse_symbol
+from ..record.futures import load_brackets, request_json
+from .core import Paper, Reject, mid, new_state, parse_order, parse_symbol
 from .feeds import FEEDS
 
 log = logging.getLogger("pradolab.paper")
@@ -34,6 +38,7 @@ FRESH_MS = 5_000  # an order waits for a book and a mark younger than this
 TRIGGER_FRESH_MS = 1_000  # a triggered trailing stop fills on a book this fresh, else on the next one
 LOGS = ("fills.jsonl", "funding.jsonl", "orders.jsonl")
 WAIT_S = 15.0
+PUBLISH_MS = 120_000  # a settlement (on the full hour) can be looked up by then
 SAVE_EVERY_S = 5.0  # marks, funding rate and trailing-stop extremes are saved at least this often
 
 
@@ -67,7 +72,7 @@ def _replace(path: str, text: str):
 
 class Service:
     def __init__(self, root, balance: float = 10_000.0, taker_bps: float | None = None, maker_bps: float | None = None,
-                 venue: str = "binance_futures"):
+                 venue: str = "binance_futures", rules: dict | None = None):
         self.feed, v, home = FEEDS[venue](root), venues.VENUES[venue], venue == "binance_futures"
         self.dir = os.path.join(root, "paper") if home else os.path.join(root, "paper", venue)
         os.makedirs(self.dir, exist_ok=True)
@@ -79,20 +84,23 @@ class Service:
             state = new_state(balance)
         self.paper = Paper(state, load_brackets(root, venue) if home else venues.brackets(root, venue),
                            v.taker_bps if taker_bps is None else taker_bps,
-                           v.maker_bps if maker_bps is None else maker_bps, venue in venues.LIQ_TO_BOOK)
+                           v.maker_bps if maker_bps is None else maker_bps, venue in venues.LIQ_TO_BOOK, rules)
+        self.pings: dict[int, float | None] = {}  # {connection: seconds of its last round trip, None: not measured yet}
         self.lock = threading.Lock()
         self.books: dict[str, dict] = {}
         self.pending = Counter()  # symbols of orders waiting for market data
         self.saved = 0.0
         self.unlogged = {name: [] for name in LOGS}  # rows a failed write still owes the logs
         self._repair_logs()
+        self.root, self.venue = root, venue
         self.routes = {
             ("POST", "/fapi/v1/order"): self.order,
             ("DELETE", "/fapi/v1/order"): self.cancel,
             ("GET", "/fapi/v1/order"): self.query_order,
             ("GET", "/fapi/v1/openOrders"): self.open_orders,
             ("GET", "/fapi/v2/positionRisk"): lambda _: self._read(self.paper.positions),
-            ("GET", "/fapi/v2/account"): lambda _: self._read(self.paper.account),
+            ("GET", "/fapi/v2/account"): lambda _: {**self._read(self.paper.account), "latencyMs": round(self.rtt() * 1e3, 1)},
+            ("GET", "/fapi/v1/exchangeInfo"): self.exchange_info,
             ("GET", "/fapi/v1/userTrades"): self.fills,
             ("GET", "/fapi/v1/allOrders"): self.all_orders,
             ("POST", "/fapi/v1/leverage"): lambda p: self._write(self.paper.set_leverage, parse_symbol(
@@ -175,6 +183,9 @@ class Service:
                     raise Reject(-1007, f"No market data for {sym} within {WAIT_S:.0f} s (unknown symbol or feed down).")
                 time.sleep(0.1)
             with self.lock:
+                req["arrivalMid"] = mid(self.books[sym])
+            time.sleep(self.rtt())  # what we see a round trip later is the book the order meets
+            with self.lock:
                 order, fills = self.paper.place(req, self.books[sym], now_ms())
                 self.commit(fills)
             return {**order, "fills": fills}
@@ -186,9 +197,21 @@ class Service:
         t = now_ms() - FRESH_MS
         with self.lock:
             book, mark = self.books.get(sym), self.paper.s["marks"].get(sym)
-            return book is not None and mark is not None and book["time"] > t and mark["time"] > t
+            return (book is not None and mark is not None and book["time"] > t and mark["time"] > t
+                    and None not in self.pings.values())
+
+    def rtt(self) -> float:
+        return max((p or 0.0 for p in self.pings.values()), default=0.0)
+
+    def exchange_info(self, _) -> dict:
+        """The order rules in Binance's form, for clients that round to them (exec/backends.py)."""
+        return {"symbols": [{"symbol": s, "status": "TRADING", "filters": [
+            {"filterType": "PRICE_FILTER", "tickSize": str(r["tick"])},
+            {"filterType": "LOT_SIZE", "stepSize": str(r["step"]), "minQty": str(r["min_qty"])},
+            {"filterType": "MIN_NOTIONAL", "notional": str(r["min_notional"])}]} for s, r in self.paper.rules.items()]}
 
     def cancel(self, params: dict) -> dict:
+        time.sleep(self.rtt())
         return self._write(lambda: self.paper.cancel(parse_symbol(params.get("symbol")), params.get("orderId"),
                                                      now_ms()))
 
@@ -221,6 +244,32 @@ class Service:
         with self.lock, open(path, encoding="utf-8", errors="replace") as f:  # shortcut: reads the whole log
             rows = _rows(f)
         return [r for r in rows if sym is None or r.get("symbol") == sym]
+
+    def settle_missed(self, get=request_json):
+        """Funding of the settlements while the server was off, at their real rates; on the last mark seen, before the
+        feed starts. Unreachable: the core charges one settlement at the last rate it saw."""
+        marks = self.paper.s["marks"]
+        gap = [s for s, _ in self.paper._open() if s in marks and 0 < marks[s]["nextFundingTime"] <= now_ms()]
+        if gap and (wait := PUBLISH_MS - now_ms() % venues.HOUR_MS) > 0:
+            log.info("waiting %d s for the last funding settlement to be published", wait // 1000)
+            time.sleep(wait / 1000)
+        for sym in sorted(gap):
+            seen, now = marks[sym], now_ms()
+            try:
+                rows = venues.missed_funding(self.root, self.venue, sym, seen["nextFundingTime"], now, get)
+            except Exception as e:
+                log.warning("%s: missed funding not available (%r), charged once at the last rate seen", sym, e)
+                continue
+            events, liquidated, after = [], [], [t for t, _ in rows[1:]] + [now + 1]
+            seen["fundingRate"] = 0.0  # no settlement at the expected time: nothing to pay
+            for (_, rate), following in zip(rows, after):
+                marks[sym]["fundingRate"] = rate
+                paid, fills = self.paper.on_mark(sym, seen["markPrice"], 0.0, following, seen["time"])
+                events += paid
+                liquidated += fills
+            log.info("%s: %d missed funding settlements, %.4f USDT", sym, len(events), sum(e["funding"] for e in events))
+            with self.lock:
+                self.commit(liquidated, events)
 
     # --- market data -------------------------------------------------------------------------------------------
     def symbols(self) -> list[str]:
@@ -264,8 +313,10 @@ class Service:
                     for m in messages:
                         await ws.send(json.dumps(m))
                     log.info("subscribed %s %s", url, ",".join(syms) if messages else "")
-                    backoff = 1.0
+                    backoff, pong = 1.0, await ws.ping()
                     while self.symbols() == syms:
+                        if ws.latency or pong.done():
+                            self.pings[i] = ws.latency or pong.result()  # `latency`: the library's own ping, every 20 s
                         try:
                             raw = await asyncio.wait_for(ws.recv(), 1.0)
                         except TimeoutError:
@@ -288,6 +339,7 @@ class Service:
         await asyncio.gather(*(self._stream(i) for i in range(len(self.feed.streams([])))))
 
     def start_feed(self) -> threading.Thread:
+        self.pings = dict.fromkeys(range(len(self.feed.streams([]))))
         t = threading.Thread(target=asyncio.run, args=(self._feed(),), name="paper-feed", daemon=True)
         t.start()
         return t

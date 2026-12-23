@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlencode
 
+from .. import venues
 from .core import SIDES
 from .feeds import FEEDS
 from .server import Service, make_server
@@ -44,7 +45,12 @@ def call(port: int, method: str, path: str, **params):
 
 def serve(args):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    svc = Service(args.root, args.balance, args.taker_bps, args.maker_bps, args.exchange)
+    try:
+        rules = venues.order_rules(args.exchange)
+    except Exception as e:
+        sys.exit(f"no order rules from {args.exchange} ({e!r}); try again")
+    svc = Service(args.root, args.balance, args.taker_bps, args.maker_bps, args.exchange, rules)
+    svc.settle_missed()
     svc.start_feed()
     server = make_server(svc, port=args.port)
     logging.getLogger("pradolab.paper").info("paper trading %s on http://127.0.0.1:%d, state in %s", args.exchange, args.port, svc.dir)

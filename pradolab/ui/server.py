@@ -31,7 +31,11 @@ from ..ml import tune as ml_tune
 from ..ml import micro as ml_micro
 from ..ml.features import FEATURES
 from ..ml.jobs import Jobs
+from ..paper.core import COSTS
+from ..paper.core import Paper as PaperAccount
+from ..paper.server import _rows
 from ..risk.loop import read_status, write_kill
+from ..xs.books import BOOKS
 from .correlation import correlation_view
 
 log = logging.getLogger("pradolab.ui")
@@ -48,6 +52,7 @@ FILES = {
     "/hrp.html": ("hrp.html", "text/html; charset=utf-8"),
     "/hrp.js": ("hrp.js", "text/javascript; charset=utf-8"),
     "/loop.html": ("loop.html", "text/html; charset=utf-8"),
+    "/paper.html": ("paper.html", "text/html; charset=utf-8"),
     "/activity.html": ("activity.html", "text/html; charset=utf-8"),
     "/activity.js": ("activity.js", "text/javascript; charset=utf-8"),
 }
@@ -444,6 +449,35 @@ class Api:
     def loop_status(self) -> dict:
         return read_status(self.loop_dir) or {"state": "not started"}
 
+    def paper(self) -> dict:
+        """Every paper account under the root with what its trading cost, from the files the accounts write."""
+        base, accounts, latest = os.path.join(self.root, "paper"), [], []
+        places = [("server", v.label, os.path.join(base, "" if k == "binance_futures" else k)) for k, v in venues.VENUES.items()]
+        places += [("book", name, os.path.join(base, "books", name)) for name in BOOKS]
+        for kind, name, folder in places:
+            path = os.path.join(folder, "state.json")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    state = json.load(f)
+                updated = os.path.getmtime(path)
+            except FileNotFoundError:
+                continue
+            a = PaperAccount(state.get("account", state)).account()
+            try:
+                with open(os.path.join(folder, "fills.jsonl"), encoding="utf-8", errors="replace") as f:
+                    fills = _rows(f)  # shortcut: the whole log every time; keep running totals when it gets slow
+            except FileNotFoundError:
+                fills = []
+            total = lambda k: sum(r[k] for r in fills if k in r)  # noqa: E731
+            costs = {"fee": total("commission"), **{k: total(k) if any(k in r for r in fills) else None for k in COSTS},
+                     "funding": a["funding"], "liquidation": a["liquidationFees"]}
+            pnl = a["realizedPnl"] + a["totalUnrealizedProfit"] - a["fees"] - a["funding"] - a["liquidationFees"]
+            accounts.append({"kind": kind, "name": name, "updated": updated * 1000, "equity": a["totalMarginBalance"],
+                             "pnl": pnl, "before_costs": pnl + sum(v or 0.0 for v in costs.values()), "costs": costs, "fills": len(fills),
+                             "volume": total("quoteQty"), "no_spread": sum("touchPrice" in r and "spread" not in r for r in fills)})
+            latest += [{**r, "account": name} for r in fills[-40:]]
+        return {"accounts": accounts, "fills": sorted(latest, key=lambda r: -r["time"])[:40]}
+
     def loop_kill(self, req: dict) -> dict:
         write_kill(self.loop_dir, "UI button")
         return {"ok": True}
@@ -493,7 +527,7 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/ml/metalabel/run": lambda: self.api.ml_metalabel_run(q.get("id")),
                   "/api/hrp/runs": self.api.hrp_runs, "/api/hrp/run": lambda: self.api.hrp_run(q.get("id")),
                   "/api/activity": lambda: self.api.activity(q.get("exchange", "binance_futures")),
-                  "/api/loop": self.api.loop_status}
+                  "/api/loop": self.api.loop_status, "/api/paper": self.api.paper}
         if path in routes:
             return self._answer(routes[path])
         if path in FILES:
