@@ -838,6 +838,80 @@ book.
   -0.16. All in on the best past Sharpe lost everything in April 2026. Mixing cannot create an edge its parts do not have.
 - Netting opposite trades cuts turnover by about a fifth.
 
+### Learned strategies (`pradolab/xs/learned/`, TG-65)
+
+XGBoost models and, for each, the linear model it has to beat, on the same panel, days and costs as the rules above.
+`core.py` trains walk-forward: refitted every quarter on all complete outcomes before, with the overlapping ones purged
+(López de Prado). Settings were fixed before the first run. They need the environment of `requirements-ml.txt`:
+
+```bash
+python -m pradolab.xs learned --root E:\tgdata --only rank --out DIR      # rank meta stack risk regime hourly context sessions release
+python -m pradolab.xs joint DIR [DIR ...] --out ALL                       # counts the trials of several runs together
+```
+
+89 trials. The Sharpe ratios are after costs, 2021-01-01 to 2026-12-14; 30-day trend makes 0.69.
+
+| Module | Question | Best model | Its linear twin |
+|---|---|---|---|
+| `rank` | which coins will beat the others (1, 5, 20 days; learning to rank; inside sectors) | 0.76 | 1.42 inside sectors, see below |
+| `meta`, `stack` | when is a rule's own signal right (meta-labeling); all rules as inputs of one model | 0.88 trend with a veto | 0.43 |
+| `risk`, `regime` | tomorrow's volatility, the chance of a crash or squeeze, which rule suits this week | 0.97 trend sized by the forecast | 0.92 with plain EWMA |
+| `hourly` | BTC and ETH, 1 to 24 hours ahead, with open interest and long/short ratios | 0.91 | 1.11 (24 hours) |
+| `context`, `sessions` | does anything but the coin's own past help | 0.86 | 0.84 |
+| `release` | the hour after a US release, see the next section | 0.85 | -0.11 |
+
+- **Nothing survives the count.** Over all 261 trials of this lab (classics, catalogue, learned) the best one, `ml_sector`
+  ridge, gets SPA 12.9%, Reality Check 6.8% and a Deflated Sharpe of 7.6%.
+- That best one was partly lucky: its book is renewed every five days, and started on another day of the five it makes
+  0.35 to 0.87 instead of 1.42; all five together 0.94. Without its 20 best days 0.24.
+- Trees against straight lines: ahead in all 8 pairs of `meta` and `stack`, in 11 of the 19 of `rank`, `hourly` and
+  `context`; yet the two best learned books (1.42 and 1.11) are linear. Each Sharpe has a standard error of 0.4, so most
+  of these gaps mean nothing.
+- Nearly all of the ranking skill (rank correlation 0.12 for 5 days) is one old fact, calm coins do better than wild
+  ones: minus the 7-day range alone has 0.11.
+- **What else a model can learn from** (`context.py`, one block at a time beside the coin's own past): sector size and
+  rotation, stablecoin supply and the money locked on a coin's chain, rates, dollar, VIX, Nasdaq and the days to the next
+  release, Wikipedia page views, returns and volatility by session. No block changed the forecast (rank correlation 0.129
+  with none, 0.129 to 0.134 with one, 0.132 with all). Twenty columns of random numbers moved the Sharpe by +0.06, as much
+  as the best block (+0.08).
+- What helped on this one history: sizing trend by volatility (0.69 to 0.92 with plain EWMA, 0.97 with the model's
+  forecast, whose R2 is 0.49 against 0.47 for HAR and 0.32 for EWMA), a model's veto on trend signals (0.88), and open
+  interest and long/short ratios for BTC and ETH a day ahead (linear 1.11 with them, -0.09 without). Chosen among many:
+  candidates for paper, not results.
+- Trading the opens of London and New York with a model lost 16% to 23% a year: 1.8 bp per trade before costs of 14.
+- Quantile sizing lost everything in April 2026 when RAVE rose 80-fold: a model that never saw such a move sizes for the
+  ones it saw.
+- `context` needs `ROOT/outside/` (`outside.py`: DefiLlama, FRED, Wikimedia; personal use, do not republish).
+
+### Trading a US release (`pradolab/xs/release.py`, `newsbooks.py`, TG-67)
+
+What was published against what was expected, for US CPI, payrolls, PCE and GDP. Hotter than expected (z-scores of the
+release's series, averaged; at least one usual miss) sells BTC and ETH, softer buys them.
+
+**How fast it has to be.** 250 releases since 2020 on real trades: the move from the moment of the order to five minutes
+after the release, in basis points per usual miss. A round trip costs about 14.
+
+| Seconds after the release | 0 | 2 | 5 | 10 | 30 | 60 |
+|---|---|---|---|---|---|---|
+| BTC | -27 | -23 | -18 | -13 | -7 | -1 |
+| ETH | -39 | -36 | -28 | -21 | -10 | -5 |
+
+- Rules (8 trials): reading the number within 5 seconds makes Sharpe 0.60 (held 5 minutes) and 0.48 (an hour), about +40 bp
+  a trade before costs; 60 seconds late -1.01 and -0.04. Fading small surprises loses.
+- XGBoost over everything known at the release (`learned/release.py`, 6 trials): 0.85 after 5 seconds, 0.31 after 60. After
+  60 seconds it does as well without the number (0.35).
+- Over these 14 trials alone the SPA p-value is 10%: not proof, and all of it assumes a source that answers in 5 seconds.
+
+**How fast the sources are** (`pradolab/macro/live.py`; every answer is logged in `ROOT/macro/readings.jsonl`). First live
+measurement, PCE and GDP on 2026-12-23: bea.gov 25 and 32 seconds (it is overloaded in that minute), news desks on Bluesky 35
+seconds to 4 minutes, FRED 13 minutes. That is too late for the table above. CPI and payrolls, the releases that move the
+market most, come from the BLS API; its speed is unknown until the first release of January 2027.
+
+**Paper accounts.** `books run` also trades two accounts of 10,000 USDT, `news_60m` and `news_5m` (the rule above, closed
+after an hour or five minutes): read the source, fetch the order book after the decision, trade as a taker. From the figure
+to the book takes about 0.5 seconds from this PC. The model is not on paper: its 5 seconds are not reachable with these
+sources. The Fed's decisions are not traded either: no free source that may be stored says what was expected.
+
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
 Three of these strategies trade around the clock on paper, each on its own account of 10,000 USDT:
@@ -981,9 +1055,18 @@ the only route.
 - Kalshi and Polymarket would give per-meeting odds, but both refuse connections from Turkey (TLS reset). That block
   is not bypassed here.
 - No free consensus source for the data releases allows storing its forecasts. ForexFactory's terms forbid copying
-  its calendar, including forecasts, and Investing.com, Trading Economics and MarketWatch forbid scraping. So
-  `expected` and `surprise` stay empty for US data. For the same reason the news service's `macro_calendar` source
-  (TG-20, ForexFactory's weekly feed) is switched off (`enabled = false`).
+  its calendar, including forecasts, and Investing.com, Trading Economics and MarketWatch forbid scraping. Telegram's
+  licence forbids collecting anything from it. So `expected` and `surprise` stay empty in the calendar. Two stand-ins
+  live beside it (TG-67):
+  - `expect.py`: the Cleveland Fed's nowcast of CPI and PCE (non-commercial, with attribution) and, for payrolls,
+    unemployment and GDP, a forecast from their own last values. `python -m pradolab.macro.expect --root E:\tgdata`.
+  - `headlines.py`: released figures and economists' forecasts from the Bluesky posts of FinancialJuice and LiveSquawk,
+    since April 2025; only the figures, the time and the post's address are stored, and only a post whose figure equals
+    the official first print counts. `python -m pradolab.macro.headlines --root E:\tgdata`.
+  - Against those real forecasts the stand-in's surprise has a correlation of 0.90-0.96 for CPI, core CPI, payrolls and
+    unemployment, but only 0.53-0.66 for PCE, core PCE and GDP.
+- For the same reason the news service's `macro_calendar` source (TG-20, ForexFactory's weekly feed) and its Telegram
+  channels are switched off (`enabled = false`).
 
 A source that fails during an update keeps its rows from the last snapshot. Past decisions are fetched once; later
 updates reuse them.
@@ -1445,7 +1528,7 @@ A separate long-running process that collects news and posts from many keyless s
 schema, merges copies of the same story, tags topics and our symbols, scores sentiment, and serves a live stream.
 
 ```
-sources (RSS/Atom, t.me/s, Bluesky Jetstream, GDELT, HTML lists, calendars, X*, Telegram MTProto*, JSON APIs*)
+sources (RSS/Atom, Bluesky Jetstream, GDELT, HTML lists, calendars, X*, Telegram MTProto*, JSON APIs*)
    │  async iterators of raw items, each with its own health, backoff and conditional GET
    ▼
 raw archive (<root>/news/raw/raw-YYYY-MM-DD.jsonl.gz) → normalize → dedup → topics, symbols, sentiment
@@ -1510,7 +1593,7 @@ type = "rss"
 url = "https://example.com/feed.xml"
 interval = 60
 
-[[source]]                      # public Telegram channel through https://t.me/s/<channel> (no login)
+[[source]]                      # Telegram through https://t.me/s/<channel>: off, its licence forbids collecting (TG-67)
 id = "tg_example"
 type = "telegram_web"
 channel = "channelname"

@@ -130,16 +130,20 @@ max_age = "12h"
 [[source]]
 id = "binance_announcements"      # Binance's official channel (binance.com disallows its /bapi/ in robots.txt)
 type = "telegram_web"
+enabled = false                   # Telegram's licence forbids collecting its content (TG-67)
 trust = 90
 channel = "binance_announcements"
 interval = 20
 lang = "en"
 max_age = "2d"
 
-# Public Telegram channels through the web preview (no login). Examples; add any channel that has t.me/s/<name>.
+# Public Telegram channels through the web preview: OFF. telegram.org/tos/content-licensing (read 2026-12-23) forbids
+# scraping its content and any use of it for machine learning, also in private. News desks come from Bluesky below;
+# Binance's announcements have no allowed source now.
 [[source]]
 id = "tg_wublockchain"
 type = "telegram_web"
+enabled = false                   # Telegram's licence forbids collecting its content (TG-67)
 channel = "wublockchainenglish"
 interval = 20
 lang = "en"
@@ -148,6 +152,7 @@ max_age = "1d"
 [[source]]
 id = "tg_watcherguru"
 type = "telegram_web"
+enabled = false                   # Telegram's licence forbids collecting its content (TG-67)
 channel = "WatcherGuru"
 interval = 20
 lang = "en"
@@ -156,6 +161,7 @@ max_age = "1d"
 [[source]]
 id = "tg_cointelegraph"
 type = "telegram_web"
+enabled = false                   # Telegram's licence forbids collecting its content (TG-67)
 channel = "cointelegraph"
 interval = 30
 lang = "en"

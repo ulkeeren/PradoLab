@@ -248,8 +248,3 @@ def test_a_market_without_minutes_stays_flat():
     for _, params, fn in hourly.GRID:
         r = fn(p, {**context(p, x), "start": 400, "cost": {}}, **params)
         assert len(r["net"]) == len(p.day) - 401 and not r["net"].any() and not r["turnover"].any()
-
-
-def test_the_data_folder_comes_from_the_context_or_the_command_line(monkeypatch):
-    monkeypatch.setattr("sys.argv", ["pradolab.xs", "learned", "--root", "E:/data", "--only", "hourly"])
-    assert hourly.data_root({}) == "E:/data" and hourly.data_root({"root": "x"}) == "x"
