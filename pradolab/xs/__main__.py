@@ -1,6 +1,6 @@
 """python -m pradolab.xs panel --root E:\\tgdata [--start 2020-01-01] [--end 2026-12-15] [--top 50]
 python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-bps 5] [--slippage-bps 2]
-python -m pradolab.xs classics --root E:\\tgdata [--only trend,indicators,sessions,news] [--out DIR]
+python -m pradolab.xs classics --root E:\\tgdata [--only trend,indicators,sessions,news,release] [--out DIR]
 python -m pradolab.xs learned --root E:\\tgdata [--only rank,meta] [--out DIR]
 python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
 python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:\\tgdata\\logs\\paper-books.log]
@@ -9,12 +9,12 @@ python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:
 per sector, and the universe symbols the sector map does not list yet. `strategies` runs every trend and
 mean-reversion trial (strategies.GRID) from `--since`, with the benchmarks and the overfitting checks, and saves
 the report under ROOT/xs/runs/. `classics` does it for the textbook strategies of well-known authors (classics/) and
-the 1-minute clock and news strategies (intraday.GRIDS: sessions, news) on top of those trials, so the overfitting
-checks count them all; `--only` runs some modules alone. `learned` adds the gradient boosting strategies (learned/) to all of
-those; it needs the environment of requirements-ml.txt. `alloc` does the same for the long-only allocation rules
-(alloc.GRID) and adds each rule's mean weight and risk share per sector. `books` trades three of the strategies on
-paper accounts, live (pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no
-sector).
+the 1-minute clock and news strategies (intraday.GRIDS: sessions, news) and the rules on what a release said (release.py;
+needs `python -m pradolab.macro.expect` once) on top of those trials, so the overfitting checks count them all; `--only`
+runs some modules alone. `learned` adds the gradient boosting strategies (learned/) to all of those; it needs the
+environment of requirements-ml.txt. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds each
+rule's mean weight and risk share per sector. `books` trades three of the strategies on paper accounts, live
+(pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no sector).
 Runs at Windows' idle CPU and lowest disk priority: the recorder shares both.
 """
 import argparse
@@ -27,7 +27,7 @@ from collections import Counter
 import numpy as np
 
 from ..control import background
-from . import intraday, lab, ohlcv
+from . import intraday, lab, ohlcv, release
 from . import sectors as sec
 from .panel import DailyPanel, build
 
@@ -164,6 +164,7 @@ def run(args, specs, bench_weights, name: str, candles: bool = False):
     if candles:
         ctx["ohlcv"] = ohlcv.load(args.root, p, progress=_progress)
         ctx["intraday"] = intraday.load(args.root, p)
+        ctx["root"] = args.root  # release.py reads its trades only when one of its trials runs
     rep = lab.run_trials(p, specs, start=start, ctx=ctx, **cost)
     bench, bench_net = {}, {}
     for k, w in bench_weights(p, ctx).items():
@@ -196,7 +197,7 @@ def main():
     add_panel_args(sub.add_parser("panel", help="build the daily panel and show its coverage"))
     add_run_args(sub.add_parser("strategies", help="trend and mean-reversion trials with the overfitting checks"))
     add_run_args(sub.add_parser("alloc", help="long-only allocation rules (sector tree, HRP, NCO, ...) compared"))
-    for name, what, where in (("classics", "textbook strategies of well-known authors", "classics, or sessions, news"),
+    for name, what, where in (("classics", "textbook strategies of well-known authors", "classics, or sessions, news, release"),
                               ("learned", "gradient boosting strategies", "learned")):
         c = sub.add_parser(name, help=f"{what}, with every trial counted")
         add_run_args(c)
@@ -218,11 +219,12 @@ def main():
     elif args.cmd in ("classics", "learned"):
         from . import classics, learned
         from .strategies import GRID, benchmarks
-        textbook = lambda names: [t for n in names for t in intraday.GRIDS.get(n) or classics.grid([n])]  # noqa: E731
+        clock = {**intraday.GRIDS, "release": release.GRID}
+        textbook = lambda names: [t for n in names for t in clock.get(n) or classics.grid([n])]  # noqa: E731
         if args.only:
             specs = (textbook if args.cmd == "classics" else learned.grid)(args.only.split(","))
         else:
-            specs = GRID + textbook([*classics.modules(), *intraday.GRIDS]) + (learned.grid() if args.cmd == "learned" else [])
+            specs = GRID + textbook([*classics.modules(), *clock]) + (learned.grid() if args.cmd == "learned" else [])
         run(args, specs, benchmarks, args.cmd, candles=True)
     elif args.cmd == "alloc":
         from .alloc import GRID
