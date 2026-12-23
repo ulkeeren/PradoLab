@@ -93,7 +93,8 @@ def traced(ctx, key, fit):
 def inputs(p, ctx):
     """([T x N x F], names): the coin features in natural units, the market's state, and the three HAR volatilities last."""
     if "risk_inputs" not in ctx:
-        X, names = core.matrix(p, ctx, ranks=False, market=True)
+        core.coin_features(p, ctx)
+        X, names = core.matrix(p, {**ctx}, ranks=False, market=True)  # a copy of ctx: keep one 200 MB matrix, not two
         var = parkinson(ctx["ohlcv"])
         har = np.stack([log_vol(var, d) for d in HAR.values()], axis=2).astype(np.float32)
         ctx["risk_inputs"] = np.concatenate([X, har], axis=2), [*names, *HAR]
