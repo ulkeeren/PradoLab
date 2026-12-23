@@ -10,9 +10,9 @@ import argparse
 
 import numpy as np
 
-from tgbot.record.wal import HOUR_MS
-from tgbot.replay.__main__ import parse_ts
-from tgbot.replay.source import trade_stream
+from pradolab.record.wal import HOUR_MS
+from pradolab.replay.__main__ import parse_ts
+from pradolab.replay.source import trade_stream
 
 AGG_BITS = 40  # key = symbol code << 40 | agg_id; agg ids are far below 2**40
 

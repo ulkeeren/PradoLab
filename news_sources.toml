@@ -1,0 +1,350 @@
+# Sources, topics and symbol names for the news service (python -m pradolab.news serve --root E:\tgdata).
+# Add a source by adding a [[source]] table; no code changes. Check it with:
+#   python -m pradolab.news sources --test <id>
+# Every keyless source below was fetched live before it was enabled (2026-11-30).
+# Secrets never go in this file: write ${ENV_VAR} and put the value in the environment or in .env.
+
+[service]
+user_agent = "PradoLab-news/0.1"     # generic; never a person's name or email
+host_gap_s = 1.0                  # minimum gap between two requests to the same host
+dedup_window_h = 24               # same-title / near-duplicate stories merge inside this window
+near_dup_threshold = 0.6          # Jaccard similarity of the headline words
+max_response_mb = 10              # larger (decompressed) responses are refused
+# Each [[source]] may set trust = 0..100: when sources carry the same story, the most trusted copy's title, text,
+# author and sentiment are kept (first-seen time and source stay). Defaults: calendar 80, rss/html 60, json_api 50,
+# gdelt/telegram 40, x 30, bluesky 20. html and json_api sources may set tz = <hours east of UTC> for naive times.
+
+[service.host_gaps]
+"api.gdeltproject.org" = 6.0      # GDELT asks for at most one request per 5 s
+
+[sentiment]
+scorer = "lexicon"                # or "finbert": only if transformers + ProsusAI/finbert are already installed
+
+# ---- central banks and official sources --------------------------------------------------------------------------
+
+[[source]]
+id = "fed_press"
+type = "rss"
+trust = 90                        # official source: its copy of a story wins
+url = "https://www.federalreserve.gov/feeds/press_all.xml"   # includes FOMC statements
+interval = 30
+lang = "en"
+max_age = "21d"
+
+[[source]]
+id = "fed_speeches"
+type = "rss"
+trust = 90
+url = "https://www.federalreserve.gov/feeds/speeches.xml"
+interval = 300
+lang = "en"
+max_age = "45d"
+
+[[source]]
+id = "ecb_press"
+type = "rss"
+trust = 90
+url = "https://www.ecb.europa.eu/rss/press.html"
+interval = 120
+lang = "en"
+max_age = "14d"
+
+# TCMB's RSS/PPK+Kararlari feed stopped at "(2025-63)" (Dec 2025). The 2026 rate decisions ("Faiz Oranlarına
+# İlişkin Basın Duyurusu (2026-45)") and PPK summaries come through the press feed below; the yearly PPK page gives
+# the decision dates as calendar events and an item the moment a decision's press release is linked (checked
+# live 2026-11-30: 22 Ekim 2026 decision linked, 10 Aralık 2026 upcoming).
+[[source]]
+id = "tcmb_ppk"                   # TCMB rate-decision calendar (Para Politikası Kurulu)
+type = "calendar"
+format = "tcmb_ppk_html"
+url = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Main+Menu/Temel+Faaliyetler/Para+Politikasi/PPK/{year}"
+tz = 3                            # {year} in Istanbul time; early January the new year's page may not exist yet
+interval = 300
+
+[[source]]
+id = "tcmb_press"                 # press releases, including the PPK rate decisions and meeting summaries
+type = "rss"
+trust = 90
+url = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Bottom+Menu/Diger/RSS/Basin+Duyurulari"
+interval = 60
+max_age = "30d"
+lang = "tr"
+
+[[source]]
+id = "tcmb_speeches"
+type = "rss"
+trust = 90
+url = "https://www.tcmb.gov.tr/wps/wcm/connect/TR/TCMB+TR/Bottom+Menu/Diger/RSS/Baskanin+Konusmalari"
+interval = 600
+max_age = "60d"
+lang = "tr"
+
+[[source]]
+id = "resmi_gazete"               # today's Official Gazette index; appointments are tagged by the topic rules
+type = "html"
+trust = 90
+url = "https://www.resmigazete.gov.tr/"
+item = "#html-content .fihrist-item"
+link = "a"
+interval = 900
+# About half the connections to resmigazete.gov.tr hang with no response (any User-Agent, any page; 2026-11-30),
+# the rest answer in 0.1 s. A short timeout fails a hung attempt fast and the backoff retries in ~30 s.
+timeout = 10
+max_age = "2d"
+lang = "tr"
+
+# ---- crypto and market news ----------------------------------------------------------------------------------------
+
+[[source]]
+id = "coindesk"
+type = "rss"
+url = "https://www.coindesk.com/arc/outboundfeeds/rss/"
+interval = 60
+lang = "en"
+max_age = "12h"
+
+[[source]]
+id = "cointelegraph"
+type = "rss"
+url = "https://cointelegraph.com/rss"
+interval = 60
+lang = "en"
+max_age = "12h"
+
+[[source]]
+id = "decrypt"
+type = "rss"
+url = "https://decrypt.co/feed"
+interval = 60
+lang = "en"
+max_age = "12h"
+
+[[source]]
+id = "cnbc_markets"
+type = "rss"
+url = "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258"
+interval = 60
+lang = "en"
+max_age = "12h"
+
+[[source]]
+id = "binance_announcements"      # Binance's official channel (binance.com disallows its /bapi/ in robots.txt)
+type = "telegram_web"
+trust = 90
+channel = "binance_announcements"
+interval = 20
+lang = "en"
+max_age = "2d"
+
+# Public Telegram channels through the web preview (no login). Examples; add any channel that has t.me/s/<name>.
+[[source]]
+id = "tg_wublockchain"
+type = "telegram_web"
+channel = "wublockchainenglish"
+interval = 20
+lang = "en"
+max_age = "1d"
+
+[[source]]
+id = "tg_watcherguru"
+type = "telegram_web"
+channel = "WatcherGuru"
+interval = 20
+lang = "en"
+max_age = "1d"
+
+[[source]]
+id = "tg_cointelegraph"
+type = "telegram_web"
+channel = "cointelegraph"
+interval = 30
+lang = "en"
+max_age = "1d"
+
+# ---- Bluesky (Jetstream websocket, real time, no auth) ------------------------------------------------------------
+
+[[source]]
+id = "bsky_news"
+type = "bluesky"
+handles = ["reuters.com", "apnews.com", "bloomberg.com", "wsj.com", "cnbc.com", "economist.com",
+           "federalreserve.gov", "coindesk.com", "decrypt.co"]
+max_age = "12h"
+
+[[source]]
+id = "bsky_cashtags"              # every public post, filtered on our side (~50 posts/s, ~30 KiB/s in)
+type = "bluesky"
+keywords = ["$BTC", "$ETH", "$SOL", "FOMC", "rate cut", "rate hike", "Binance listing"]
+max_age = "6h"
+
+# ---- GDELT DOC 2.0 (worldwide news search, 15-min refresh) -------------------------------------------------------
+
+[[source]]
+id = "gdelt_fed"
+type = "gdelt"
+query = '(FOMC OR "federal funds rate" OR "Fed rate" OR Powell) sourcelang:english'
+interval = 600
+
+[[source]]
+id = "gdelt_appointments"
+type = "gdelt"
+query = '(nominated OR appointed OR "confirmation hearing") ("Federal Reserve" OR "central bank" OR SEC OR Treasury OR CFTC) sourcelang:english'
+interval = 900
+
+[[source]]
+id = "gdelt_crypto_policy"
+type = "gdelt"
+query = '(bitcoin OR crypto OR stablecoin) (SEC OR regulation OR ETF OR hack) sourcelang:english'
+interval = 600
+
+[[source]]
+id = "gdelt_turkey"
+type = "gdelt"
+query = '("Merkez Bankası" OR "faiz kararı" OR TCMB OR atama) sourcelang:turkish'
+interval = 900
+
+# ---- economic calendar --------------------------------------------------------------------------------------------
+
+[[source]]
+id = "macro_calendar"             # this week: time, country, impact, forecast, previous (no `actual` in this feed)
+type = "calendar"
+format = "ff_json"
+url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+interval = 900
+enabled = false                   # ForexFactory's terms forbid copying its calendar, forecasts included (TG-54)
+
+[[source]]
+id = "fomc_calendar"              # meetings; emits an item when the statement link appears on decision day
+type = "calendar"
+format = "fomc_html"
+url = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+interval = 600
+
+# ---- key-based sources: uncomment when credentials exist (README "News" says how) --------------------------------
+
+# [[source]]
+# id = "x_watchlist"              # X API v2 filtered stream; needs X_BEARER_TOKEN and a paid tier with streaming
+# type = "x"
+# rules = ["from:federalreserve", "from:binance", "from:WatcherGuru", "(FOMC OR Powell) lang:en -is:retweet"]
+
+# [[source]]
+# id = "tg_private"               # Telegram MTProto (Telethon); needs TG_API_ID, TG_API_HASH and a one-time
+# type = "telegram_mtproto"        # `python -m pradolab.news telegram-login --root E:\tgdata`
+# channels = ["binance_announcements", "WatcherGuru"]
+
+# [[source]]
+# id = "newsapi_crypto"           # any JSON news API; the key comes from the environment or .env
+# type = "json_api"
+# url = "https://newsapi.org/v2/everything?q=bitcoin&sortBy=publishedAt&apiKey=${NEWSAPI_KEY}"
+# items_path = "articles"
+# fields = { id = "url", text = "description", author = "source.name", published = "publishedAt" }
+# interval = 300
+
+# ---- topics: keywords are whole words in any language, case/accent-insensitive; a trailing * is a prefix ----------
+
+[topics.fed_rates]
+keywords = ["FOMC", "federal funds rate", "fed funds", "Powell", "dot plot", "Beige Book"]
+# "Federal Reserve" alone also tags enforcement actions and surveys: require rate words close after it.
+regex = ['(?-i:\bFed(eral Reserve)?\b).{0,60}?\b(rates?|interest|cuts?|cutting|hikes?|hiking|holds?|pause[sd]?|easing|tightening|basis points|bps)\b']
+
+[topics.central_banks]
+keywords = ["ECB", "European Central Bank", "Lagarde", "TCMB", "Merkez Bankası", "Karahan", "Bank of Japan", "BoJ",
+            "Ueda", "Bank of England", "BoE", "PBoC", "SNB", "rate decision", "rate cut*", "rate hike*", "interest rate*", "monetary policy",
+            "faiz kararı", "politika faizi", "Para Politikası Kurulu", "PPK", "faiz oran*"]
+
+[topics.appointments]
+keywords = ["nominat*", "appointed", "appointment*", "appoints", "confirmation hearing", "sworn in", "resign*",
+            "steps down", "named chair*", "atama*", "atandı", "atanan*", "atanması", "görevden alın*", "istifa*",
+            "vekalet"]
+
+[topics.conferences]
+keywords = ["conference*", "summit*", "Jackson Hole", "Davos", "annual meeting*", "testimony", "testif*", "keynote",
+            "fireside chat", "speech", "speaks", "remarks", "Token2049", "konferans*", "zirve*", "sunum*",
+            "konuşma*"]
+regex = ['\b(at|for|during|from|ahead of) (Consensus|Bitcoin) 20\d\d\b']  # not "Bitcoin 2025 in review"
+
+[topics.regulation]
+keywords = ["CFTC", "regulat*", "MiCA", "lawsuit*", "sanction*", "stablecoin bill", "GENIUS Act",
+            "CLARITY Act", "enforcement", "SPK", "Sermaye Piyasası Kurulu", "BDDK", "MASAK", "düzenleme*"]
+regex = ['(?-i:\bSEC\b)']           # capitals only: "30 sec" is not the regulator
+
+[topics.listings]
+keywords = ["listing*", "will list", "delist*", "Launchpool", "HODLer Airdrops", "perpetual contract*",
+            "trading pair*"]
+regex = ['Binance (Futures )?Will (List|Launch|Add|Delist)', '\bWill Delist\b']
+
+[topics.hacks]
+keywords = ["hack*", "exploit*", "drained", "stolen", "breach*", "security incident", "rug pull", "rugpull",
+            "phishing", "private key*", "bridge attack"]
+
+[topics.macro_data]
+keywords = ["CPI", "PPI", "nonfarm payroll*", "NFP", "jobs report", "unemployment rate", "GDP", "PCE",
+            "retail sales", "ISM", "PMI", "enflasyon", "TÜFE", "ÜFE", "işsizlik"]
+
+# ---- names that link to our Binance symbols (tickers and $cashtags link without this) ------------------------------
+
+[symbols.aliases]
+bitcoin = "BTC"
+"bitcoin cash" = "BCH"
+ethereum = "ETH"
+ether = "ETH"
+"ethereum classic" = "ETC"
+solana = "SOL"
+ripple = "XRP"
+dogecoin = "DOGE"
+cardano = "ADA"
+"binance coin" = "BNB"
+chainlink = "LINK"
+avalanche = "AVAX"
+polkadot = "DOT"
+litecoin = "LTC"
+tron = "TRX"
+"shiba inu" = "1000SHIB"
+pepe = "1000PEPE"
+bonk = "1000BONK"
+floki = "1000FLOKI"
+aptos = "APT"
+arbitrum = "ARB"
+"near protocol" = "NEAR"
+uniswap = "UNI"
+aave = "AAVE"
+hyperliquid = "HYPE"
+ethena = "ENA"
+worldcoin = "WLD"
+filecoin = "FIL"
+"stellar lumens" = "XLM"
+monero = "XMR"
+zcash = "ZEC"
+polygon = "POL"
+celestia = "TIA"
+injective = "INJ"
+"pudgy penguins" = "PENGU"
+fartcoin = "FARTCOIN"
+"world liberty financial" = "WLFI"
+"ondo finance" = "ONDO"
+tesla = "TSLA"
+nvidia = "NVDA"
+apple = "AAPL"
+microsoft = "MSFT"
+amazon = "AMZN"
+alphabet = "GOOGL"
+google = "GOOGL"
+"meta platforms" = "META"
+microstrategy = "MSTR"
+coinbase = "COIN"
+robinhood = "HOOD"
+palantir = "PLTR"
+netflix = "NFLX"
+intel = "INTC"
+broadcom = "AVGO"
+tsmc = "TSM"
+"taiwan semiconductor" = "TSM"
+gamestop = "GME"
+"s&p 500" = "SPY"
+gold = "XAU"
+silver = "XAG"
+platinum = "XPT"
+palladium = "XPD"
+"natural gas" = "NATGAS"
+copper = "COPPER"
+"altın" = "XAU"
+"gümüş" = "XAG"

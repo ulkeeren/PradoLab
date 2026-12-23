@@ -10,13 +10,13 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 
-from tgbot.backtest import panel as panel_mod
-from tgbot.backtest.data import DAY_MS
-from tgbot.backtest.panel import Panel, build_panel, corr
-from tgbot.record.store import compact_hour
-from tgbot.record.wal import HOUR_MS, WalWriter
-from tgbot.ui import correlation as correlation_mod
-from tgbot.ui.server import Api, make_server
+from pradolab.backtest import panel as panel_mod
+from pradolab.backtest.data import DAY_MS
+from pradolab.backtest.panel import Panel, build_panel, corr
+from pradolab.record.store import compact_hour
+from pradolab.record.wal import HOUR_MS, WalWriter
+from pradolab.ui import correlation as correlation_mod
+from pradolab.ui.server import Api, make_server
 
 EX = "testex"
 T0 = 1_700_000_000_000 // HOUR_MS * HOUR_MS
@@ -194,7 +194,7 @@ def test_save_and_load_round_trip(tmp_path):
 def test_cli_rejects_a_zero_threshold_and_prints_the_saved_path(tmp_path, monkeypatch, capsys):
     write(tmp_path, random_trades())
     start = datetime.fromtimestamp(T0 / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M")
-    args = ["tgbot.backtest.panel", "--root", str(tmp_path), "--exchange", EX, "--start", start, "--top", "2"]
+    args = ["pradolab.backtest.panel", "--root", str(tmp_path), "--exchange", EX, "--start", start, "--top", "2"]
     monkeypatch.setattr(sys, "argv", args + ["--threshold", "0"])
     with pytest.raises(SystemExit):
         panel_mod.main()

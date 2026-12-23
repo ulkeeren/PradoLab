@@ -3,10 +3,10 @@ import json
 import os
 import time
 
-from tgbot import main as tgmain
-from tgbot.control import touch
-from tgbot.feed import FeedShard
-from tgbot.symbols import Thresholds
+from pradolab import main as tgmain
+from pradolab.control import touch
+from pradolab.feed import FeedShard
+from pradolab.symbols import Thresholds
 
 
 def test_new_listing_is_subscribed_and_stop_file_shuts_down_cleanly(tmp_path, monkeypatch):

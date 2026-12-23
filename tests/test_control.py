@@ -1,12 +1,12 @@
 import os
 import time
 
-from tgbot.control import Control, is_healthy, read_status, touch
-from tgbot.feed import FeedShard, FeedStats
-from tgbot.record.store import compact_closed
-from tgbot.record.wal import HOUR_MS, WalWriter, wal_files, wal_path
-from tgbot.refresh import plan_refresh
-from tgbot.replay.source import trade_stream
+from pradolab.control import Control, is_healthy, read_status, touch
+from pradolab.feed import FeedShard, FeedStats
+from pradolab.record.store import compact_closed
+from pradolab.record.wal import HOUR_MS, WalWriter, wal_files, wal_path
+from pradolab.refresh import plan_refresh
+from pradolab.replay.source import trade_stream
 
 EX = "testex"
 T0 = 1_700_000_000_000 // HOUR_MS * HOUR_MS
@@ -30,12 +30,12 @@ def test_plan_refresh_adds_immediately_and_removes_only_after_two_misses():
 
 
 def test_ctl_status_skips_a_status_file_zeroed_by_a_power_cut(tmp_path, monkeypatch, capsys):
-    from tgbot import ctl
+    from pradolab import ctl
 
     Control(tmp_path).write_status({"tag": "A", "symbols": 1, "shards_connected": 1, "shards_total": 1,
                                     "recorded": 5, "reconnects": 0, "gaps": 0})
     (tmp_path / "control" / "status-999999.json").write_bytes(b"\0" * 200)
-    monkeypatch.setattr("sys.argv", ["tgbot.ctl", "status", "--root", str(tmp_path)])
+    monkeypatch.setattr("sys.argv", ["pradolab.ctl", "status", "--root", str(tmp_path)])
     ctl.main()
     out = capsys.readouterr().out
     assert "status-999999.json: unreadable" in out and f"pid {os.getpid()} tag=A running" in out

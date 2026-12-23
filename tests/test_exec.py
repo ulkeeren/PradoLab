@@ -16,12 +16,12 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
-from tgbot.exec import binance as bn
-from tgbot.exec import backends  # not `import Testnet`: pytest would try to collect it
-from tgbot.exec.__main__ import run_ladder
-from tgbot.exec.backends import Paper, Recorder, fill_from_event
-from tgbot.exec.slippage import adverse_bps, analyse, summarize, walk_vwap
-from tgbot.paper.server import Service, make_server, now_ms
+from pradolab.exec import binance as bn
+from pradolab.exec import backends  # not `import Testnet`: pytest would try to collect it
+from pradolab.exec.__main__ import run_ladder
+from pradolab.exec.backends import Paper, Recorder, fill_from_event
+from pradolab.exec.slippage import adverse_bps, analyse, summarize, walk_vwap
+from pradolab.paper.server import Service, make_server, now_ms
 
 # Binance's HMAC example (USDⓈ-M futures "General Info", SIGNED endpoint examples for POST /fapi/v1/order)
 KEY = "dbefbc809e3e83c283a984c3a1459732ea7db1360ca80c5c2c8867408d28cc83"

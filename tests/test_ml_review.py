@@ -10,14 +10,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tgbot.backtest.data import Bars, activity, suggest_threshold
-from tgbot.backtest.overfit import expected_max_sharpe, psr
-from tgbot.ml import config, dataset, tracking
-from tgbot.ml.jobs import Jobs
-from tgbot.ml.models import missing
-from tgbot.record.store import compact_hour
-from tgbot.record.wal import HOUR_MS, WalWriter
-from tgbot.ui.server import Api, make_server
+from pradolab.backtest.data import Bars, activity, suggest_threshold
+from pradolab.backtest.overfit import expected_max_sharpe, psr
+from pradolab.ml import config, dataset, tracking
+from pradolab.ml.jobs import Jobs
+from pradolab.ml.models import missing
+from pradolab.record.store import compact_hour
+from pradolab.record.wal import HOUR_MS, WalWriter
+from pradolab.ui.server import Api, make_server
 from test_ml import FAST, SYN, synthetic_bars
 
 needs_ml = pytest.mark.skipif(bool(missing()), reason="ML packages not installed (requirements-ml.txt)")
@@ -50,7 +50,7 @@ def test_bars_per_day_threshold_ignores_the_holdout_and_the_holdout_is_by_time(t
     d = out["dataset"]
     assert d["dev_range"][1] < CUT <= d["holdout_range"][0]  # the holdout starts at the time cut, not at 80% of samples
 
-    from tgbot.ml.__main__ import load
+    from pradolab.ml.__main__ import load
     args = argparse.Namespace(root=tmp_path, exchange=EX, symbol="BTCUSDT", start=None, end=None, bars="tick",
                               threshold=None, bars_per_day=bpd)
     bars, info = load(args)
@@ -96,7 +96,7 @@ def test_deflation_groups_by_data_fingerprint_and_counts_every_trial():
 
 @needs_ml
 def test_resumed_study_samples_new_params_and_skips_the_holdout_without_new_trials(tmp_path):
-    from tgbot.ml import tune
+    from pradolab.ml import tune
     bars = synthetic_bars(signal=1.5, seed=4)
     cfg = config.resolve({**FAST, **SYN, "model": "xgboost"})
     first = tune.run_study(bars, cfg, tmp_path, "r", n_trials=2)
@@ -194,7 +194,7 @@ def test_stale_running_runs_and_trials_are_failed(tmp_path):
 # --- 8. a study refuses to resume on changed feature / label / split code -----------------------------------------
 
 def test_study_fingerprint_includes_the_sample_code(tmp_path, monkeypatch):
-    from tgbot.ml import tune
+    from pradolab.ml import tune
     bars = synthetic_bars(600)
     cfg = config.resolve({**FAST, **SYN})
     assert tune._fingerprint(bars, cfg)["code"] == tune.code_hash()
@@ -210,7 +210,7 @@ def test_study_fingerprint_includes_the_sample_code(tmp_path, monkeypatch):
 
 @needs_ml
 def test_registry_label_follows_the_alias_and_bad_names_are_rejected(tmp_path):
-    from tgbot.ml import train
+    from pradolab.ml import train
     cfg = config.resolve({**FAST, **SYN, "model": "lightgbm"})
     a = train.run(synthetic_bars(2000, signal=1.0, seed=1), cfg, tmp_path)
     b = train.run(synthetic_bars(2000, signal=1.0, seed=2), cfg, tmp_path)
@@ -226,7 +226,7 @@ def test_registry_label_follows_the_alias_and_bad_names_are_rejected(tmp_path):
 # --- 10. strategy check: a prediction at bar i's close is held from bar i+1's open ----------------------------------
 
 def test_strategy_check_fills_the_signal_at_the_next_open():
-    from tgbot.ml.train import strategy_check
+    from pradolab.ml.train import strategy_check
     n = 10
     close = np.full(n, 100.0)
     close[5:] = 110.0  # the only move: inside bar 5 (open 100 -> close 110)

@@ -1,0 +1,34 @@
+[
+ {
+  "title": "BOJ Gov Ueda Speaks",
+  "country": "JPY",
+  "date": "2026-11-29T20:05:00-05:00",
+  "impact": "High",
+  "forecast": "",
+  "previous": ""
+ },
+ {
+  "title": "GDP m/m",
+  "country": "CAD",
+  "date": "2026-11-30T08:30:00-05:00",
+  "impact": "High",
+  "forecast": "-0.1%",
+  "previous": "0.0%"
+ },
+ {
+  "title": "RBA Gov Bullock Speaks",
+  "country": "AUD",
+  "date": "2026-12-01T03:15:00-05:00",
+  "impact": "High",
+  "forecast": "",
+  "previous": ""
+ },
+ {
+  "title": "GDP q/q",
+  "country": "AUD",
+  "date": "2026-12-01T19:30:00-05:00",
+  "impact": "High",
+  "forecast": "0.5%",
+  "previous": "0.4%"
+ }
+]

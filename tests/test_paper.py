@@ -5,9 +5,9 @@ import threading
 
 import pytest
 
-from tgbot.paper.__main__ import call
-from tgbot.paper.core import Paper, Reject, new_state, parse_order
-from tgbot.paper.server import Service, make_server, now_ms
+from pradolab.paper.__main__ import call
+from pradolab.paper.core import Paper, Reject, new_state, parse_order
+from pradolab.paper.server import Service, make_server, now_ms
 
 S = "XUSDT"
 

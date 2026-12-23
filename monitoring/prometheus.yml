@@ -1,0 +1,17 @@
+# Feed health (TG-48), Prometheus on the Raspberry Pi. monitoring/pi/install.sh puts the PC's LAN address in place
+# of PC_IP. Both jobs are labelled instance "pc", like the history import, so history and live are one series.
+global:
+  scrape_interval: 5s
+  scrape_timeout: 4s
+
+scrape_configs:
+  # gofeed started with --metrics-addr PC_IP:9101: per connection bytes, ping round trip, TCP stats
+  - job_name: gofeed
+    static_configs:
+      - targets: ["PC_IP:9101"]
+        labels: {instance: pc}
+  # python -m monitoring.logtail --addr PC_IP:9102 on the PC: the running recorder's status lines
+  - job_name: gofeed-log
+    static_configs:
+      - targets: ["PC_IP:9102"]
+        labels: {instance: pc}

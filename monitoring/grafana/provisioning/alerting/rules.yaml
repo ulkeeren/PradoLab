@@ -1,0 +1,65 @@
+# Feed health alerts (TG-48). They fire in Grafana's Alerting page; with monitoring/grafana/telegram.yaml provisioned
+# (monitoring/pi/install.sh adds it when the Telegram token is set) they also go to Telegram.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: feed-health
+    folder: PradoLab
+    interval: 10s
+    rules:
+      - uid: feed-lag-rising
+        title: Bir bağlantının gecikmesi büyüyor
+        condition: C
+        for: 30s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: "Bir bağlantının p99 gecikmesi 30 sn'dir saniyede 50 ms'den hızlı büyüyor: Binance tarafında kuyruk birikiyor."
+          description: "En hızlı büyüyen bağlantının eğimi {{ humanize $values.A.Value }} ms/sn. Kopma yaklaşıyor olabilir."
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: max(deriv(gofeed_lag_p99_ms{shard!="all"}[1m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [50] }
+      - uid: feed-all-behind
+        title: Bütün bağlantılar geride
+        condition: C
+        for: 30s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: critical
+        annotations:
+          summary: "Bütün bağlantılar sakin tabanın 1 sn'den fazla gerisinde: sorun hatta ya da Binance'te, coin taşımak işe yaramaz."
+          description: "En az geride olan bağlantı bile tabanın {{ humanize $values.A.Value }} ms gerisinde."
+        data:
+          - refId: A
+            relativeTimeRange: { from: 21600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                min(gofeed_lag_p99_ms{shard!="all"})
+                - scalar(max(quantile_over_time(0.5, gofeed_lag_p50_ms{shard="all"}[6h])))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [1000] }

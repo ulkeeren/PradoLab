@@ -1,4 +1,4 @@
-// gofeed: Binance USDT-M aggTrade listener -> TGBot WAL. Drop-in replacement for `python -m tgbot --record`:
+// gofeed: Binance USDT-M aggTrade listener -> PradoLab WAL. Drop-in replacement for `python -m pradolab --record`:
 // same flags, same WAL files, same control directory (stop files, status-<pid>.json), so the supervisor, ctl,
 // compaction, replay, backtest and UI work unchanged. Bars are not built here: samplers read the recorded trades.
 package main
@@ -30,12 +30,20 @@ func main() {
 	barsPerDay := flag.Int("bars-per-day", 50, "target bars/day/symbol for the saved thresholds")
 	perConn := flag.Int("streams-per-conn", 100, "symbols per websocket connection (max 1024); 100 = 8 connections for ~770 symbols, chosen by TG-14 measurements")
 	refreshMin := flag.Float64("refresh-min", -1, "re-read the universe every N minutes (default 30 with --record and no --symbols, else off)")
+	metricsAddr := flag.String("metrics-addr", "", "serve Prometheus metrics on this loopback or LAN address, e.g. 192.168.1.2:9101 for the Raspberry Pi (default: off)")
 	flag.Bool("quiet-bars", true, "accepted for compatibility with the Python CLI; no bars are built here")
 	flag.Parse()
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 
 	if !validTag(*tag) {
 		log.Fatalf("bad --writer-tag %q", *tag)
+	}
+	if *metricsAddr != "" {
+		if err := localOnly(*metricsAddr); err != nil {
+			log.Fatal(err)
+		}
+		metricsOn.Store(true)
+		pingEvery = 5 * time.Second // the ping round trip is a metric now
 	}
 	if *perConn < 1 || *perConn > 1024 {
 		log.Fatalf("--streams-per-conn must be 1..1024, got %d", *perConn)
@@ -126,6 +134,14 @@ func main() {
 	}
 
 	every(10*time.Minute, refreshClock) // the PC clock drifts; a stale offset makes lag figures meaningless
+
+	if metricsOn.Load() {
+		m := newMetrics()
+		list := func() []*Shard { shardsMu.Lock(); defer shardsMu.Unlock(); return slices.Clone(shards) }
+		every(5*time.Second, func() { m.tick(list(), st.msgs.Load()) })
+		go serveMetrics(ctx, *metricsAddr, m, feedState{st: st, written: &written, failed: &failed,
+			queue: func() int { return len(trades) }, symbols: &nSymbols, shards: list})
+	}
 
 	lastMsgs, lastT, lastShard := int64(0), time.Now(), map[*Shard]int64{}
 	every(10*time.Second, func() {
@@ -263,7 +279,7 @@ func validTag(t string) bool {
 	return true
 }
 
-// control is tgbot/control.py: stop files and the status heartbeat the supervisor and `tgbot.ctl` read.
+// control is pradolab/control.py: stop files and the status heartbeat the supervisor and `pradolab.ctl` read.
 type control struct {
 	dir     string
 	pid     int

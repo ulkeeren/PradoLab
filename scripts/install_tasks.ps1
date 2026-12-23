@@ -1,14 +1,17 @@
-# Registers the two Windows scheduled tasks for the recorder (no admin needed, runs as the current user).
-#   TGBot Recorder: supervisor at logon (30 s delay), unlimited runtime, never two copies
-#   TGBot Compact : hourly WAL -> Parquet compaction; verified WALs older than 48 h are deleted
-# Usage: powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1 [-Root E:\tgdata] [-Go]
+# Registers the two Windows scheduled tasks for the recorder, as the current user.
+#   PradoLab Recorder: supervisor at logon (30 s delay), unlimited runtime, never two copies
+#   PradoLab Compact : hourly WAL -> Parquet compaction; verified WALs older than 48 h are deleted
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1 [-Root E:\tgdata] [-Go] [-AtBoot]
 #   -Go: the supervisor runs the Go listener (gofeed\tgfeed.exe, build it first: cd gofeed; go build -o tgfeed.exe .)
-param([string]$Root = 'E:\tgdata', [switch]$Go)
+#   -AtBoot: start at boot and run whether or not anyone signs in (S4U: no password stored, no network shares),
+#     so a Windows Update restart that waits at the sign-in screen no longer stops the recording (2026-12-10: 18 h
+#     lost). Needs an elevated (admin) PowerShell. The project folder must be on this PC, not OneDrive cloud-only.
+param([string]$Root = 'E:\tgdata', [switch]$Go, [switch]$AtBoot)
 $ErrorActionPreference = 'Stop'
 $proj = Split-Path -Parent $PSScriptRoot
 $pyw  = Join-Path (Split-Path -Parent (Get-Command python).Source) 'pythonw.exe'
 $user = "$env:USERDOMAIN\$env:USERNAME"
-$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType $(if ($AtBoot) { 'S4U' } else { 'Interactive' }) -RunLevel Limited
 
 $feed = ''
 if ($Go) {
@@ -16,18 +19,18 @@ if ($Go) {
     if (-not (Test-Path $exe)) { throw "$exe not found: build it first" }
     $feed = "--feed-exe `"$exe`" "
 }
-$a1 = New-ScheduledTaskAction -Execute $pyw -Argument "-m tgbot.supervisor --root $Root $feed-- --tradfi --quiet-bars" -WorkingDirectory $proj
-$t1 = New-ScheduledTaskTrigger -AtLogOn -User $user
-$t1.Delay = 'PT30S'
+$a1 = New-ScheduledTaskAction -Execute $pyw -Argument "-m pradolab.supervisor --root $Root $feed-- --tradfi --quiet-bars" -WorkingDirectory $proj
+$t1 = if ($AtBoot) { New-ScheduledTaskTrigger -AtStartup } else { New-ScheduledTaskTrigger -AtLogOn -User $user }
+$t1.Delay = if ($AtBoot) { 'PT60S' } else { 'PT30S' }  # at boot: let the network come up first
 # Priority 4 = normal. The default (7, below normal) lets Windows throttle the recorder (EcoQoS, low I/O priority):
 # on 2026-11-22 it fell to ~150 msg/s with 5-15 s lag and disconnects while a normal-priority copy kept up.
 $s1 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew `
       -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -Priority 4
-Register-ScheduledTask -TaskName 'TGBot Recorder' -Action $a1 -Trigger $t1 -Settings $s1 -Principal $principal -Description "Binance aggTrade recorder supervisor ($Root)" -Force | Out-Null
+Register-ScheduledTask -TaskName 'PradoLab Recorder' -Action $a1 -Trigger $t1 -Settings $s1 -Principal $principal -Description "Binance aggTrade recorder supervisor ($Root)" -Force | Out-Null
 
-$a2 = New-ScheduledTaskAction -Execute $pyw -Argument "-m tgbot.record compact --root $Root --keep-wal-hours 48 --log-file $Root\logs\compact.log" -WorkingDirectory $proj
+$a2 = New-ScheduledTaskAction -Execute $pyw -Argument "-m pradolab.record compact --root $Root --keep-wal-hours 48 --log-file $Root\logs\compact.log" -WorkingDirectory $proj
 $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10) -RepetitionInterval (New-TimeSpan -Hours 1)
 $s2 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
-Register-ScheduledTask -TaskName 'TGBot Compact' -Action $a2 -Trigger $t2 -Settings $s2 -Principal $principal -Description "Hourly WAL -> Parquet compaction ($Root)" -Force | Out-Null
+Register-ScheduledTask -TaskName 'PradoLab Compact' -Action $a2 -Trigger $t2 -Settings $s2 -Principal $principal -Description "Hourly WAL -> Parquet compaction ($Root)" -Force | Out-Null
 
-Get-ScheduledTask -TaskName 'TGBot *' | Format-Table TaskName, State -AutoSize
+Get-ScheduledTask -TaskName 'PradoLab *' | Format-Table TaskName, State -AutoSize

@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 from test_backtest import EX, T0, make_bars, random_walk, trade
 
-from tgbot.backtest.engine import Market, backtest
-from tgbot.backtest.multileg import backtest_legs, grid_prices
-from tgbot.backtest.strategies import STRATEGIES
-from tgbot.record.wal import WalWriter
+from pradolab.backtest.engine import Market, backtest
+from pradolab.backtest.multileg import backtest_legs, grid_prices
+from pradolab.backtest.strategies import STRATEGIES
+from pradolab.record.wal import WalWriter
 
 DT = 60_000
 

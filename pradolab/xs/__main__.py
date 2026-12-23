@@ -1,0 +1,185 @@
+"""python -m pradolab.xs panel --root E:\\tgdata [--start 2020-01-01] [--end 2026-12-15] [--top 50]
+python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-bps 5] [--slippage-bps 2]
+python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
+
+`panel` builds (or loads from ROOT/xs/) the daily sector panel and prints its coverage: universe size per year, names
+per sector, and the universe symbols the sector map does not list yet. `strategies` runs every trend and
+mean-reversion trial (strategies.GRID) from `--since`, with the benchmarks and the overfitting checks, and saves
+the report under ROOT/xs/runs/. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds
+each rule's mean weight and risk share per sector. Coins the map does not list are left out of the analysis universe (no sector).
+Runs in Windows background mode (low CPU and disk priority): the recorder shares the disk.
+"""
+import argparse
+import ctypes
+import json
+import math
+import os
+import sys
+from collections import Counter
+
+import numpy as np
+
+from . import lab
+from . import sectors as sec
+from .panel import DailyPanel, build
+
+
+def background():
+    if os.name == "nt":  # PROCESS_MODE_BACKGROUND_BEGIN: low CPU and I/O priority, the recorder goes first
+        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00100000)
+
+
+def day_ms(s: str) -> int:
+    return int(np.datetime64(s, "ms").astype(np.int64))
+
+
+def panel_path(root, args) -> str:
+    v = sec.load()["version"]
+    return os.path.join(root, "xs", f"panel-{args.start}-{args.end}-top{args.top}-map{v}.npz")
+
+
+def get_panel(args) -> DailyPanel:
+    path = panel_path(args.root, args)
+    if os.path.exists(path) and not getattr(args, "rebuild", False):
+        return DailyPanel.load(path)
+    p = build(args.root, day_ms(args.start), day_ms(args.end), top=args.top,
+              progress=lambda i, n, s: print(f"\r{i}/{n} {s:<20}", end="", flush=True) if i % 10 == 0 or i == n else None)
+    print()
+    p.save(path)
+    print(f"saved {path}")
+    return p
+
+
+def add_panel_args(p):
+    p.add_argument("--root", required=True)
+    p.add_argument("--start", default="2020-01-01")
+    p.add_argument("--end", default="2026-12-15", help="exclusive UTC day")
+    p.add_argument("--top", type=int, default=50)
+    p.add_argument("--rebuild", action="store_true")
+
+
+def coverage(p: DailyPanel):
+    years = np.array([str(np.datetime64(int(d), "ms").astype("datetime64[Y]")) for d in p.day])
+    n = p.universe.sum(axis=1)
+    print(f"{len(p.day):,} days x {len(p.symbols)} symbols (map v{p.meta['map_version']}, top {p.meta['top']})")
+    for y in np.unique(years):
+        k = years == y
+        print(f"  {y}: universe {n[k].min()}-{n[k].max()} names, mean {n[k].mean():.0f}")
+    print(f"  data holes (most symbols' marks missing, no trading): "
+          f"{', '.join(str(np.datetime64(int(d), 'ms').astype('datetime64[D]')) for d in p.day[p.hole]) or 'none'}")
+    ever = p.universe.any(axis=0)
+    print("names per sector (ever in the universe):",
+          ", ".join(f"{s} {c}" for s, c in Counter(np.array(p.sector)[ever]).most_common()))
+    other = [s for s, g, e in zip(p.symbols, p.sector, ever) if e and g == sec.OTHER]
+    if other:
+        print(f"not in the sector map ({len(other)}): {' '.join(other)}")
+
+
+def analysis_panel(args) -> tuple[DailyPanel, int]:
+    p = get_panel(args)
+    p.universe &= np.array([s != sec.OTHER for s in p.sector])
+    return p, int(np.searchsorted(p.day, day_ms(args.since)))
+
+
+def add_run_args(p):
+    add_panel_args(p)
+    p.add_argument("--since", default="2021-01-01", help="first traded day (earlier rows only feed the signals)")
+    p.add_argument("--fee-bps", type=float, default=5.0)
+    p.add_argument("--slippage-bps", type=float, default=2.0)
+    p.add_argument("--out", help="result folder (default ROOT/xs/runs/<command>-SINCE-END)")
+
+
+COLS = [("sharpe", "Sharpe", "f"), ("sharpe_before_costs", "pre-cost", "f"), ("cagr", "CAGR", "%"),
+        ("vol", "vol", "%"), ("max_drawdown", "maxDD", "%"), ("turnover_per_year", "turn/yr", "x"),
+        ("fees_per_year", "fees/yr", "%"), ("funding_per_year", "fund/yr", "%"), ("dsr", "DSR", "%")]
+
+
+def _cell(v, kind) -> str:
+    if v is None or (isinstance(v, float) and not math.isfinite(v)):
+        return "-"
+    return {"f": f"{v:.2f}", "%": f"{v * 100:.1f}%", "x": f"{v:.0f}x"}[kind]
+
+
+def label(m: dict) -> str:
+    return m["family"] + " " + ",".join(f"{k}={v}" for k, v in m["params"].items())
+
+
+def print_report(rep: dict, bench: dict):
+    print(f"\n{'trial':<44}" + "".join(f"{h:>10}" for _, h, _ in COLS))
+    for m in rep["trials"] + [{"family": k, "params": {}, **v} for k, v in bench.items()]:
+        print(f"{label(m):<44}" + "".join(f"{_cell(m.get(c), k):>10}" for c, _, k in COLS))
+    print(f"\nPBO {_cell(rep['pbo'], '%')} (before costs {_cell(rep['pbo_before_costs'], '%')}); "
+          f"best DSR {_cell(max(m['dsr'] for m in rep['trials']), '%')}")
+    print("CPCV, picking the best parameters on the training rows (annualised Sharpe of the test paths):")
+    for name, cv in rep["cpcv"].items():
+        print(f"  {name:<14} median {cv['median_sharpe']:.2f}, paths above 0: {cv['share_positive'] * 100:.0f}%")
+
+
+def save(rep: dict, bench: dict, bench_net: dict, out: str, args):
+    os.makedirs(out, exist_ok=True)
+    clean = lambda v: None if isinstance(v, float) and not math.isfinite(v) else v  # noqa: E731
+    deep = lambda x: {k: deep(v) for k, v in x.items()} if isinstance(x, dict) else (  # noqa: E731
+        [deep(v) for v in x] if isinstance(x, list) else clean(x))
+    doc = {"args": {k: v for k, v in vars(args).items()}, "map_version": sec.load()["version"],
+           "trials": deep(rep["trials"]), "benchmarks": deep(bench), "pbo": clean(rep["pbo"]),
+           "pbo_before_costs": clean(rep["pbo_before_costs"]), "cpcv": deep(rep["cpcv"])}
+    with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=1)
+    np.savez_compressed(os.path.join(out, "returns.npz"), day=rep["day"], net=rep["net"],
+                        before_costs=rep["before_costs"], trials=np.array([label(m) for m in rep["trials"]]),
+                        **{f"bench_{k}": v for k, v in bench_net.items()})
+    print(f"\nsaved {out}")
+
+
+def run(args, specs, bench_weights, name: str):
+    p, start = analysis_panel(args)
+    cost = {"fee_bps": args.fee_bps, "slippage_bps": args.slippage_bps}
+    ctx = lab.context(p)
+    rep = lab.run_trials(p, specs, start=start, ctx=ctx, **cost)
+    bench, bench_net = {}, {}
+    for k, w in bench_weights(p, ctx).items():
+        res = lab.evaluate(p, w, start=start, R=ctx["R"], **cost)
+        bench[k] = {**res["metrics"], "yearly": lab.yearly(res["day"], res["net"])}
+        bench_net[k] = res["net"]
+    print_report(rep, bench)
+    out = args.out or os.path.join(args.root, "xs", "runs", f"{name}-{args.since}-{args.end}")
+    save(rep, bench, bench_net, out, args)
+    return out, rep, ctx
+
+
+def alloc_sectors(out: str, rep: dict, ctx: dict):
+    """Print and save every allocation rule's mean weight and risk share per sector."""
+    from .alloc import sector_summary
+    rows = {f"{m['family']} {m['params']['lookback']}d": sector_summary(ctx[("alloc", m["family"], m["params"]["lookback"])])
+            for m in rep["trials"]}
+    sectors = sorted({s for v in rows.values() for s in v["risk"]})
+    print(f"\nrisk share per sector (mean over the monthly rebalances), effective number of sectors by risk")
+    print(f"{'rule':<24}" + "".join(f"{s[:8]:>9}" for s in sectors) + f"{'eff.':>7}")
+    for k, v in rows.items():
+        print(f"{k:<24}" + "".join(f"{v['risk'].get(s, 0) * 100:>8.0f}%" for s in sectors) + f"{v['effective_sectors']:>7.1f}")
+    with open(os.path.join(out, "sectors.json"), "w", encoding="utf-8") as f:
+        json.dump(rows, f, indent=1)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="pradolab.xs")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    add_panel_args(sub.add_parser("panel", help="build the daily panel and show its coverage"))
+    add_run_args(sub.add_parser("strategies", help="trend and mean-reversion trials with the overfitting checks"))
+    add_run_args(sub.add_parser("alloc", help="long-only allocation rules (sector tree, HRP, NCO, ...) compared"))
+    args = ap.parse_args()
+    sys.stdout.reconfigure(errors="replace")
+    background()
+    if args.cmd == "panel":
+        coverage(get_panel(args))
+    elif args.cmd == "strategies":
+        from .strategies import GRID, benchmarks
+        run(args, GRID, benchmarks, "strategies")
+    elif args.cmd == "alloc":
+        from .alloc import GRID
+        from .strategies import benchmarks
+        alloc_sectors(*run(args, GRID, lambda p, ctx: {"btc_long": benchmarks(p, ctx)["btc_long"]}, "alloc"))
+
+
+if __name__ == "__main__":
+    main()

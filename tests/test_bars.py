@@ -1,10 +1,10 @@
 import pytest
 
-from tgbot.bars import (
+from pradolab.bars import (
     BUILDERS, DollarBarBuilder, DollarImbalanceBarBuilder, DollarRunBarBuilder, TickBarBuilder,
     TickImbalanceBarBuilder, TickRunBarBuilder, VolumeBarBuilder, VolumeImbalanceBarBuilder, VolumeRunBarBuilder,
 )
-from tgbot.symbols import Thresholds
+from pradolab.symbols import Thresholds
 
 
 def feed(b, sides, price=100.0, qty=1.0, n_trades=1, t0=0):

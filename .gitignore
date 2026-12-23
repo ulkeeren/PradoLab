@@ -10,3 +10,11 @@ research/_probe.parquet
 graphify-out/
 gofeed/*.exe
 .venv/
+shmfeed/goproducer/*.exe
+
+# TG-42 engine builds and bench output
+engine/bin/
+engine/rust/target/
+
+# TG-48: secrets for the Raspberry Pi monitoring (ping URL, Telegram token)
+monitoring/pi/config.env

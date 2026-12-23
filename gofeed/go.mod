@@ -1,4 +1,4 @@
-module tgbot/gofeed
+module pradolab/gofeed
 
 go 1.25
 

@@ -84,7 +84,7 @@ Not: Dış kaynakların hiçbiri bu proje (çok sembollü kripto aggTrade, Windo
 - **Şema:** `symbol` (string, sözlük), `agg_id` (int64), `price` (float64), `qty` (float64), `first_id` (int64), `last_id` (int64), `ts` (int64, ms), `is_sell` (bool). Çoklu borsa için `exchange` bölüm anahtarı. Aggregate olmayan borsalarda `agg_id` işlem kimliği, `first_id = last_id = agg_id`.
 - **Sıralama garantisi:** Replay çıktısı `(ts, agg_id, symbol)` sırasına göre deterministik olmalı. Segmentler saat sırasıyla işlenir, saat içinde seçilen semboller zaman damgasına göre sıralanır.
 - **Okuma API'si:** `read_trades(path, symbols, start_ms, end_ms)` üreteci. Sembol ve zaman filtresi Parquet satır grubu istatistiklerine itilir.
-- **Çıktı:** Canlı feed ile aynı tuple (`symbol, agg_id, price, qty, first_id, last_id, ts, is_sell`), Worker kuyruğuna basılır. Böylece `tgbot/workers.py` ve bar builder'lar değişmeden çalışır.
+- **Çıktı:** Canlı feed ile aynı tuple (`symbol, agg_id, price, qty, first_id, last_id, ts, is_sell`), Worker kuyruğuna basılır. Böylece `pradolab/workers.py` ve bar builder'lar değişmeden çalışır.
 - **Hız modları:** olabildiğince hızlı; gerçek zaman 1×; N×. Zaman ölçeği `ts` farklarından hesaplanır.
 - **Bozuk/eksik veri:** `agg_id` boşluğu mevcut davranışı tetikler (yarım bar atılır). Eksik saat segmenti uyarı loglar ve atlar, replay durmaz. Bozuk günlük çerçevesi (CRC hatası) atlanır ve sayılır.
 - **Kayıt (recorder):** Hata canlı akışı bloklamamalı. Toplu yaz, çökmeye dayanıklı: önce geçici dosya, sonra yeniden adlandırma.

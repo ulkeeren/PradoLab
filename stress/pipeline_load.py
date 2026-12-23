@@ -3,7 +3,7 @@
 Synthetic aggTrades (Zipf-skewed over N symbols, like a real market where a few
 symbols dominate) are pushed through the real `Worker` code.
 
-  threads:   K worker threads draining pre-filled queues (what tgbot runs today)
+  threads:   K worker threads draining pre-filled queues (what pradolab runs today)
   processes: K processes each running the same code on their own symbol slice
              (CPU ceiling if the GIL is removed from the picture; no IPC cost counted)
 
@@ -18,8 +18,8 @@ import zlib
 
 import psutil
 
-from tgbot.symbols import Thresholds
-from tgbot.workers import Worker
+from pradolab.symbols import Thresholds
+from pradolab.workers import Worker
 
 
 def gen(n_symbols: int, n_trades: int, seed: int = 1):
