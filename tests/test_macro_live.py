@@ -6,10 +6,10 @@ import pytest
 
 from pradolab.macro import live
 
-INCOME = ("<title>Personal Income and Outlays, {} 2026 | BEA</title><p>From the preceding month, the PCE price index for {} "
-          "{}. Excluding food and energy, the PCE price index {}. From the same month one year ago, the PCE price index for "
-          "{} increased 3.8 percent. Excluding food and energy, the PCE price index increased 3.3 percent from one year "
-          "ago.</p>")
+INCOME = ("<title>Personal Income and Outlays, {} 2026 | BEA</title><p>From the preceding month, the PCE price index "
+          "for {} {}. Excluding food and energy, the PCE price index {}. From the same month one year ago, the PCE price "
+          "index for {} increased 3.8 percent. Excluding food and energy, the PCE price index increased 3.3 percent from "
+          "one year ago.</p>")
 
 
 def income(month, headline, core) -> bytes:
@@ -43,7 +43,8 @@ def _bls(kind, *values):
 
 
 def test_bls_levels_become_the_published_figures():
-    assert live.bls("CPI")(_bls("CPI", ("337.196", "337.500"), ("300.6", "300.0"))) == {"cpi_mm": -0.1, "core_cpi_mm": 0.2}
+    cpi = live.bls("CPI")(_bls("CPI", ("337.196", "337.500"), ("300.6", "300.0")))
+    assert cpi == {"cpi_mm": -0.1, "core_cpi_mm": 0.2}
     assert live.bls("NFP")(_bls("NFP", ("159029", "159000"), ("4.2", "4.1"))) == {"payrolls": 29.0, "unemployment": 4.2}
     assert live.bls("CPI")(b'{"status": "REQUEST_NOT_PROCESSED", "Results": {}}') == {}  # over the daily limit
 
@@ -64,7 +65,8 @@ class Clock:
 
 def test_a_page_counts_only_once_it_changed(monkeypatch):
     clock, old = Clock(-60_000.0), income("October", "increased 0.3 percent", "increased 0.3 percent")
-    answers = [old, old, b"", ConnectionError(), old, income("November", "increased 0.3 percent", "increased 0.3 percent")]
+    new = income("November", "increased 0.3 percent", "increased 0.3 percent")
+    answers = [old, old, b"", ConnectionError(), old, new]
     page, got = live.Page("bea_income", "https://x.test/a", live.bea_income), []
 
     def get():
@@ -75,7 +77,8 @@ def test_a_page_counts_only_once_it_changed(monkeypatch):
     monkeypatch.setattr(page, "get", get)
     page.run(0, clock, type("Out", (), {"put": lambda self, r: got.append(r)})(), clock)
     # the same figures as last month, but November's page: read at the 5th question after the release
-    assert got == [{"source": "bea_income", "values": {"pce_mm": 0.3, "core_pce_mm": 0.3}, "seen": 4000.0, "took_ms": 200}]
+    assert got == [{"source": "bea_income", "values": {"pce_mm": 0.3, "core_pce_mm": 0.3}, "seen": 4000.0,
+                    "took_ms": 200}]
     assert not answers
 
 
@@ -90,8 +93,9 @@ def test_read_gives_every_answer_and_stops_the_sources():
             out.put({"source": self.name, "seen": 5.0})
             stop.wait(10)
             stopped.set()
-    first = next(it := live.read(["CPI"], 0, 60, lambda: 0.0, given=[Source("a")]))
-    assert first["source"] == "a"
+    it = live.read(["CPI"], 0, 60, lambda: 0.0, given=[Source("a")])
+    assert next(it)["source"] == "a"
+    assert next(it) is None  # nobody else speaks: the caller gets a turn
     it.close()
     assert stopped.wait(2)
     assert list(live.read(["CPI"], 0, 60, lambda: 61_000.0, given=[])) == []

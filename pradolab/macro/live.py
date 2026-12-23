@@ -1,17 +1,17 @@
-"""python -m pradolab.macro.live --root E:\\tgdata      wait for the next US release, print each source's figures as they come
+"""python -m pradolab.macro.live --root E:\\tgdata      wait for the next US release, print each source's figures
 
 Reads WHAT a scheduled US release said, in the first seconds (TG-67). `read` asks every source of that kind at once and
-yields each answer with the time we had it:
+gives each answer with the time we had it:
 
     PCE, GDP      bea.gov, the release's own page (PCE) and the GDP data page, once a second
     FOMC          federalreserve.gov, the statement's page, once a second
-    CPI, NFP      the BLS public API: bls.gov itself refuses programs. Without a key it answers 25 questions a day from one
-                  address, so it is asked at BLS_AT only. How late it is after 08:30 is not documented.
+    CPI, NFP      the BLS public API: bls.gov itself refuses programs. Without a key it answers 25 questions a day from
+                  one address, so it is asked at BLS_AT only. How late it is after 08:30 is not documented.
     all but FOMC  the two news desks of headlines.py, over Bluesky's public stream (no polling); they also carry the
                   economists' forecast
 
-Every page is read once before the release: only what CHANGED since then counts, so last month's page is never taken for
-the new one. Times are on the exchange's clock (`offset_ms`), because this PC's own is off by up to a second. All answers
+Every page is read once before the release: only what CHANGED since then counts, so last month's page is never taken
+for the new one. Times are on the exchange's clock (`offset_ms`): this PC's own is off by about a second. All answers
 are appended to ROOT/macro/readings.jsonl, late ones too: that file is the record of how fast each source really is.
 """
 import argparse
@@ -37,6 +37,8 @@ BLS = {"CPI": {"CUSR0000SA0": "cpi_mm", "CUSR0000SA0L1E": "core_cpi_mm"},
        "NFP": {"CES0000000001": "payrolls", "LNS14000000": "unemployment"}}
 BLS_AT = (0.5, 2, 4, 7, 11, 16, 25, 40, 60, 90, 180, 600)  # seconds after the release
 READY_S = 20  # sources connect and read their old state this long before the release
+IDLE_S = 0.2
+TIMEOUT_S = 3  # in the crowd right after a release bea.gov leaves some requests hanging: ask again
 KINDS = ("CPI", "NFP", "PCE", "GDP", "FOMC")
 _MONTHS = "january february march april may june july august september october november december".split()
 _MOVE = r"(increased|rose|decreased|declined|fell)(?: by)? (\d+\.\d+) percent"
@@ -46,7 +48,7 @@ def _signed(m) -> float:
     return float(m[2]) * (1 if m[1] in ("increased", "rose") else -1)
 
 
-# --- what each page says: bytes -> {series: figure}, {} when it does not say it ----------------------------------------
+# --- what each page says: bytes -> {series: figure}, {} when it does not say it ---------------------------------------
 
 def bea_income(body: bytes) -> dict:
     t = _text(body.decode("utf-8", "replace"))
@@ -100,7 +102,7 @@ class Page:
         t0 = time.monotonic()
         try:
             if self.conn is None:
-                self.conn = http.client.HTTPSConnection(self.host, timeout=8, context=ssl_context())
+                self.conn = http.client.HTTPSConnection(self.host, timeout=TIMEOUT_S, context=ssl_context())
             self.conn.request("POST" if self.body else "GET", self.path, self.body, {
                 "User-Agent": UA, "Accept-Encoding": "identity", "Cache-Control": "no-cache",
                 **({"Content-Type": "application/json"} if self.body else {})})
@@ -170,7 +172,8 @@ class Desks:
                         if got and clock() >= ts:
                             out.put({"source": headlines.ACCOUNTS.get(d["did"], "?"), "seen": clock(), "took_ms": None,
                                      "values": {r["series"]: r["actual"] for r in got},
-                                     "expected": {r["series"]: r["expected"] for r in got if r["expected"] is not None}})
+                                     "expected": {r["series"]: r["expected"] for r in got
+                                                  if r["expected"] is not None}})
             except (WebSocketException, OSError) as e:
                 log.warning("bluesky: %s", type(e).__name__)
                 stop.wait(1)
@@ -210,17 +213,22 @@ def offset_ms(get=None, tries: int = 5) -> float:
 
 
 def read(kinds, ts: int, until_s: float, clock, given=None):
-    """Yields {"source", "values", "seen", "took_ms", ["expected"]} as the sources answer, until `until_s` seconds after
-    the release or until the caller stops asking. `clock`: exchange time in ms."""
+    """Starts every source at once and gives an iterator over their answers {"source", "values", "seen", "took_ms",
+    ["expected"]}, with a None at least every IDLE_S while nobody says anything, until `until_s` seconds after the
+    release or until the caller stops asking. `clock`: exchange time in ms. Call it READY_S before the release."""
     out, stop = queue.Queue(), threading.Event()
     for s in given if given is not None else sources(kinds, ts):
         threading.Thread(target=s.run, args=(ts, clock, out, stop), daemon=True, name=s.name).start()
+    return _answers(ts, until_s, clock, out, stop)
+
+
+def _answers(ts, until_s, clock, out, stop):
     try:
-        while (left := (ts - clock()) / 1000 + until_s) > 0:
+        while (ts - clock()) / 1000 + until_s > 0:
             try:
-                yield out.get(timeout=min(left, 1.0))
+                yield out.get(timeout=IDLE_S)
             except queue.Empty:
-                pass
+                yield None
     finally:
         stop.set()
 
@@ -252,7 +260,7 @@ def main():
     print(f"waiting for {'+'.join(kinds)} at {store.utc_text(ts)} UTC", flush=True)
     time.sleep(max(0.0, ts / 1000 - time.time() - 60))
     off = offset_ms()
-    for r in read(kinds, ts, a.minutes * 60, lambda: time.time() * 1000 + off):
+    for r in filter(None, read(kinds, ts, a.minutes * 60, lambda: time.time() * 1000 + off)):
         record(a.root, ts, r)
         print(f"+{(r['seen'] - ts) / 1000:7.2f} s  {r['source']:<15} {r['values']}"
               + (f"  forecast {r['expected']}" if r.get("expected") else ""), flush=True)

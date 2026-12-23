@@ -20,6 +20,9 @@ backtest. There is no path to a real order: the only requests are public GETs, w
 - A coin that left premiumIndex is closed at its last mark on the next tick; one that only stopped trading (Binance
   keeps a frozen mark for it) at the next decision, which reads exchangeInfo.
 
+Two more accounts (`NEWS`) trade the US releases the moment their figures are out: newsbooks.py. While they wait for
+one, at most a minute and a half, the other books stand still.
+
 Files in ROOT/paper/books/<name>/: state.json, fills.jsonl, events.jsonl, equity.jsonl (hourly and after a rebalance).
 A tick changes memory only, then `Book.commit` appends the log rows and replaces state.json, in that order. A rebalance
 is one commit: a power cut anywhere before the state is replaced leaves the book as it was before the rebalance, and the
@@ -45,7 +48,7 @@ from ..paper.core import Paper, Reject, new_state
 from ..paper.server import _rows, now_ms
 from ..record.futures import MINUTE_MS, REST, load_brackets, request_json
 from ..record.store import atomic_write
-from . import lab, strategies
+from . import lab, release, strategies
 from . import sectors as sec
 from .panel import DAY_MS, EXCHANGE
 
@@ -54,6 +57,7 @@ log = logging.getLogger("pradolab.books")
 BOOKS = {"trend": (strategies.tsmom, {"lookback": 30}),
          "reversal": (strategies.reversal, {"lookback": 1, "by_sector": True}),
          "residual_mr": (strategies.residual_mr, {"window": 90, "entry": 1.25})}
+NEWS = {"news_60m": (release.surprise, {"hold": 60}), "news_5m": (release.surprise, {"hold": 5})}  # newsbooks.py
 BALANCE = 10_000.0
 LEVERAGE = 3  # a third of Binance's coins do not allow the core's default of 20x; the books need about 1x
 HOUR_MS = 3_600_000
@@ -122,10 +126,10 @@ def summary(s: dict, paper: Paper) -> dict:
 
 
 class Book:
-    def __init__(self, root, name: str):
+    def __init__(self, root, name: str, spec=None):
         self.root, self.name, self.dir = root, name, os.path.join(root, "paper", "books", name)
         self.path = os.path.join(self.dir, "state.json")
-        self.strategy, self.params = BOOKS[name]
+        self.strategy, self.params = spec or BOOKS[name]
         self.paper = None  # None: load before use
         self.wait, self.error = 0, None  # no decision before `wait`; the last error in events.jsonl
 
@@ -315,9 +319,11 @@ class Book:
 
 
 class Runner:
-    def __init__(self, root, get=request_json, panel=None, clock=now_ms):
+    def __init__(self, root, get=request_json, panel=None, clock=now_ms, desk=None):
+        from .newsbooks import Desk, NewsBook  # it imports this module
         self.root, self.get, self.panel, self.clock = root, get, panel, clock
-        self.books = [Book(root, name) for name in BOOKS]
+        self.books = [Book(root, name) for name in BOOKS] + [NewsBook(root, name) for name in NEWS]
+        self.desk = desk or Desk(root)
         self.today = None  # (day, panel, lab context)
 
     def _each(self, books, step, now: int):
@@ -351,6 +357,10 @@ class Runner:
         now = self.clock()
         snap = Snapshot(self.get)
         self._each(self.books, lambda b: b.update(snap, now), now)
+        if news := [b for b in self.books if b.name in NEWS]:
+            self.desk.refresh(now)
+            if self.desk.coming(now):
+                return self.desk.trade(news, snap, self._each)
         due, day = [b for b in self.books if b.due(now)], now - now % DAY_MS
         if not due:
             return
@@ -395,7 +405,7 @@ def run(root, once: bool = False, log_file: str | None = None) -> int:
         log.error("another `books run` is already running on %s, exiting", root)
         return 1
     with held:
-        log.info("paper books on %s: %s", root, ", ".join(BOOKS))
+        log.info("paper books on %s: %s", root, ", ".join([*BOOKS, *NEWS]))
         r = Runner(root)
         try:
             while r.books:
@@ -422,7 +432,7 @@ def status(root):
     brackets, now = load_brackets(root, EXCHANGE), now_ms()
     print(f"{'book':<12}{'start':>11}{'equity':>11}{'PnL':>9}{'PnL %':>8}{'fees':>8}{'funding':>9}{'spread':>8}{'slippage':>9}"
           f"{'gross':>7}{'net':>7}{'pos':>5}  last decision (saved)")
-    for name in BOOKS:
+    for name in [*BOOKS, *NEWS]:
         try:
             s = read_state(os.path.join(root, "paper", "books", name, "state.json"))
         except (OSError, Stopped) as e:
@@ -432,6 +442,8 @@ def status(root):
         v = summary(s, paper)
         pnl = v["equity"] - BALANCE
         last = f"{_date(s['decided'])}, {s['late_min']:,.0f} min late" if s["decided"] else "none"
+        if s.get("release"):
+            last = f"release of {_date(s['release'])}"
         print(f"{name:<12}{_date(s['started']):>11}{v['equity']:>11,.2f}{pnl:>+9.2f}{pnl / BALANCE:>+8.2%}"
               f"{v['fees']:>8.2f}{v['funding']:>+9.2f}{v['spread']:>8.2f}{v['slippage']:>9.2f}{v['gross']:>7.2f}{v['net']:>+7.2f}"
               f"{len(paper.positions()):>5}  {last} ({(now - s['time']) / MINUTE_MS:,.0f} min ago)")

@@ -35,7 +35,7 @@ from ..paper.core import COSTS
 from ..paper.core import Paper as PaperAccount
 from ..paper.server import _rows
 from ..risk.loop import read_status, write_kill
-from ..xs.books import BOOKS
+from ..xs.books import BOOKS, NEWS
 from .correlation import correlation_view
 
 log = logging.getLogger("pradolab.ui")
@@ -453,7 +453,7 @@ class Api:
         """Every paper account under the root with what its trading cost, from the files the accounts write."""
         base, accounts, latest = os.path.join(self.root, "paper"), [], []
         places = [("server", v.label, os.path.join(base, "" if k == "binance_futures" else k)) for k, v in venues.VENUES.items()]
-        places += [("book", name, os.path.join(base, "books", name)) for name in BOOKS]
+        places += [("book", name, os.path.join(base, "books", name)) for name in [*BOOKS, *NEWS]]
         for kind, name, folder in places:
             path = os.path.join(folder, "state.json")
             try:

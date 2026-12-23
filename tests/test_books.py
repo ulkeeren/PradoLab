@@ -97,6 +97,11 @@ class World:
         return {s: p["positionAmt"] for s, p in self.state(name)["account"]["positions"].items() if p["positionAmt"]}
 
 
+@pytest.fixture(autouse=True)
+def no_news(monkeypatch):
+    monkeypatch.setattr(books, "NEWS", {})  # tests/test_newsbooks.py
+
+
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     return lambda names=("a",), **marks: World(tmp_path, monkeypatch, names,
