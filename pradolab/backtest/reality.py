@@ -80,8 +80,9 @@ def reality_check(returns, benchmark=0.0, *, n_boot: int = 2000, block: float | 
     """The tests of the module doc on the [T x N] returns of every trial, against `benchmark` (a number or [T] returns).
     Pass every trial that was run, losers too: the p-values are only as honest as that list. `block` is the mean run
     length in periods; by default the longest that any trial needs (`block_length`), because too long only costs some
-    precision while too short hides dependence and makes luck look rare. All p-values are (k + 1) / (n_boot + 1). The t-values make
-    the SPA slightly eager: on 60 simulated noise strategies over six years its 5% test rejected 5-7% of the time."""
+    precision while too short hides dependence and makes luck look rare. All p-values are (k + 1) / (n_boot + 1). Dividing by
+    an estimated error makes the SPA slightly eager on short samples: with 60 simulated noise strategies its 5% test
+    rejected 4-7% of the time over six years of days and 6-10% over 500 days."""
     d = np.asarray(returns, dtype=float) - np.asarray(benchmark, dtype=float).reshape(-1, 1)
     if not np.isfinite(d).all():
         raise ValueError("returns and benchmark must be finite")
