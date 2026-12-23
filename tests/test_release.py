@@ -54,12 +54,14 @@ def test_quotes_are_the_last_price_and_the_worst_one_of_the_next_second():
     assert quotes(c, [2000]).tolist() == [[101, 104, 98]]
     assert quotes(c, [2601]).tolist() == [[99, 110, 90]]  # both sides trade up to 3601
     assert quotes(c, [3002]).tolist()[0][:1] == [110] and np.isnan(quotes(c, [3002])[0, 1])  # nobody buys any more
-    far = trades([(0, 100, False), (100_000, 105, False), (130_000, 103, True), (130_900, 102, True), (131_500, 90, True)])
+    far = trades([(0, 100, False), (100_000, 105, False), (130_000, 103, True), (130_900, 102, True),
+                  (131_500, 90, True)])
     assert np.isnan(quotes(far, [90_000])[0, 0])  # the last price is too old
     assert quotes(far, [99_000])[0, 1:].tolist() == [105, 103]  # the first seller comes 31 s later: only that trade
 
 
-def one(price_in=100.0, price_out=102.0, coins=("BTCUSDT", "ETHUSDT"), ts=5 * DAY_MS + 13 * HOUR_MS, lag=60, hold=60, **kw):
+def one(price_in=100.0, price_out=102.0, coins=("BTCUSDT", "ETHUSDT"), ts=5 * DAY_MS + 13 * HOUR_MS, lag=60, hold=60,
+        **kw):
     """One release whose trades were priced at the entry and the exit: buyers pay 0.1% and sellers get 0.05% less."""
     q = np.full((1, 2, len(AT), 3), nan)
     first = lag * 1000 + release.ORDER_MS
@@ -67,13 +69,14 @@ def one(price_in=100.0, price_out=102.0, coins=("BTCUSDT", "ETHUSDT"), ts=5 * DA
     q[0, :, AT.index(first + hold * MIN)] = price_out, price_out * 1.001, price_out * 0.9995
     opens = np.full((1, 2, release.AFTER + 1), 100.0)
     return Releases(np.array([ts]), [{"score": 2.0, "kinds": ["CPI"], "z": {}, "surprise": {}, "rate_change": None}],
-                    np.array([coins]), np.array([5]), q, np.zeros((1, 2, 2, 2)), opens, np.zeros((1, 2, 4)), np.zeros((1, 2, 3)), **kw)
+                    np.array([coins]), np.array([5]), q, np.zeros((1, 2, 2, 2)), opens, np.zeros((1, 2, 4)),
+                    np.zeros((1, 2, 3)), **kw)
 
 
 def panel(days=10, symbols=("BTCUSDT", "ETHUSDT"), hole=()):
     x = np.ones((days, len(symbols)))
-    return DailyPanel(np.arange(days, dtype=np.int64) * DAY_MS, list(symbols), ["A"] * len(symbols), x, x, x > 0, x * 0, x > 0,
-                      np.isin(np.arange(days), hole), {"lag_min": 60})
+    return DailyPanel(np.arange(days, dtype=np.int64) * DAY_MS, list(symbols), ["A"] * len(symbols), x, x, x > 0, x * 0,
+                      x > 0, np.isin(np.arange(days), hole), {"lag_min": 60})
 
 
 def booked(x, w, start=0, **cost):
@@ -90,7 +93,8 @@ def test_a_long_by_hand():
     assert r["before_costs"][5] == pytest.approx(0.5 * (0.02 - 0.0004))
     assert r["net"][5] == pytest.approx(0.5 * (0.02 - 0.0004 - fee - slip))
     m = r["metrics"]
-    assert (m["gross_bps"], m["funding_bps"], m["releases"], m["trades"], m["on_marks"]) == (pytest.approx(200), pytest.approx(4), 1, 1, 0)
+    assert (m["gross_bps"], m["funding_bps"], m["releases"], m["trades"], m["on_marks"]) == \
+        (pytest.approx(200), pytest.approx(4), 1, 1, 0)
     assert m["slippage_bps"] == pytest.approx(7.5) and r["turnover"][5] == pytest.approx(1.01)
     assert r["gross"][5] == pytest.approx(0.5 / 24) and r["net_exp"][5] == r["gross"][5]
 
@@ -109,7 +113,7 @@ def test_a_coin_without_trades_is_priced_at_the_next_full_minutes_mark():
     r = booked(x, [1, 0], fee_bps=5, slippage_bps=2)  # known at 60.3 s: in at minute 2, out at minute 62
     assert r["before_costs"][5] == pytest.approx(0.02) and r["fees"][5] == pytest.approx(0.0007 * 2.02)
     assert r["metrics"]["on_marks"] == 1
-    assert x.move(60)[0, 0] == pytest.approx(0.005) and np.isnan(x.move(5)[0, 0])  # five seconds are not seen on minutes
+    assert x.move(60)[0, 0] == pytest.approx(0.005) and np.isnan(x.move(5)[0, 0])  # minutes do not show 5 s
 
 
 def test_nothing_is_booked_before_the_start_or_after_the_last_row():
@@ -171,11 +175,13 @@ def build(root, after=None):
     past = [row(f"us-cpi_mm-{i}", "CPI", "US", f"CPI m/m ({m} 2023)", et_ms(2023, i + 2, 10), actual=0.3, unit="% m/m")
             for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct".split())]
     past += [row("us-cpi_mm-x", "CPI", "US", "CPI m/m (Nov 2023)", et_ms(2023, 12, 12), actual=0.3, unit="% m/m"),
-             row("us-cpi_mm-y", "CPI", "US", "CPI m/m (Dec 2023)", et_ms(2024, 1, 11) - DAY_MS * 20, actual=0.3, unit="% m/m"),
+             row("us-cpi_mm-y", "CPI", "US", "CPI m/m (Dec 2023)", et_ms(2024, 1, 11) - DAY_MS * 20, actual=0.3,
+                 unit="% m/m"),
              row("us-cpi_mm-z", "CPI", "US", "CPI m/m (Jan 2024)", CPI, actual=0.6, unit="% m/m")]
     store.save(root, "events", store.finish(past), store.EVENTS)
     months = [f"2023-{m:02d}" for m in range(1, 13)] + ["2024-01"]
-    store.save(root, "nowcast", [{"series": "cpi_mm", "month": m, "date": "2023-01-01", "value": 0.2} for m in months], expect.NOWCAST)
+    store.save(root, "nowcast", [{"series": "cpi_mm", "month": m, "date": "2023-01-01", "value": 0.2} for m in months],
+               expect.NOWCAST)
 
 
 def world():
@@ -199,7 +205,8 @@ def test_from_the_stored_trades_to_a_booked_short(tmp_path, monkeypatch):
     assert r["trades"]["gross"][0] == pytest.approx(1 - at(CPI + 360_300) / at(CPI + 60_300))
     monkeypatch.setattr(release, "_read_trades", None)  # a second load must not read the trades again
     again = release.load(tmp_path, p, ctx["ohlcv"]["volume"])
-    assert all(np.array_equal(getattr(again, k), getattr(x, k), equal_nan=True) for k in ("quote", "flow", "opens", "past"))
+    assert all(np.array_equal(getattr(again, k), getattr(x, k), equal_nan=True)
+               for k in ("quote", "flow", "opens", "past"))
 
 
 @pytest.mark.parametrize("lag", release.LAGS)

@@ -1,30 +1,32 @@
 """Trading the number itself: rules that react to WHAT a scheduled US release said (TG-67).
 
 `macro/expect.py` gives the surprise of each release; `score` > 0 means the numbers speak for higher interest rates (hot
-inflation, strong jobs, falling unemployment). The rules, for BTC and ETH with half of the equity each, their limits fixed
-before the first run:
+inflation, strong jobs, falling unemployment). The rules, for BTC and ETH with half of the equity each, their limits
+fixed before the first run:
 - surprise: |score| >= HOT: short after a hawkish surprise, long after a dovish one.
 - surprise_confirmed: the same, only if the coin has moved that way since the release.
 - small_surprise_fade: |score| < SMALL: against the coin's first move, which then had no news behind it.
-Sources: Pinchuk, "Bitcoin Does Not Hedge Inflation" (arXiv 2301.10117, 2023) finds Bitcoin about 24 bps lower per standard
-deviation of inflation surprise. The evidence is split: Benigno & Rosa, "The Bitcoin-Macro Disconnect" (New York Fed Staff
-Report 1052, 2023) find intraday Bitcoin prices unrelated to monetary and macro news, and Karau, "Monetary Policy and
-Bitcoin" (Bundesbank DP 41/2021), demand for Bitcoin rising after a US tightening. In US Treasuries the price adjusts within a
-minute and spreads stay wide for 5 to 15 (Balduzzi, Elton & Green, JFQA 2001), hence the rule for small surprises, our own.
-Being long volatility over a release needs options; perpetuals pay the direction only, so there is no such rule here.
+Sources: Pinchuk, "Bitcoin Does Not Hedge Inflation" (arXiv 2301.10117, 2023) finds Bitcoin about 24 bps lower per
+standard deviation of inflation surprise. The evidence is split: Benigno & Rosa, "The Bitcoin-Macro Disconnect" (New
+York Fed Staff Report 1052, 2023) find intraday Bitcoin prices unrelated to monetary and macro news, and Karau,
+"Monetary Policy and Bitcoin" (Bundesbank DP 41/2021), demand for Bitcoin rising after a US tightening. In US Treasuries
+the price adjusts within a minute and spreads stay wide for 5 to 15 (Balduzzi, Elton & Green, JFQA 2001), hence the rule
+for small surprises, our own. Being long volatility over a release needs options; perpetuals pay the direction only, so
+there is no such rule here.
 
-Time: our reader knows the number `lag` seconds after the release: 60, the main case, or 5, the optimistic one. The order
-arrives ORDER_MS later, and prices seen at the decision are ORDER_MS old. Out after `hold` minutes: 5 or 60.
-Fills are on the stored aggTrades (`binance_futures_hist`; BTC since 2020-01-01, ETH since 2020-01-01):
+Time: our reader knows the number `lag` seconds after the release: 60, the main case, or 5, the optimistic one. The
+order arrives ORDER_MS later, and prices seen at the decision are ORDER_MS old. Out after `hold` minutes: 5 or 60.
+Fills are on the stored aggTrades (`binance_futures_hist`, BTC and ETH since 2020-01-01):
 - gross return: from the last trade before our order arrives to the last trade before the exit;
-- slippage: the worst price any taker on our side paid within the second after each arrival, never under the lab's flat rate.
+- slippage: the worst price any taker on our side paid within the second after each arrival, never under the lab's flat
+  rate.
   shortcut: that is a small order's cost; a big one eats the thinned-out book and needs the order book's history.
-- A coin without trades there is priced at the mark's open of the next full minute after the arrival, at the flat slippage;
-  `trades["real"]` tells the two apart and the metrics give the share (`on_marks`).
+- A coin without trades there is priced at the mark's open of the next full minute after the arrival, at the flat
+  slippage; `trades["real"]` tells the two apart and the metrics give the share (`on_marks`).
 A trade is booked on the lab's daily row it falls into; none reaches the next one.
 
-The pool is what `learned/release.py` learns from: per release BTC, ETH and the coins of that day's universe with the largest
-30-day volume, COINS in all. The rules trade its first two columns.
+The pool is what `learned/release.py` learns from: per release BTC, ETH and the coins of that day's universe with the
+largest 30-day volume, COINS in all. The rules trade its first two columns.
 """
 import math
 import os
@@ -80,9 +82,9 @@ def book(rule, score: float, moves) -> list[float]:
 # --- the data ---------------------------------------------------------------------------------------------------------
 
 def quotes(c: dict, at) -> np.ndarray:
-    """[times x 3] from one coin's trades `c` (sorted by time): the last price before each time, the highest price a buying
-    taker paid within the second after it and the lowest a selling one got (later than that if nobody traded). NaN where the
-    nearest trade is more than STALE_MS away."""
+    """[times x 3] from one coin's trades `c` (sorted by time): the last price before each time, the highest price a
+    buying taker paid within the second after it and the lowest a selling one got (later than that if nobody traded).
+    NaN where the nearest trade is more than STALE_MS away."""
     ts, px, out = c["ts"], c["price"], np.full((len(at), 3), np.nan)
     for i, t in enumerate(at):
         k, end = np.searchsorted(ts, (t, t + STALE_MS))
@@ -114,7 +116,7 @@ class Releases:
     flow: np.ndarray  # [... x len(LAGS) x 2] see _flow, from the release to each decision
     opens: np.ndarray  # [... x AFTER + 1] the mark's open of each minute from the release's own on
     past: np.ndarray  # [... x 4] from marks before the release: return and volatility of the last hour, then of the day
-    crowd: np.ndarray  # [R x 2 x 3] BTC, ETH: a day's log change of open interest, log long/short ratio of all, of the top
+    crowd: np.ndarray  # [R x 2 x 3] BTC, ETH: a day's log change of open interest, log long/short of all, of the top
     funding: dict = field(default_factory=dict)  # {symbol: {"ts", "rate"}}
 
     def score(self) -> np.ndarray:
@@ -202,7 +204,8 @@ def _read_crowd(root, ts) -> np.ndarray:
     out = np.full((len(ts), len(SYMBOLS), 3), np.nan)
     for j, s in enumerate(SYMBOLS):
         if os.path.exists(metrics.path(root, s)):
-            t = pq.read_table(metrics.path(root, s), columns=["ts", "oi", "all_accounts", "top_positions"]).sort_by("ts")
+            t = pq.read_table(metrics.path(root, s),
+                              columns=["ts", "oi", "all_accounts", "top_positions"]).sort_by("ts")
             when, oi, every, top = (t[c].to_numpy() for c in t.column_names)
             now, old = (np.searchsorted(when, ts - d, "right") - 1 for d in (5 * MINUTE_MS, DAY_MS + 5 * MINUTE_MS))
             ok = (old >= 0) & (ts - when[now] < HOUR_MS) & (ts - DAY_MS - when[old] < HOUR_MS)
@@ -213,8 +216,8 @@ def _read_crowd(root, ts) -> np.ndarray:
 
 
 def load(root, p, volume, cache=None, progress=None) -> Releases:
-    """Every US release in the panel's days. Reading the trades takes minutes, so prices are kept in `cache` (ROOT/xs/); a new
-    release or another pool of coins reads them all again. shortcut: extend the file once this runs daily."""
+    """Every US release in the panel's days. Reading the trades takes minutes, so prices are kept in `cache` (ROOT/xs/);
+    a new release or another pool of coins reads them all again. shortcut: extend the file once this runs daily."""
     info = [e for e in expect.joint(expect.surprises(root)) if p.day[0] <= e["ts"] < p.day[-1]]
     ts = np.array([e["ts"] for e in info], dtype=np.int64)
     if not len(ts):
@@ -230,7 +233,8 @@ def load(root, p, volume, cache=None, progress=None) -> Releases:
             data = {k: z[k] for k in ("quote", "flow", "opens", "past", "crowd")}
     if data is None:
         data = {"quote": np.full((r, n, len(AT), 3), np.nan), "flow": np.full((r, n, len(LAGS), 2), np.nan),
-                "opens": np.full((r, n, AFTER + 1), np.nan), "past": np.full((r, n, 4), np.nan), "crowd": _read_crowd(root, ts)}
+                "opens": np.full((r, n, AFTER + 1), np.nan), "past": np.full((r, n, 4), np.nan),
+                "crowd": _read_crowd(root, ts)}
         for i in range(r):
             _read_trades(root, int(ts[i]), coins[i], data["quote"][i], data["flow"][i])
             if progress:
@@ -264,11 +268,13 @@ def mean_se(x, group) -> tuple[float, float]:
 
 def evaluate(p, ctx, w, lag: int, hold: int, *, fee_bps: float = 5.0, slippage_bps: float = 2.0) -> dict:
     """What `lab.evaluate` returns, for the shares of equity `w` [releases x COINS] bought (below 0: sold) `lag` seconds
-    after each release and closed `hold` minutes later. Metrics per trade (one coin, in and out) as in `intraday.evaluate`,
-    plus releases, net_bps, the standard errors clustered by release, slippage_bps per side and on_marks."""
+    after each release and closed `hold` minutes later. Metrics per trade (one coin, in and out) as in
+    `intraday.evaluate`, plus releases, net_bps, the standard errors clustered by release, slippage_bps per side and
+    on_marks."""
     x, start = ctx["release"], ctx["start"]
     edge = p.day[start:] + int(p.meta.get("lag_min", 60)) * MINUTE_MS  # row k holds [edge[k], edge[k + 1])
-    out = {k: np.zeros(len(edge) - 1) for k in ("net", "before_costs", "turnover", "fees", "funding", "gross", "net_exp")}
+    out = {k: np.zeros(len(edge) - 1)
+           for k in ("net", "before_costs", "turnover", "fees", "funding", "gross", "net_exp")}
     k = np.searchsorted(edge, x.ts, "right") - 1
     t = x.trip(lag, hold)
     i, j = np.nonzero((np.nan_to_num(w) != 0) & np.isfinite(t["ret"]) & ((k >= 0) & (k < len(edge) - 1))[:, None])
@@ -277,15 +283,17 @@ def evaluate(p, ctx, w, lag: int, hold: int, *, fee_bps: float = 5.0, slippage_b
             for up, down in zip(t["slip"][1], t["slip"][-1])]  # at the entry, at the exit
     gross, paid = side * t["ret"][i, j], side * t["funding"][i, j]
     cost = fee_bps / 1e4 * (1 + ratio) + slip[0] + slip[1] * ratio
-    for name, v in (("net", gross - paid - cost), ("before_costs", gross - paid), ("turnover", 1 + ratio), ("fees", cost),
-                    ("funding", paid), ("gross", np.full(len(i), hold / 1440)), ("net_exp", side * hold / 1440)):
+    for name, v in (("net", gross - paid - cost), ("before_costs", gross - paid), ("turnover", 1 + ratio),
+                    ("fees", cost), ("funding", paid), ("gross", np.full(len(i), hold / 1440)),
+                    ("net_exp", side * hold / 1440)):
         np.add.at(out[name], k[i], size * v)
     net = gross - paid - cost
     (g, g_se), (n, n_se) = mean_se(gross, i), mean_se(net, i)
     mean = lambda v: float(np.mean(v)) if len(i) else math.nan  # noqa: E731
-    out["metrics"] = {**lab.summary(out["net"], out), "ruined": None,  # minutes at a gross of 1: no day loses everything
+    out["metrics"] = {**lab.summary(out["net"], out), "ruined": None,  # minutes at a gross of 1: no day loses all
                       "trades_per_year": len(i) / len(out["net"]) * lab.YEAR, "win_rate": mean(net > 0),
-                      "gross_bps": g * 1e4, "funding_bps": mean(paid) * 1e4, "breakeven_bps": mean(gross - paid) / 2 * 1e4,
+                      "gross_bps": g * 1e4, "funding_bps": mean(paid) * 1e4,
+                      "breakeven_bps": mean(gross - paid) / 2 * 1e4,
                       "releases": len(np.unique(i)), "trades": len(i), "gross_se_bps": g_se * 1e4, "net_bps": n * 1e4,
                       "net_se_bps": n_se * 1e4, "slippage_bps": mean(slip) * 1e4, "on_marks": mean(~t["real"][i, j])}
     out["day"] = p.day[start:len(p.day) - 1]

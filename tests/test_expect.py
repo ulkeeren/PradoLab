@@ -13,7 +13,8 @@ MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 def chart(month, labels, **lines):
     cats = [{"label": x} if x[0].isdigit() else {"label": x, "vline": "true"} for x in labels]
     return {"chart": {"subcaption": month}, "categories": [{"category": cats}],
-            "dataset": [{"seriesname": k.replace("_", " "), "data": [{"value": v} for v in vs]} for k, vs in lines.items()]}
+            "dataset": [{"seriesname": k.replace("_", " "), "data": [{"value": v} for v in vs]}
+                        for k, vs in lines.items()]}
 
 
 def body(*charts):
@@ -21,8 +22,8 @@ def body(*charts):
 
 
 def test_labels_without_a_year_run_into_the_next_one_and_lines_carry_no_value():
-    rows = expect.parse_nowcasts(body(chart("2025-12", ["12/30", "CPI Nov", "01/02", "01/12"], CPI_Inflation=["0.1", "", "0.3"],
-                                            Actual_CPI_Inflation=["", "", "0.4"])))
+    rows = expect.parse_nowcasts(body(chart("2025-12", ["12/30", "CPI Nov", "01/02", "01/12"],
+                                            CPI_Inflation=["0.1", "", "0.3"], Actual_CPI_Inflation=["", "", "0.4"])))
     assert rows == [{"series": "cpi_mm", "month": "2025-12", "date": "2025-12-30", "value": 0.1},
                     {"series": "cpi_mm", "month": "2025-12", "date": "2026-01-12", "value": 0.3}]
 
@@ -40,7 +41,8 @@ def test_an_update_goes_through_http_and_only_stores_changes(tmp_path):
             assert url == expect.URL
             return body(chart("2025-11", ["11/03"], Core_CPI_Inflation=["0.2"]))
     assert expect.update(tmp_path, Http()) and expect.update(tmp_path, Http()) is None
-    assert store.load(tmp_path, "nowcast") == [{"series": "core_cpi_mm", "month": "2025-11", "date": "2025-11-03", "value": 0.2}]
+    assert store.load(tmp_path, "nowcast") == [
+        {"series": "core_cpi_mm", "month": "2025-11", "date": "2025-11-03", "value": 0.2}]
 
 
 def release(metric, y, m, d, actual, period, **more):
@@ -74,7 +76,8 @@ def test_a_release_is_compared_with_the_last_nowcast_of_an_earlier_day(tmp_path)
 def test_payrolls_use_three_first_prints_and_z_only_past_surprises(tmp_path):
     prints = [100, 200, 300, 260] + [240, 260] * 8
     rows = save(tmp_path / "a", monthly("payrolls", prints))
-    assert [r["expected"] for r in rows[:4]] == [None, None, None, 200] and rows[3]["surprise"] == 60 and rows[3]["naive"]
+    assert [r["expected"] for r in rows[:4]] == [None, None, None, 200] and \
+        rows[3]["surprise"] == 60 and rows[3]["naive"]
     k = 3 + expect.MIN_PAST
     assert rows[k - 1]["z"] is None
     past = sorted(abs(r["surprise"]) for r in rows[3:k])

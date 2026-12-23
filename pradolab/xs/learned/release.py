@@ -1,16 +1,18 @@
 """One model over all US releases: what will the liquid coins do in the hour after the number is known? (TG-67)
 
-A row is one coin on one release (`xs/release.py`: BTC, ETH and that day's eight next largest coins; FOMC, CPI, payrolls,
-PCE and GDP since 2020). The coins of one release are nearly one observation, so time is counted in releases: the model is
-refitted every EVERY releases on all complete ones before, first after FIRST of them (`core.walk_forward` with releases as
-rows; the shortest gap between two releases is 5.5 hours and an outcome is complete after one, so nothing has to be purged).
+A row is one coin on one release (`xs/release.py`: BTC, ETH and that day's eight next largest coins; FOMC, CPI,
+payrolls, PCE and GDP since 2020). The coins of one release are nearly one observation, so time is counted in releases:
+the model is refitted every EVERY releases on all complete ones before, first after FIRST of them (`core.walk_forward`
+with releases as rows; the shortest gap between two releases is 5.5 hours and an outcome is complete after one, so
+nothing has to be purged).
 
-- Inputs: what the number said (surprise and z-score per series, their joint score, whether headline and core agree, the Fed's
-  rate change), the kind of release, hours since the last one, the coin's return and volatility over the last hour, day and
-  month, its funding, BTC's and ETH's open interest and long/short ratios, and the reaction up to the decision: the coin's and
-  BTC's move, the takers' net buying and the value traded against the coin's usual.
-- Target: the coin's return from our entry to 60 minutes later, funding paid. The side is the sign of the forecast, taken only if
-  its size exceeds a round trip's fees and slippage; every coin of a release gets an equal share, so gross is 1 at most.
+- Inputs: what the number said (surprise and z-score per series, their joint score, whether headline and core agree, the
+  Fed's rate change), the kind of release, hours since the last one, the coin's return and volatility over the last
+  hour, day and month, its funding, BTC's and ETH's open interest and long/short ratios, and the reaction up to the
+  decision: the coin's and BTC's move, the takers' net buying and the value traded against the coin's usual.
+- Target: the coin's return from our entry to 60 minutes later, funding paid. The side is the sign of the forecast,
+  taken only if its size exceeds a round trip's fees and slippage; every coin of a release gets an equal share, so gross
+  is 1 at most.
 - `number=False` leaves out what the number said: the difference between the two is what knowing it is worth.
 - `ridge` is the linear twin. Settings are core's, fixed before the first run.
 """
@@ -60,7 +62,7 @@ def matrix(x, p, ctx, lag: int, number: bool = True) -> tuple[np.ndarray, list[s
 
 
 def decide(forecast: float, cost: float) -> int:
-    """The side of one coin: with the forecast if it is larger than the round trip's cost. Pure, for the live trader too."""
+    """The side of one coin: with the forecast if it is larger than the round trip's cost. Pure, for live use too."""
     return int(np.sign(forecast)) if abs(forecast) > cost else 0
 
 
@@ -78,7 +80,7 @@ def forecasts(p, ctx, model: str, lag: int, number: bool) -> np.ndarray:
 
 
 def trade(p, ctx, model: str, lag: int, number: bool) -> dict:
-    if not {"root", "release"} & ctx.keys():  # the shared look-ahead test has daily data only: test_learned_release.py does it
+    if not {"root", "release"} & ctx.keys():  # the shared look-ahead test has no releases: ours is test_learned_release
         return {}
     guess, cost = forecasts(p, ctx, model, lag, number), ctx["cost"]
     x = release.data(p, ctx)

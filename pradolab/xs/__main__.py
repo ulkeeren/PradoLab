@@ -9,11 +9,11 @@ python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:
 per sector, and the universe symbols the sector map does not list yet. `strategies` runs every trend and
 mean-reversion trial (strategies.GRID) from `--since`, with the benchmarks and the overfitting checks, and saves
 the report under ROOT/xs/runs/. `classics` does it for the textbook strategies of well-known authors (classics/) and
-the 1-minute clock and news strategies (intraday.GRIDS: sessions, news) and the rules on what a release said (release.py;
-needs `python -m pradolab.macro.expect` once) on top of those trials, so the overfitting checks count them all; `--only`
-runs some modules alone. `learned` adds the gradient boosting strategies (learned/) to all of those; it needs the
-environment of requirements-ml.txt. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds each
-rule's mean weight and risk share per sector. `books` trades three of the strategies on paper accounts, live
+the 1-minute clock and news strategies (intraday.GRIDS: sessions, news) and the rules on what a release said
+(release.py; needs `python -m pradolab.macro.expect` once) on top of those trials, so the overfitting checks count them
+all; `--only` runs some modules alone. `learned` adds the gradient boosting strategies (learned/) to all of those; it
+needs the environment of requirements-ml.txt. `alloc` does the same for the long-only allocation rules (alloc.GRID) and
+adds each rule's mean weight and risk share per sector. `books` trades three of the strategies on paper accounts, live
 (pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no sector).
 Runs at Windows' idle CPU and lowest disk priority: the recorder shares both.
 """
@@ -197,7 +197,8 @@ def main():
     add_panel_args(sub.add_parser("panel", help="build the daily panel and show its coverage"))
     add_run_args(sub.add_parser("strategies", help="trend and mean-reversion trials with the overfitting checks"))
     add_run_args(sub.add_parser("alloc", help="long-only allocation rules (sector tree, HRP, NCO, ...) compared"))
-    for name, what, where in (("classics", "textbook strategies of well-known authors", "classics, or sessions, news, release"),
+    for name, what, where in (("classics", "textbook strategies of well-known authors",
+                               "classics, or sessions, news, release"),
                               ("learned", "gradient boosting strategies", "learned")):
         c = sub.add_parser(name, help=f"{what}, with every trial counted")
         add_run_args(c)

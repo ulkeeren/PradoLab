@@ -1,17 +1,18 @@
-"""python -m pradolab.macro.expect --root E:\\tgdata      fetch the inflation nowcasts, print the next releases' expectations
+"""python -m pradolab.macro.expect --root E:\\tgdata      fetch the inflation nowcasts, print what the next releases are
+expected to say
 
-What a US release was expected to be, from sources whose terms allow storing it, and by how much it surprised (TG-67).
-A consensus of economists may not be stored (README, "Expectations"), so the expected value is one of two stand-ins:
+What a US release was expected to be, from sources whose terms allow storing it, and by how much it surprised (TG-67). A
+consensus of economists may not be stored (README, "Expectations"), so the expected value is one of two stand-ins:
 - CPI, core CPI, PCE, core PCE m/m: the Federal Reserve Bank of Cleveland's inflation nowcast (doi 10.26509/
   frbc-inflationnowcast; non-commercial use with that source named; Knotek & Zaman 2017). It appears every business day
   about 10:00 New York time and the releases at 08:30, so the last value a release could be compared with carries an
-  EARLIER day's date. Are old values the ones published then? The chart file does not say. The Bank's Economic Commentary
-  2023-06 (footnote 3) uses "for 2013:Q3 onward" the nowcasts published on its site in real time, and the file starts
-  in that quarter; our own snapshots will show from now on whether an old value ever changes.
-  The core nowcast is little more than an average of past core inflation: not what the market expected.
+  EARLIER day's date. Are old values the ones published then? The chart file does not say. The Bank's Economic
+  Commentary 2023-06 (footnote 3) uses "for 2013:Q3 onward" the nowcasts published on its site in real time, and the
+  file starts in that quarter; our own snapshots will show from now on whether an old value ever changes. The core
+  nowcast is little more than an average of past core inflation: not what the market expected.
 - Payrolls, unemployment, GDP: no source, so a NAIVE statistical forecast from first prints only (`naive` is True):
-  payrolls the mean of the last three first prints; unemployment the last one; GDP's first estimate of a quarter the mean
-  of the last three first estimates, a later estimate the one before it.
+  payrolls the mean of the last three first prints; unemployment the last one; GDP's first estimate of a quarter the
+  mean of the last three first estimates, a later estimate the one before it.
 FOMC has no expectation here: the futures' odds before each meeting are not stored.
 
 The surprise is actual minus expected, the actual being the first print. Its z-score divides by the typical size of the
@@ -44,8 +45,8 @@ _MONTH = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct No
 
 
 def parse_nowcasts(body: bytes) -> list[dict]:
-    """The month-over-month chart file (one chart per month) -> rows of NOWCAST. A chart's labels are month/day without a
-    year; the days run from the month being nowcast to its PCE release, a few months later."""
+    """The month-over-month chart file (one chart per month) -> rows of NOWCAST. A chart's labels are month/day without
+    a year; the days run from the month being nowcast to its PCE release, a few months later."""
     out = []
     for doc in json.loads(body):
         y, m = map(int, doc["chart"]["subcaption"].split("-"))
@@ -60,7 +61,8 @@ def parse_nowcasts(body: bytes) -> list[dict]:
             if line["seriesname"] in LINES:
                 if len(line["data"]) != len(days):
                     raise ValueError(f"nowcast {y}-{m}: {len(line['data'])} values for {len(days)} days")
-                out += [{"series": LINES[line["seriesname"]], "month": f"{y}-{m:02d}", "date": d, "value": float(v["value"])}
+                out += [{"series": LINES[line["seriesname"]], "month": f"{y}-{m:02d}", "date": d,
+                         "value": float(v["value"])}
                         for d, v in zip(days, line["data"]) if v.get("value") not in (None, "")]
     if not out:
         raise ValueError("nowcast file without values")
@@ -99,7 +101,8 @@ def surprises(root) -> list[dict]:
     for r in store.load(root, "nowcast"):
         nowcast.setdefault((r["series"], r["month"]), []).append((r["date"], r["value"]))
     if not nowcast:
-        raise SystemExit(f"no inflation nowcasts under {root}/macro (run: python -m pradolab.macro.expect --root {root})")
+        raise SystemExit(f"no inflation nowcasts under {root}/macro "
+                         f"(run: python -m pradolab.macro.expect --root {root})")
     for v in nowcast.values():
         v.sort()
     events, out = sorted(store.load(root), key=lambda r: r["ts"]), []
