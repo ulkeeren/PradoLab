@@ -687,6 +687,35 @@ Results, 2021-01-01 to 2026-12-14 (2,173 days, top 50 crypto perps a month):
   revert.
 - PBO over all trials is 29%.
 
+### Paper books (`pradolab/xs/books.py`, TG-58)
+
+Three of these strategies trade around the clock on paper, each on its own account of 10,000 USDT:
+
+| Book | Strategy | Sharpe after costs, 2021–2026 | Before costs |
+|---|---|---|---|
+| `trend` | time-series momentum, 30 days | 0.69 (Deflated Sharpe 22% over the 22 trials) | |
+| `reversal` | one-day reversal inside sectors | −0.49 (it turns its book over about 540× a year) | 0.58 |
+| `residual_mr` | residual mean reversion, 90 days, entry at 1.25 | −0.55 | −0.32 |
+
+They run to compare live paper with the backtest, not because they are expected to earn: two of them lost money in the
+backtest after costs, and the trend result is not evidence of an edge.
+
+```bash
+python -m pradolab.xs books run --root E:\tgdata [--once]     # one process per root; --log-file under pythonw
+python -m pradolab.xs books status --root E:\tgdata           # equity, PnL, costs, exposure, last decision per book
+```
+
+- Once a day, as in the backtest: the signal uses the close of 00:00 UTC and trades at 01:00 UTC. If the PC was off, it
+  trades as soon as it is back the same day and records how late it was; a day missed completely is skipped.
+- Market orders against a fresh 100-level book through the paper core below: 5 bps taker fee, real slippage, lot steps
+  and minimum notionals. Public REST polls once a minute, no websocket, no API key, no path to a real order.
+- Funding and liquidation as in the paper server, but settlements missed while the PC was off are charged at their real
+  rates.
+- State and logs in `ROOT/paper/books/<name>/` (`state.json`, `fills.jsonl`, `events.jsonl`, `equity.jsonl`). A
+  rebalance is saved as a whole: after a power cut in the middle of one, the book is as before and decides again. A
+  corrupt `state.json` stops that book; delete its folder to start over.
+- `scripts\install_tasks.ps1 -Paper` starts it with Windows, like the recorder.
+
 ### Allocation across sectors (`pradolab/xs/alloc.py`, TG-51)
 
 `python -m pradolab.xs alloc --root E:\tgdata` compares long-only books, rebalanced monthly from the past 90 or 180
@@ -1238,6 +1267,7 @@ and run `install.sh` again.
 and `PradoLab Compact` (hourly; closed hours + 5 min grace become Parquet; a WAL is deleted 48 h after its hour, only if
 its segment reads back with the same row count). Compaction log: `E:\tgdata\logs\compact.log`. Remove with
 `Unregister-ScheduledTask -TaskName 'PradoLab Recorder' -Confirm:$false` (same for `PradoLab Compact`).
+Add `-Paper` for a third task, `PradoLab Paper`: the paper books (log: `E:\tgdata\logs\paper-books.log`).
 Add `-AtBoot` (from an admin PowerShell) to start at boot whether or not anyone signs in: a Windows Update restart
 that waits at the sign-in screen otherwise stops the recording until someone signs in (2026-12-10: 18 hours lost).
 The tasks run while you are logged on (no admin rights needed); the machine must not sleep. `-Go` makes the recorder
