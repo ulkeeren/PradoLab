@@ -855,7 +855,7 @@ python -m pradolab.xs joint DIR [DIR ...] --out ALL                       # coun
 |---|---|---|---|
 | `rank` | which coins will beat the others (1, 5, 20 days; learning to rank; inside sectors) | 0.76 | 1.42 inside sectors, see below |
 | `meta`, `stack` | when is a rule's own signal right (meta-labeling); all rules as inputs of one model | 0.88 trend with a veto | 0.43 |
-| `risk`, `regime` | tomorrow's volatility, the chance of a crash or squeeze, which rule suits this week | 0.97 trend sized by the forecast | 0.92 with plain EWMA |
+| `risk`, `regime` | tomorrow's volatility, the chance of a crash or squeeze, which rule suits this week | 0.97 trend sized by the forecast; 1.19 turtle with a guard, at a 75% drawdown (1.12 without a guard) | 0.92 with plain EWMA; 1.07 |
 | `hourly` | BTC and ETH, 1 to 24 hours ahead, with open interest and long/short ratios | 0.91 | 1.11 (24 hours) |
 | `context`, `sessions` | does anything but the coin's own past help | 0.86 | 0.84 |
 | `release` | the hour after a US release, see the next section | 0.85 | -0.11 |
@@ -865,7 +865,7 @@ python -m pradolab.xs joint DIR [DIR ...] --out ALL                       # coun
 - That best one was partly lucky: its book is renewed every five days, and started on another day of the five it makes
   0.35 to 0.87 instead of 1.42; all five together 0.94. Without its 20 best days 0.24.
 - Trees against straight lines: ahead in all 8 pairs of `meta` and `stack`, in 11 of the 19 of `rank`, `hourly` and
-  `context`; yet the two best learned books (1.42 and 1.11) are linear. Each Sharpe has a standard error of 0.4, so most
+  `context`; yet the two best books of those 19 pairs (1.42 and 1.11) are linear. Each Sharpe has a standard error of 0.4, so most
   of these gaps mean nothing.
 - Nearly all of the ranking skill (rank correlation 0.12 for 5 days) is one old fact, calm coins do better than wild
   ones: minus the 7-day range alone has 0.11.
