@@ -11,8 +11,9 @@ half of the equity, so gross exposure never exceeds 1. Choices that decide the r
 - A position held over a row's end (01:00 UTC) is marked there and goes on at half of the equity.
   shortcut: that small rebalance is free; charge it if a rule ever holds for days.
 - Orders with a missing minute in their signal or life, or on a `p.hole` row, are dropped.
-shortcut: the candles are the MARK price (no volume, and it wicks less than the last trade), so stops are hit a little
-too rarely and news fills are too good; `breakeven_bps` is what to compare a real fill with. Use trades once stored.
+shortcut: the candles are the MARK price, which wicks less than the last trade: stops are hit too rarely and breakouts
+look too good. Measured on the stored aggTrades of all 190 releases, news_breakout earns 7 bps a trade before costs,
+not the 21 it shows here, so it loses after costs. Price a rule on trades before believing a profit it shows here.
 shortcut: stock-market holidays count as normal days; add a list if a session rule ever looks worth trading.
 
 The rules, with their sources. Parameters were fixed before the first run and never tuned.
@@ -20,13 +21,13 @@ The rules, with their sources. Parameters were fixed before the first run and ne
   idea; the rule is Zarattini & Aziz, "Can Day Trading Really Be Profitable?" (2023, QQQ): the first 5-minute candle's
   direction, in at the open of the second, stop at the first one's other end, target 10 times the risk, else out at the
   session's close. No trade if it closed where it opened. They risk 1% per trade with up to 4x leverage: a 5-minute
-  range is far below 1%, so that cap would nearly always bind here too, and a fixed half per coin stands in for it.
+  range is under 1% on 96 to 99% of days, so a cap would bind here too, and a fixed half per coin stands in for it.
   (Zarattini, Barbon & Aziz 2024 enter with a stop order at the range's end and place the stop by the ATR.)
   Sessions: Hong Kong 09:30-16:00 (Shanghai opens at the same time), London 08:00-16:30, New York 09:30-16:00.
 - london_breakout: a retail forex rule without an author. What most of the published versions share (DailyForex, The
-  Right Trader, ForexCracked, NewYorkCityServers): the range of 00:00-07:00 GMT, in GMT all year, so from London's open
-  in summer and one hour before it in winter; the first 15-minute close outside it before 10:00 is followed; stop at
-  the range's other end; one trade a day; out at 12:00. Targets differ (1 to 2 times the risk): 1.5 is their middle.
+  Right Trader, ForexCracked, NewYorkCityServers): the range of 00:00-07:00 GMT, in GMT all year (07:00 is London's
+  open in summer, one hour before it in winter); the first 15-minute close outside it, until 10:00, is followed; stop
+  at the range's other end; one trade a day; out at 12:00. Targets differ (1 to 2 times the risk): 1.5 is their middle.
 - intraday_momentum: Gao, Han, Li & Zhou, "Market Intraday Momentum" (JFE 2018, SPY): the sign of the return from the
   previous close to 10:00 New York is traded from 15:30 to 16:00.
 - overnight_btc: Padysak & Vojtko, "Seasonality, Trend-following, and Mean Reversion in Bitcoin" (Quantpedia, February
