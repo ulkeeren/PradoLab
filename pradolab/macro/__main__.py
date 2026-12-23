@@ -105,7 +105,7 @@ def main():
     elif a.command == "upcoming":
         upcoming(a.root, a.days)
     else:
-        from pradolab.xs.__main__ import background
+        from pradolab.control import background
         from . import study
         background()  # low CPU and disk priority: the recorder shares the disk
         path = study.run(a.root, a.exchange, a.start, a.end)

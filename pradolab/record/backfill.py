@@ -17,7 +17,6 @@ while the live recorder suffers (its newest pradolab-*.log stats line: feed lag 
 reconnects than at the last reading) until it has been quiet for a while. They stop cleanly when
 <root>/meta/backfill.stop exists or free disk space falls under the floor; run the same command again to resume.
 """
-import ctypes
 import glob
 import hashlib
 import html
@@ -43,6 +42,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.csv as pacsv
 
+from ..control import background
 from ..ctl import alive
 from ..replay.source import _recorded_bounds
 from . import futures
@@ -787,8 +787,7 @@ def run(root, rate_mbit: float = 20, budget_gb: float = 300, min_free_gb: float 
     if os.path.exists(stop_file):
         os.remove(stop_file)
         log.info("removed the old stop file %s", stop_file)
-    if os.name == "nt":  # background mode: low CPU and I/O priority, the recorder (same USB disk) goes first
-        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00100000)
+    background()  # the recorder (same USB disk) goes first
     gate = Gate(root, Throttle(rate_mbit * 125_000, rate_mbit * 125_000 / 4), PauseRule(max_p99_ms, quiet_s, max_queue),
                 stop_file, min_free_gb * 1e9)
     log.info("backfill started, pid %d: %.0f Mbit/s, budget %.0f GB, keep %.0f GB free, pause at p99 > %.0f ms; "

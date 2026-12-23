@@ -1,16 +1,17 @@
 """python -m pradolab.xs panel --root E:\\tgdata [--start 2020-01-01] [--end 2026-12-15] [--top 50]
 python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-bps 5] [--slippage-bps 2]
 python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
+python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:\\tgdata\\logs\\paper-books.log]
 
 `panel` builds (or loads from ROOT/xs/) the daily sector panel and prints its coverage: universe size per year, names
 per sector, and the universe symbols the sector map does not list yet. `strategies` runs every trend and
 mean-reversion trial (strategies.GRID) from `--since`, with the benchmarks and the overfitting checks, and saves
 the report under ROOT/xs/runs/. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds
-each rule's mean weight and risk share per sector. Coins the map does not list are left out of the analysis universe (no sector).
-Runs in Windows background mode (low CPU and disk priority): the recorder shares the disk.
+each rule's mean weight and risk share per sector. `books` trades three of the strategies on paper accounts, live
+(pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no sector).
+Runs at Windows' idle CPU and lowest disk priority: the recorder shares both.
 """
 import argparse
-import ctypes
 import json
 import math
 import os
@@ -19,14 +20,10 @@ from collections import Counter
 
 import numpy as np
 
+from ..control import background
 from . import lab
 from . import sectors as sec
 from .panel import DailyPanel, build
-
-
-def background():
-    if os.name == "nt":  # PROCESS_MODE_BACKGROUND_BEGIN: low CPU and I/O priority, the recorder goes first
-        ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00100000)
 
 
 def day_ms(s: str) -> int:
@@ -167,8 +164,14 @@ def main():
     add_panel_args(sub.add_parser("panel", help="build the daily panel and show its coverage"))
     add_run_args(sub.add_parser("strategies", help="trend and mean-reversion trials with the overfitting checks"))
     add_run_args(sub.add_parser("alloc", help="long-only allocation rules (sector tree, HRP, NCO, ...) compared"))
+    b = sub.add_parser("books", help="paper accounts that trade the trend and mean-reversion strategies every day")
+    b.add_argument("action", choices=("run", "status"))
+    b.add_argument("--root", required=True)
+    b.add_argument("--once", action="store_true", help="run: one tick, then exit")
+    b.add_argument("--log-file", help="run: log here, rotated (needed under pythonw)")
     args = ap.parse_args()
-    sys.stdout.reconfigure(errors="replace")
+    if sys.stdout is not None:  # None under pythonw.exe
+        sys.stdout.reconfigure(errors="replace")
     background()
     if args.cmd == "panel":
         coverage(get_panel(args))
@@ -179,6 +182,9 @@ def main():
         from .alloc import GRID
         from .strategies import benchmarks
         alloc_sectors(*run(args, GRID, lambda p, ctx: {"btc_long": benchmarks(p, ctx)["btc_long"]}, "alloc"))
+    elif args.cmd == "books":
+        from . import books
+        sys.exit(books.status(args.root) if args.action == "status" else books.run(args.root, args.once, args.log_file))
 
 
 if __name__ == "__main__":
