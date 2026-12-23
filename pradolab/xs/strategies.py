@@ -14,7 +14,9 @@
   AR(1), the discrete Ornstein-Uhlenbeck process X' = a + b X + noise. Coins with 0 < b < 1 and a mean reversion time
   -1/ln b under `max_tau` of the window get the s-score -(m - mean m) / sigma_eq, with m = a / (1 - b) and
   sigma_eq = sd(noise) / sqrt(1 - b^2) (the X of a demeaned window ends at 0). Open long at s <= -entry, short at
-  s >= entry, close a long once s >= -exit and a short once s <= exit. The book (+1 per long, -1 per short) is then
+  s >= entry, close a long once s >= -exit and a short once s <= exit. A coin without a score that day (it left the
+  universe or fails the filter) is closed: there is no signal to exit on later. Data hole days are cut out of the
+  windows and change no position. The book (+1 per long, -1 per short) is then
   neutralised against the sectors and betas, which is the hedge (the paper sells the sector ETF), and scaled to
   gross 1. The half-life ln 2 / kappa is reported in days.
 
@@ -103,11 +105,11 @@ def ou_scores(e, mask, window: int, max_tau: float = 0.5):
 
 
 def residual_mr(p, ctx, window: int = 60, entry: float = 1.25, exit: float = 0.5, max_tau: float = 0.5):
-    key = ("ou", window, max_tau)
+    key, live = ("ou", window, max_tau), ~p.hole
     if key not in ctx:
-        ctx[key] = ou_scores(ctx["resid"], p.universe, window, max_tau)
-    s = ctx[key][0]
-    state = pca_states(s, [(0, 0, len(s))], entry, exit)
+        ctx[key] = ou_scores(ctx["resid"][live], p.universe[live], window, max_tau)
+    s, state = np.nan_to_num(ctx[key][0]), np.zeros(p.universe.shape)  # a score of 0 closes either side
+    state[live] = pca_states(s, [(0, 0, len(s))], entry, exit)
     w = lab.neutralize(np.where(p.universe, state, np.nan), p.universe, p.sector, ctx["beta"])
     w = np.nan_to_num(w)
     gross = np.abs(w).sum(axis=1, keepdims=True)

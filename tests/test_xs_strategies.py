@@ -92,3 +92,23 @@ def test_residual_mr_book_is_sector_and_beta_neutral():
         assert w[t] @ ctx["beta"][t] == pytest.approx(0, abs=1e-9)
         for g in "ABC":
             assert w[t, [k for k, x in enumerate(SECTORS) if x == g]].sum() == pytest.approx(0, abs=1e-9)
+
+
+def test_residual_mr_closes_a_coin_without_a_score_and_sees_through_a_hole():
+    p = panel(walks(t=260, seed=5, vol=0.04), SECTORS)
+    ctx = lab.context(p, beta_window=40)
+    held = np.flatnonzero(st.residual_mr(p, ctx, window=60, entry=1.0)[150])[0]
+    p.universe[151:153, held] = False  # leaves for two days: no full window, so no score, for the next 60
+    ctx = lab.context(p, beta_window=40)
+    states = []
+    orig, st.lab.neutralize = st.lab.neutralize, lambda x, *a, **k: states.append(x) or orig(x, *a, **k)
+    try:
+        st.residual_mr(p, ctx, window=60, entry=1.0)
+    finally:
+        st.lab.neutralize = orig
+    assert np.nansum(np.abs(states[0][153:211, held])) == 0  # it used to come back still long or short
+
+    p = panel(walks(t=260, seed=5, vol=0.04), SECTORS)
+    p.hole[150], p.universe[150] = True, False
+    w = st.residual_mr(p, lab.context(p, beta_window=40), window=60, entry=1.0)
+    assert (np.abs(w[151:200]).sum(axis=1) > 0).any()  # it used to be blind for a whole window after the hole
