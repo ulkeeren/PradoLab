@@ -22,18 +22,19 @@ Follow the loser (they bet that coins which fell against the others come back):
   started on every w from 2 to W = 30 and left alone.
 - `pamr`: Li, Zhao, Hoi & Gopalkrishnan, "PAMR: Passive Aggressive Mean Reversion" (2012). If the day's growth was
   above eps = 0.5 (practically always), move b just far enough against the day's moves that it would have been eps.
-  No mix gets there, so nearly all the money goes to the day's worst coin.
+  No mix gets there, so most or all of the money goes to the day's worst coin.
 - `olmar`: Li & Hoi, "On-Line Portfolio Selection with Moving Average Reversion" (2012). Expect every price to go back
   to its average of the last w = 5 days, and move b just far enough that the expected growth is eps = 10. Again
-  out of reach: nearly all in on the coin furthest below its average.
+  out of reach: most or all of it goes to the coin furthest below its average.
 
 Universal portfolios (Cover 1991) are left out: with ten coins and a year of data they too are 1/N in all but name.
 
 Deviations. The papers use a fixed list of stocks for years; coins come and go, so every January 1 (in 2020: once
 there are enough) the N = 10 coins of the universe with the most traded value over the last 30 days are the list for
 the year, and the algorithm starts over from 1/N. A coin that leaves the universe during the year is sold and its
-share spread over the rest. The papers trade at the close they have just seen, we an hour later. They mostly ignore
-costs; the lab charges them. Relatives are those of the mark; data hole days are cut out of them.
+share spread over the rest; from then on the algorithm sees it move like the average of the rest (its own frozen
+price would look like the calmest coin of all). The papers trade at the close they have just seen, we an hour later.
+They mostly ignore costs; the lab charges them. Relatives are those of the mark; data hole days are cut out of them.
 """
 from functools import partial
 
@@ -157,9 +158,12 @@ def _trade(p, ctx, rule, **params) -> np.ndarray:
         c = p.close[np.ix_(live, cols)]
         x = np.vstack([np.ones((1, len(cols))), np.nan_to_num(c[1:] / c[:-1], nan=1.0)])
         first, last = np.searchsorted(live, rows[[0, -1]])
-        b = rule(x[:last + 1], first, **params) * p.universe[np.ix_(rows, cols)]
+        x, there = x[:last + 1], p.universe[np.ix_(rows, cols)]
+        rest = (x[first:] * there).sum(axis=1, keepdims=True) / np.maximum(there.sum(axis=1, keepdims=True), 1)
+        x[first:] = np.where(there, x[first:], np.where(rest > 0, rest, 1.0))
+        b = (rule(x, first, **params) + 1e-12) * there  # the tiny part: 1/N of the rest if all was in the one that left
         w[rows] = 0.0
-        w[np.ix_(rows, cols)] = b / np.maximum(b.sum(axis=1, keepdims=True), 1e-12)
+        w[np.ix_(rows, cols)] = b / np.maximum(b.sum(axis=1, keepdims=True), 1e-300)
     return w
 
 

@@ -91,3 +91,6 @@ def test_the_list_is_the_most_traded_of_january_and_a_coin_that_leaves_is_sold()
     w = o._trade(p, ctx, o.eg, eta=0.05)
     assert (w[rows][:, [10, 11]] == 0).all() and np.allclose(w[rows].sum(axis=1), 1) and np.isnan(w[500]).all()
     assert (w[400:460, 6] == 0).all() and (w[470:499, 6] > 0).all()
+    for rule in (o.pamr, o.olmar):  # all in on one coin a day: when that one has left, the rest get the money
+        w = o._trade(p, ctx, rule)[rows]
+        assert np.allclose(w.sum(axis=1), 1) and np.median(w.max(axis=1)) > 0.9
