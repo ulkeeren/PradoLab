@@ -33,6 +33,12 @@ def test_supertrend_bands_only_tighten_until_a_close_breaks_one():
     assert np.array_equal(line, [nan, nan, nan, 12, 13, 13, 15, 14, 14, 12.5], equal_nan=True)
 
 
+def test_supertrend_obeys_the_band_of_its_own_trend_when_a_spike_makes_them_cross():
+    h, l, c = cols((11, 9, 10), (12, 10, 11), (13, 11, 13), (15, 13, 15), (15, 13, 14), (55, 14, 20))
+    # k = 0.5: long since day 3; the spike lifts the lower band to 34.5 - 10.75 = 23.75, above the upper one (15)
+    assert pop.supertrend_lines(h, l, c, 2, 0.5)[0][3:].tolist() == [1, 1, -1]
+
+
 def test_sar_speeds_up_with_every_new_high_and_reverses_to_the_old_extreme():
     h, l, c = cols((10, 9, 9.5), (11, 10, 10.5), (12, 11, 11.5), (13, 12, 12.5), (12, 8.5, 9), (9, 8, 8.5))
     s, sar = pop.sar_lines(h, l, c)

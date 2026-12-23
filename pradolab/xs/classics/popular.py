@@ -23,8 +23,8 @@
 - `cci`: Donald Lambert, "Commodity Channel Index" (Commodities, October 1980). The distance of the typical price
   (high + low + close) / 3 from its 20-day average, in units of 0.015 mean absolute deviations. His use is trend
   following: long while it is above +100, short while it is below -100, else out.
-- `aroon`: Tushar Chande (Stocks & Commodities, September 1995). Up = 100 x (25 - days since the 25-day high) / 25, Down the
-  same for the low. Long once Up is above Down, short once Down is above Up: which extreme is fresher.
+- `aroon`: Tushar Chande (Stocks & Commodities, September 1995). Up = 100 x (25 - days since the 25-day high) / 25, Down
+  the same for the low. Long once Up is above Down, short once Down is above Up: which extreme is fresher.
 
 Sizing, gaps, holes and the universe are those of `indicators.py`: every coin a small account at 40% volatility, averaged
 over the coins whose indicator is defined. All but `golden_cross` (mark close) read the traded high, low and close.
@@ -46,7 +46,10 @@ def supertrend_lines(high, low, close, n: int = 10, k: float = 3.0):
     for i, up, lo in zip(range(first, len(close)), mid + half, mid - half):
         upper = up if close[i - 1] > upper else min(up, upper)
         lower = lo if close[i - 1] < lower else max(lo, lower)
-        s = 1 if close[i] > upper else -1 if close[i] < lower else s
+        if s != 1 and close[i] > upper:  # only the band of the running trend counts: after a spike they can cross
+            s = 1
+        elif s != -1 and close[i] < lower:
+            s = -1
         side[i], line[i] = s, {1: lower, -1: upper}.get(s, np.nan)
     return side, line
 
@@ -73,7 +76,7 @@ def sar_lines(high, low, close, step: float = 0.02, top: float = 0.20):
 
 
 def ichimoku_lines(high, low, fast: int = 9, mid: int = 26, slow: int = 52):
-    """(conversion, base, cloud top, cloud bottom): the cloud a chart shows at i, computed from the days up to i - mid."""
+    """(conversion, base, cloud top, cloud bottom); the cloud of row i was computed on row i - mid."""
     conv, base, span_b = ((rolling_max(high, n) + rolling_min(low, n)) / 2 for n in (fast, mid, slow))
     a, b = shift((conv + base) / 2, mid), shift(span_b, mid)
     return conv, base, np.maximum(a, b), np.minimum(a, b)
