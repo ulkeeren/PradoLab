@@ -1,0 +1,166 @@
+"""Daily series from outside the exchange, dated by the day they describe: money in the system, the macro background and
+public attention (TG-65).
+
+`update(root)` downloads, `load(root)` reads ROOT/outside/<name>.json (each {series: {"YYYY-MM-DD": value}}) and the release
+calendar; `aligned` puts a series on the panel's rows with its delay. A missing file is a missing key, never an error.
+
+| key | series | source and terms | known from |
+|---|---|---|---|
+| `stablecoins` | dollars of stablecoins outstanding | DefiLlama, free API without a key | day D + 2 |
+| `tvl` | total value locked on a coin's chain, USD | DefiLlama | D + 2 |
+| `macro` | yields, VIX, dollar, Nasdaq, oil, fed funds | FRED (free API key) | D + 2, the dollar index D + 8 |
+| `views` | page views of a coin's Wikipedia article | Wikimedia REST API, CC0 | D + 2 |
+| `releases` | [(UTC ms, kind)] of FOMC, CPI, payrolls | our own calendar, `pradolab/macro` | the date only, in advance |
+
+- DefiLlama's terms (defillama.com/terms, read 2026-12-23) allow personal, non-commercial use of the public API and forbid
+  republishing the data: keep it out of the repository and off any page. VIX and Nasdaq levels on FRED belong to Cboe and Nasdaq.
+- Not point in time. DefiLlama revises its history (a protocol added today gets its past filled in), so `stablecoins` and
+  `tvl` say what is known today about day D. Yields, VIX and page views are final; the dollar index is revised a little.
+- `CHAINS` and `ARTICLES` were chosen in December 2026: a coin that nobody remembers has no article here. An article
+  that was renamed keeps its readers: the views of all its titles are added up.
+- Our calendar holds the date a release came out. One that was moved (the shutdown of autumn 2025) is known here
+  earlier than it was in the world. shortcut: store the schedule as announced if a release date ever earns money.
+"""
+import gzip
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+import numpy as np
+
+from ..macro import store
+from ..macro.sources import fred_url
+from .panel import DAY_MS
+
+UA = "PradoLab-research/0.1"
+GAP_S = 3.0  # Wikimedia answers 429 to a faster client
+FIRST = "2019-06-01"
+NAMES = ("stablecoins", "tvl", "macro", "views")
+NEWS = ("FOMC", "CPI", "NFP")
+FRED = ("DGS2", "DGS10", "T10YIE", "VIXCLS", "DTWEXBGS", "NASDAQCOM", "DCOILWTICO", "DFF")
+LAG = {"DTWEXBGS": 8}  # days from the date of a value to the midnight it may be used; the dollar index is published weekly
+DEFAULT_LAG = 2
+MAX_AGE = 14  # days a last value is carried: a long weekend, not a series that ended
+
+# DefiLlama's chain -> the coins it belongs to (ids as in the sector map), layer 1 and 2 only.
+CHAINS = {
+    "Ethereum": ["ETH"], "Solana": ["SOL"], "Tron": ["TRX"], "BSC": ["BNB"], "Arbitrum": ["ARB"], "Avalanche": ["AVAX"],
+    "Polygon": ["MATIC", "POL"], "OP Mainnet": ["OP"], "Sui": ["SUI"], "Aptos": ["APT"], "Near": ["NEAR"],
+    "Cardano": ["ADA"], "Algorand": ["ALGO"], "Fantom": ["FTM"], "Sonic": ["S"], "TON": ["TON"], "Sei": ["SEI"],
+    "Hedera": ["HBAR"], "MultiversX": ["EGLD"], "Kava": ["KAVA"], "Celo": ["CELO"], "Harmony": ["ONE"],
+    "Vaulta": ["EOS", "A"], "Tezos": ["XTZ"], "Waves": ["WAVES"], "Conflux": ["CFX"], "Flow": ["FLOW"], "Starknet": ["STRK"],
+    "ZKsync Era": ["ZK"], "Manta": ["MANTA"], "Metis": ["METIS"], "Stacks": ["STX"], "Stellar": ["XLM"], "XRPL": ["XRP"],
+    "ICP": ["ICP"], "Berachain": ["BERA"], "Hyperliquid L1": ["HYPE"], "Injective": ["INJ"], "THORChain": ["RUNE"],
+    "Monad": ["MON"], "Plasma": ["XPL"], "Movement": ["MOVE"], "Terra Classic": ["LUNA", "1000LUNC"], "Terra2": ["LUNA2"],
+    "NEO": ["NEO"], "Ontology": ["ONT"], "Zilliqa": ["ZIL"], "Icon": ["ICX"], "Kaia": ["KLAY", "KAIA"], "Astar": ["ASTR"]}
+
+# Coin, or the word for the whole market -> every title its English article has had.
+ARTICLES = {
+    "Cryptocurrency": ["Cryptocurrency"], "BTC": ["Bitcoin"], "ETH": ["Ethereum"], "LTC": ["Litecoin"], "DOGE": ["Dogecoin"],
+    "XRP": ["XRP_Ledger", "Ripple_(payment_protocol)"],
+    "ADA": ["Cardano_(blockchain_platform)", "Cardano_(cryptocurrency_platform)"],
+    "SOL": ["Solana_(blockchain_platform)", "Solana_(blockchain)"],
+    "DOT": ["Polkadot_(blockchain_platform)", "Polkadot_(cryptocurrency)"], "AVAX": ["Avalanche_(blockchain_platform)"],
+    "TRX": ["Tron_(blockchain)", "Tron_(cryptocurrency)", "TRON_(cryptocurrency)"],
+    "LINK": ["Chainlink_(blockchain_oracle)", "Chainlink_(blockchain)"], "MATIC": ["Polygon_(blockchain)"],
+    "POL": ["Polygon_(blockchain)"], "1000SHIB": ["Shiba_Inu_(cryptocurrency)"], "BCH": ["Bitcoin_Cash"],
+    "XLM": ["Stellar_(payment_network)"], "XMR": ["Monero", "Monero_(cryptocurrency)"], "ZEC": ["Zcash"],
+    "DASH": ["Dash_(cryptocurrency)"], "EOS": ["EOS.IO"], "XTZ": ["Tezos"], "ALGO": ["Algorand"], "ETC": ["Ethereum_Classic"],
+    "FIL": ["Filecoin"], "NEO": ["NEO_(cryptocurrency)"], "IOTA": ["IOTA_(technology)"], "LUNA": ["Terra_(blockchain)"],
+    "LUNA2": ["Terra_(blockchain)"], "1000LUNC": ["Terra_(blockchain)"], "TON": ["The_Open_Network"], "HBAR": ["Hashgraph"],
+    "BNB": ["Binance"], "FTT": ["FTX", "FTX_(company)"], "UNI": ["Uniswap"], "WLD": ["World_(blockchain)", "Worldcoin"],
+    "TRUMP": ["$Trump"], "MELANIA": ["$Melania"], "AXS": ["Axie_Infinity"], "MANA": ["Decentraland"], "APE": ["Bored_Ape"],
+    "WLFI": ["World_Liberty_Financial"], "PUMP": ["Pump.fun"]}
+
+
+def get(url: str, retries: int = 4):
+    """Parsed JSON, None for a page that does not exist. One request per GAP_S; waits as told on 429."""
+    for attempt in range(retries):
+        time.sleep(GAP_S)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read()
+            return json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if e.code != 429 and e.code < 500 or attempt == retries - 1:
+                raise
+            time.sleep(float(e.headers.get("Retry-After") or 30 * 2 ** attempt))
+        except OSError:
+            if attempt == retries - 1:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def _date(seconds) -> str:
+    return datetime.fromtimestamp(int(seconds), timezone.utc).strftime("%Y-%m-%d")
+
+
+def fetch(name: str, last: str, get=get, fred_key: str | None = None) -> dict[str, dict[str, float]]:
+    """{series: {date: value}} of one source up to the day `last` ("YYYY-MM-DD")."""
+    if name == "stablecoins":
+        rows = get("https://stablecoins.llama.fi/stablecoincharts/all")
+        out = {"USD": {_date(r["date"]): r["totalCirculating"]["peggedUSD"] for r in rows}}
+    elif name == "tvl":
+        found = {c: get(f"https://api.llama.fi/v2/historicalChainTvl/{quote(c)}") for c in CHAINS}
+        out = {c: {_date(r["date"]): r["tvl"] for r in rows} for c, rows in found.items() if rows}
+    elif name == "macro":
+        found = {s: get(fred_url("series/observations", fred_key, series_id=s, observation_start=FIRST)) for s in FRED}
+        out = {s: {o["date"]: float(o["value"]) for o in d["observations"] if o["value"] != "."} for s, d in found.items()}
+    else:
+        base = "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user"
+        out = {}
+        for title in dict.fromkeys(t for titles in ARTICLES.values() for t in titles):
+            d = get(f"{base}/{quote(title, safe='')}/daily/{FIRST.replace('-', '')}/{last.replace('-', '')}")
+            if d:
+                out[title] = {f"{i['timestamp'][:4]}-{i['timestamp'][4:6]}-{i['timestamp'][6:8]}": i["views"] for i in d["items"]}
+    return {s: {d: v for d, v in x.items() if FIRST <= d <= last} for s, x in out.items()}
+
+
+def update(root, last: str, names=NAMES, get=get, fred_key: str | None = None):
+    """Download the sources in `names` up to the day `last` and replace their files."""
+    os.makedirs(os.path.join(root, "outside"), exist_ok=True)
+    for name in names:
+        path = os.path.join(root, "outside", f"{name}.json")
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(fetch(name, last, get, fred_key), f)
+        os.replace(path + ".tmp", path)
+
+
+def load(root, calendar_root=None) -> dict:
+    """What is stored: the keys of the module doc, for `ctx["outside"]`. `calendar_root` holds macro/ if it is not `root`."""
+    out = {}
+    for name in NAMES:
+        path = os.path.join(root, "outside", f"{name}.json")
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                out[name] = json.load(f)
+    releases = sorted({(r["ts"], r["kind"]) for r in store.load(calendar_root or root) if r["kind"] in NEWS and r["exact"]})
+    return out | ({"releases": releases} if releases else {})
+
+
+def aligned(series: dict[str, float], day: np.ndarray, lag: int = DEFAULT_LAG) -> np.ndarray:
+    """[T] the newest value that was known at each midnight `day` (a value dated D counts from day D + `lag`), NaN if it
+    is more than MAX_AGE days older than that."""
+    if not series:
+        return np.full(len(day), np.nan)
+    dates = sorted(series)
+    known = np.array(dates, dtype="datetime64[D]").astype(np.int64) * DAY_MS + lag * DAY_MS
+    i = np.searchsorted(known, day, "right") - 1
+    ok = (i >= 0) & (day - known[np.maximum(i, 0)] <= MAX_AGE * DAY_MS)
+    return np.where(ok, np.array([series[d] for d in dates], dtype=float)[np.maximum(i, 0)], np.nan)
+
+
+def views(series: dict, name: str) -> dict[str, float]:
+    """The daily views of a coin's article under all its titles."""
+    out = {}
+    for title in ARTICLES[name]:
+        for d, v in series.get(title, {}).items():
+            out[d] = out.get(d, 0) + v
+    return out
