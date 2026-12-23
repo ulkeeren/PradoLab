@@ -95,7 +95,8 @@ def add_run_args(p):
 
 COLS = [("sharpe", "Sharpe", "f"), ("sharpe_before_costs", "pre-cost", "f"), ("cagr", "CAGR", "%"),
         ("vol", "vol", "%"), ("max_drawdown", "maxDD", "%"), ("turnover_per_year", "turn/yr", "x"),
-        ("fees_per_year", "fees/yr", "%"), ("funding_per_year", "fund/yr", "%"), ("dsr", "DSR", "%")]
+        ("fees_per_year", "fees/yr", "%"), ("funding_per_year", "fund/yr", "%"), ("dsr", "DSR", "%"),
+        ("sharpe_se", "Sharpe SE", "f"), ("p_adj", "p (all)", "%")]
 
 
 def _cell(v, kind) -> str:
@@ -114,6 +115,12 @@ def print_report(rep: dict, bench: dict):
         print(f"{label(m):<44}" + "".join(f"{_cell(m.get(c), k):>10}" for c, _, k in COLS))
     print(f"\nPBO {_cell(rep['pbo'], '%')} (before costs {_cell(rep['pbo_before_costs'], '%')}); "
           f"best DSR {_cell(max(m['dsr'] for m in rep['trials']), '%')}")
+    real, kept = rep["reality"], [label(m) for m in rep["trials"] if m["p_adj"] <= 0.05]
+    print(f"Chance that the best of {len(rep['trials'])} trials without any edge does as well as the best one here: "
+          f"SPA {_cell(real['spa_p'], '%')} (bounds {_cell(real['spa_lower_p'], '%')} to "
+          f"{_cell(real['spa_upper_p'], '%')}), Reality Check {_cell(real['reality_check_p'], '%')} "
+          f"({real['n_boot']:,} redrawn histories, runs of {real['block']:.1f} days)")
+    print(f"Trials that beat zero at 5% after counting all of them: {'; '.join(kept) or 'none'}")
     print("CPCV, picking the best parameters on the training rows (annualised Sharpe of the test paths):")
     for name, cv in rep["cpcv"].items():
         print(f"  {name:<14} median {cv['median_sharpe']:.2f}, paths above 0: {cv['share_positive'] * 100:.0f}%")
@@ -126,7 +133,8 @@ def save(rep: dict, bench: dict, bench_net: dict, out: str, args):
         [deep(v) for v in x] if isinstance(x, list) else clean(x))
     doc = {"args": {k: v for k, v in vars(args).items()}, "map_version": sec.load()["version"],
            "trials": deep(rep["trials"]), "benchmarks": deep(bench), "pbo": clean(rep["pbo"]),
-           "pbo_before_costs": clean(rep["pbo_before_costs"]), "cpcv": deep(rep["cpcv"])}
+           "pbo_before_costs": clean(rep["pbo_before_costs"]), "cpcv": deep(rep["cpcv"]),
+           "reality": deep(rep["reality"])}
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
         json.dump(doc, f, indent=1)
     np.savez_compressed(os.path.join(out, "returns.npz"), day=rep["day"], net=rep["net"],
