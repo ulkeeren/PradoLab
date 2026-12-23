@@ -40,8 +40,8 @@ cost anything. `equal` adds them equally; `ic` weighs each with its mean daily I
 already over, at least 60; a negative one makes the formula bet against the alpha).
 shortcut: this ignores that the alphas overlap; the exact weights also need the correlation between the scores.
 
-`table` reports IC, turnover and the break-even cost per side, and measures what netting saves. Data hole days are cut out of
-every window. A window with a missing day gives no signal.
+`table` reports IC, turnover and the break-even cost per side, and measures what netting saves. Data hole days are
+cut out of every window. A window with a missing day gives no signal.
 """
 import math
 

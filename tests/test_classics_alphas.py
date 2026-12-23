@@ -99,7 +99,7 @@ def test_books_are_dollar_neutral_gross_one_and_skip_hole_days(full):
     q = {f: v.copy() for f, v in x.items()}
     for f in q:
         q[f][hole] = 1e9
-    assert np.allclose(al.trade(p, context(p, q), "equal"), al.trade(p, ctx, "equal"))  # that day's candles are not read
+    assert np.allclose(al.trade(p, context(p, q), "equal"), al.trade(p, ctx, "equal"))  # its candles are not read
 
 
 def test_table_break_even_leaves_no_profit_and_netting_saves_trades(full):
