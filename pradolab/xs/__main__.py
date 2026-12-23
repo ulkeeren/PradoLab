@@ -1,16 +1,18 @@
 """python -m pradolab.xs panel --root E:\\tgdata [--start 2020-01-01] [--end 2026-12-15] [--top 50]
 python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-bps 5] [--slippage-bps 2]
-python -m pradolab.xs classics --root E:\\tgdata [--only trend,indicators] [--out DIR]
+python -m pradolab.xs classics --root E:\\tgdata [--only trend,indicators,sessions,news] [--out DIR]
 python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
 python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:\\tgdata\\logs\\paper-books.log]
 
 `panel` builds (or loads from ROOT/xs/) the daily sector panel and prints its coverage: universe size per year, names
 per sector, and the universe symbols the sector map does not list yet. `strategies` runs every trend and
 mean-reversion trial (strategies.GRID) from `--since`, with the benchmarks and the overfitting checks, and saves
-the report under ROOT/xs/runs/. `classics` does it for the textbook strategies of well-known authors (classics/) on
-top of those trials, so the overfitting checks count them all; `--only` runs some modules alone. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds
-each rule's mean weight and risk share per sector. `books` trades three of the strategies on paper accounts, live
-(pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no sector).
+the report under ROOT/xs/runs/. `classics` does it for the textbook strategies of well-known authors (classics/) and
+the 1-minute clock and news strategies (intraday.GRIDS: sessions, news) on top of those trials, so the overfitting
+checks count them all; `--only` runs some modules alone. `alloc` does the same for the long-only allocation rules
+(alloc.GRID) and adds each rule's mean weight and risk share per sector. `books` trades three of the strategies on
+paper accounts, live (pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no
+sector).
 Runs at Windows' idle CPU and lowest disk priority: the recorder shares both.
 """
 import argparse
@@ -23,7 +25,7 @@ from collections import Counter
 import numpy as np
 
 from ..control import background
-from . import lab, ohlcv
+from . import intraday, lab, ohlcv
 from . import sectors as sec
 from .panel import DailyPanel, build
 
@@ -113,6 +115,13 @@ def print_report(rep: dict, bench: dict):
     print(f"\n{'trial':<44}" + "".join(f"{h:>10}" for _, h, _ in COLS))
     for m in rep["trials"] + [{"family": k, "params": {}, **v} for k, v in bench.items()]:
         print(f"{label(m):<44}" + "".join(f"{_cell(m.get(c), k):>10}" for c, _, k in COLS))
+    if any("gross_bps" in m for m in rep["trials"]):
+        print(f"\n{'per trade (one coin, in and out)':<44}{'trades/yr':>10}{'win rate':>10}{'gross bp':>10}{'fund. bp':>10}"
+              f"{'break-even bp per side':>24}")
+    for m in rep["trials"]:
+        if "gross_bps" in m:
+            print(f"{label(m):<44}{m['trades_per_year']:>10.0f}{_cell(m['win_rate'], '%'):>10}{m['gross_bps']:>10.1f}"
+                  f"{m['funding_bps']:>10.1f}{m['breakeven_bps']:>24.1f}")
     for m in rep["trials"]:
         if m["ruined"] is not None:
             print(f"lost everything on {np.datetime64(m['ruined'], 'ms').astype('datetime64[D]')}: {label(m)}")
@@ -152,6 +161,7 @@ def run(args, specs, bench_weights, name: str, candles: bool = False):
     ctx = lab.context(p)
     if candles:
         ctx["ohlcv"] = ohlcv.load(args.root, p, progress=_progress)
+        ctx["intraday"] = intraday.load(args.root, p)
     rep = lab.run_trials(p, specs, start=start, ctx=ctx, **cost)
     bench, bench_net = {}, {}
     for k, w in bench_weights(p, ctx).items():
@@ -186,7 +196,8 @@ def main():
     add_run_args(sub.add_parser("alloc", help="long-only allocation rules (sector tree, HRP, NCO, ...) compared"))
     c = sub.add_parser("classics", help="textbook strategies of well-known authors, with every trial counted")
     add_run_args(c)
-    c.add_argument("--only", help="comma-separated modules of pradolab/xs/classics; the checks then count only these")
+    c.add_argument("--only", help="comma-separated modules of pradolab/xs/classics, or sessions, news; the checks then "
+                                  "count only these")
     b = sub.add_parser("books", help="paper accounts that trade the trend and mean-reversion strategies every day")
     b.add_argument("action", choices=("run", "status"))
     b.add_argument("--root", required=True)
@@ -204,7 +215,9 @@ def main():
     elif args.cmd == "classics":
         from . import classics
         from .strategies import GRID, benchmarks
-        specs = classics.grid(args.only.split(",")) if args.only else GRID + classics.grid()
+        only = args.only.split(",") if args.only else [*classics.modules(), *intraday.GRIDS]
+        specs = [t for name in only for t in intraday.GRIDS.get(name) or classics.grid([name])]
+        specs = specs if args.only else GRID + specs
         run(args, specs, benchmarks, "classics", candles=True)
     elif args.cmd == "alloc":
         from .alloc import GRID
