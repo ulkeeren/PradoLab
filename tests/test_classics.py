@@ -34,9 +34,9 @@ def market(t=700, seed=3):
 
 
 def cut(p, x, k):
-    q = DailyPanel(p.day[:k], p.symbols, p.sector, p.close[:k], p.fill[:k], p.fresh[:k], p.funding[:k],
-                   p.universe[:k], p.hole[:k], {})
-    return q, {f: v[:k] for f, v in x.items()}
+    q = DailyPanel(p.day[:k], p.symbols, p.sector, *(a[:k].copy() for a in (p.close, p.fill, p.fresh, p.funding,
+                                                                            p.universe, p.hole)), {})
+    return q, {f: v[:k].copy() for f, v in x.items()}
 
 
 def context(p, x):

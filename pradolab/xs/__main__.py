@@ -1,12 +1,14 @@
 """python -m pradolab.xs panel --root E:\\tgdata [--start 2020-01-01] [--end 2026-12-15] [--top 50]
 python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-bps 5] [--slippage-bps 2]
+python -m pradolab.xs classics --root E:\\tgdata [--only trend,indicators] [--out DIR]
 python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
 python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:\\tgdata\\logs\\paper-books.log]
 
 `panel` builds (or loads from ROOT/xs/) the daily sector panel and prints its coverage: universe size per year, names
 per sector, and the universe symbols the sector map does not list yet. `strategies` runs every trend and
 mean-reversion trial (strategies.GRID) from `--since`, with the benchmarks and the overfitting checks, and saves
-the report under ROOT/xs/runs/. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds
+the report under ROOT/xs/runs/. `classics` does it for the textbook strategies of well-known authors (classics/) on
+top of those trials, so the overfitting checks count them all; `--only` runs some modules alone. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds
 each rule's mean weight and risk share per sector. `books` trades three of the strategies on paper accounts, live
 (pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no sector).
 Runs at Windows' idle CPU and lowest disk priority: the recorder shares both.
@@ -21,7 +23,7 @@ from collections import Counter
 import numpy as np
 
 from ..control import background
-from . import lab
+from . import lab, ohlcv
 from . import sectors as sec
 from .panel import DailyPanel, build
 
@@ -35,12 +37,17 @@ def panel_path(root, args) -> str:
     return os.path.join(root, "xs", f"panel-{args.start}-{args.end}-top{args.top}-map{v}.npz")
 
 
+def _progress(i: int, n: int, s: str):
+    if i % 10 == 0 or i == n:
+        print(f"\r{i}/{n} {s:<20}", end="" if i < n else "\n", flush=True)
+
+
 def get_panel(args) -> DailyPanel:
     path = panel_path(args.root, args)
     if os.path.exists(path) and not getattr(args, "rebuild", False):
         return DailyPanel.load(path)
     p = build(args.root, day_ms(args.start), day_ms(args.end), top=args.top,
-              progress=lambda i, n, s: print(f"\r{i}/{n} {s:<20}", end="", flush=True) if i % 10 == 0 or i == n else None)
+              progress=_progress)
     print()
     p.save(path)
     print(f"saved {path}")
@@ -128,10 +135,12 @@ def save(rep: dict, bench: dict, bench_net: dict, out: str, args):
     print(f"\nsaved {out}")
 
 
-def run(args, specs, bench_weights, name: str):
+def run(args, specs, bench_weights, name: str, candles: bool = False):
     p, start = analysis_panel(args)
     cost = {"fee_bps": args.fee_bps, "slippage_bps": args.slippage_bps}
     ctx = lab.context(p)
+    if candles:
+        ctx["ohlcv"] = ohlcv.load(args.root, p, progress=_progress)
     rep = lab.run_trials(p, specs, start=start, ctx=ctx, **cost)
     bench, bench_net = {}, {}
     for k, w in bench_weights(p, ctx).items():
@@ -164,6 +173,9 @@ def main():
     add_panel_args(sub.add_parser("panel", help="build the daily panel and show its coverage"))
     add_run_args(sub.add_parser("strategies", help="trend and mean-reversion trials with the overfitting checks"))
     add_run_args(sub.add_parser("alloc", help="long-only allocation rules (sector tree, HRP, NCO, ...) compared"))
+    c = sub.add_parser("classics", help="textbook strategies of well-known authors, with every trial counted")
+    add_run_args(c)
+    c.add_argument("--only", help="comma-separated modules of pradolab/xs/classics; the checks then count only these")
     b = sub.add_parser("books", help="paper accounts that trade the trend and mean-reversion strategies every day")
     b.add_argument("action", choices=("run", "status"))
     b.add_argument("--root", required=True)
@@ -178,6 +190,11 @@ def main():
     elif args.cmd == "strategies":
         from .strategies import GRID, benchmarks
         run(args, GRID, benchmarks, "strategies")
+    elif args.cmd == "classics":
+        from . import classics
+        from .strategies import GRID, benchmarks
+        specs = classics.grid(args.only.split(",")) if args.only else GRID + classics.grid()
+        run(args, specs, benchmarks, "classics", candles=True)
     elif args.cmd == "alloc":
         from .alloc import GRID
         from .strategies import benchmarks
