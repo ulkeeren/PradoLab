@@ -27,7 +27,8 @@ def test_split_adds_up_and_measures_each_part():
     keep = ~((minute >= 1440 + 870) & (minute < 1440 + 1700))  # most of the second day's New York hours are missing
     ret, vol = sessions.split(ts[keep], close[keep], sessions.bounds(day))
     at = lambda t: np.log(close[ts == t - MIN][0])  # noqa: E731
-    assert ret[:, 0].sum() == pytest.approx(at(day[0]) - at(day[0] - DAY)) and ret[2, 0] == pytest.approx(0.05, abs=0.003)
+    assert ret[:, 0].sum() == pytest.approx(at(day[0]) - at(day[0] - DAY))
+    assert ret[2, 0] == pytest.approx(0.05, abs=0.003)
     assert vol[0, 0] == pytest.approx(1e-3) and vol[1, 0] == pytest.approx(2e-3)
     assert np.isnan(vol[2, 1]) and np.isfinite(vol[0, 1])
 
@@ -42,7 +43,9 @@ def test_load_reads_once_and_keeps_the_symbols_apart(tmp_path, monkeypatch):
         return None if s == "NONE" else (ts, np.exp(np.arange(len(ts)) * (1e-5 if s == "A" else -1e-5)))
 
     monkeypatch.setattr(sessions, "read_mark", read)
-    panel = lambda names: DailyPanel(day, names, ["A"] * len(names), *[np.ones((2, len(names)))] * 6, np.zeros(2, bool))  # noqa: E731
+    def panel(names):
+        return DailyPanel(day, names, ["A"] * len(names), *[np.ones((2, len(names)))] * 5, np.zeros(2, bool))
+
     x = sessions.load(None, panel(["A", "B", "NONE"]), str(tmp_path / "s.npz"))
     assert x["ret"][0, 0, 0] == pytest.approx(480e-5, rel=1e-3) and np.isnan(x["ret"][:, :, 2]).all()
     again = sessions.load(None, panel(["B"]), str(tmp_path / "s.npz"))
@@ -51,7 +54,8 @@ def test_load_reads_once_and_keeps_the_symbols_apart(tmp_path, monkeypatch):
 
 def test_time_to_and_since_an_event():
     to, since = sessions._known([100, 200], np.array([50, 100, 150, 20_000]))
-    assert to.tolist() == [50, 0, 50, sessions.WEEK] and since.tolist() == [sessions.WEEK, sessions.WEEK, 50, sessions.WEEK]
+    week = sessions.WEEK
+    assert to.tolist() == [50, 0, 50, week] and since.tolist() == [week, week, 50, week]
 
 
 def minutes(days=480, seed=2, edge=0.0):
@@ -85,8 +89,8 @@ def test_the_state_at_an_opening_holds_only_what_came_before():
     assert got["ret_1h"] == pytest.approx(np.log(m["close"][a - 1] / m["close"][a - 61]), abs=1e-6)
     london = x.at(int(p.day[t]), "london", (8, 0))  # still open: its return so far
     assert got["london_ret"] == pytest.approx(np.log(m["close"][a - 1] / m["close"][london - 1]), abs=1e-6)
-    yesterday = s["a"][t - 1, 2], s["b"][t - 1, 2]
-    assert got["newyork_ret"] == pytest.approx(np.log(m["close"][yesterday[1] - 1] / m["close"][yesterday[0] - 1]), abs=1e-6)
+    u, v = s["a"][t - 1, 2], s["b"][t - 1, 2]  # yesterday's
+    assert got["newyork_ret"] == pytest.approx(np.log(m["close"][v - 1] / m["close"][u - 1]), abs=1e-6)
     assert got["from_low"] == pytest.approx(np.log(m["close"][a - 1] / m["low"][a - 1440:a].min()), abs=1e-6)
     rates = x.funding["BTCUSDT"]
     assert got["funding"] == pytest.approx(rates["rate"][rates["ts"] < x.t0 + a * MIN][-1])
@@ -97,7 +101,7 @@ def test_the_state_at_an_opening_holds_only_what_came_before():
     for f in x.funding.values():
         f["rate"][f["ts"] >= x.t0 + a * MIN] = 9
     after = sessions.state(p, x)["X"]
-    assert np.array_equal(after[:t], s["X"][:t], equal_nan=True) and np.array_equal(after[t, :6], s["X"][t, :6], equal_nan=True)
+    assert np.array_equal(after[:t + 1], s["X"][:t + 1], equal_nan=True)
 
 
 def test_a_planted_edge_is_found_traded_and_priced():

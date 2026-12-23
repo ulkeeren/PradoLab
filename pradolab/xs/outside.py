@@ -1,8 +1,9 @@
 """Daily series from outside the exchange, dated by the day they describe: money in the system, the macro background and
 public attention (TG-65).
 
-`update(root)` downloads, `load(root)` reads ROOT/outside/<name>.json (each {series: {"YYYY-MM-DD": value}}) and the release
-calendar; `aligned` puts a series on the panel's rows with its delay. A missing file is a missing key, never an error.
+`update(root)` downloads, `load(root)` reads ROOT/outside/<name>.json (each {series: {"YYYY-MM-DD": value}}) and the
+release calendar; `aligned` puts a series on the panel's rows with its delay. A missing file is a missing key, never an
+error.
 
 | key | series | source and terms | known from |
 |---|---|---|---|
@@ -10,12 +11,13 @@ calendar; `aligned` puts a series on the panel's rows with its delay. A missing 
 | `tvl` | total value locked on a coin's chain, USD | DefiLlama | D + 2 |
 | `macro` | yields, VIX, dollar, Nasdaq, oil, fed funds | FRED (free API key) | D + 2, the dollar index D + 8 |
 | `views` | page views of a coin's Wikipedia article | Wikimedia REST API, CC0 | D + 2 |
-| `releases` | [(UTC ms, kind)] of FOMC, CPI, payrolls | our own calendar, `pradolab/macro` | the date only, in advance |
+| `releases` | [(UTC ms, kind)] of FOMC, CPI, payrolls | our calendar, `pradolab/macro` | the date only, in advance |
 
-- DefiLlama's terms (defillama.com/terms, read 2026-12-23) allow personal, non-commercial use of the public API and forbid
-  republishing the data: keep it out of the repository and off any page. VIX and Nasdaq levels on FRED belong to Cboe and Nasdaq.
-- Not point in time. DefiLlama revises its history (a protocol added today gets its past filled in), so `stablecoins` and
-  `tvl` say what is known today about day D. Yields, VIX and page views are final; the dollar index is revised a little.
+- DefiLlama's terms (defillama.com/terms, read 2026-12-23) allow personal, non-commercial use of the public API and
+  forbid republishing the data: keep it out of the repository and off any page. VIX and Nasdaq levels on FRED belong to
+  Cboe and Nasdaq.
+- Not point in time. DefiLlama revises its history (a protocol added today gets its past filled in), so `stablecoins`
+  and `tvl` say what is known today about day D. Yields, VIX and page views are final; the dollar index is revised a little.
 - `CHAINS` and `ARTICLES` were chosen in December 2026: a coin that nobody remembers has no article here. An article
   that was renamed keeps its readers: the views of all its titles are added up.
 - Our calendar holds the date a release came out. One that was moved (the shutdown of autumn 2025) is known here
@@ -42,39 +44,42 @@ FIRST = "2019-06-01"
 NAMES = ("stablecoins", "tvl", "macro", "views")
 NEWS = ("FOMC", "CPI", "NFP")
 FRED = ("DGS2", "DGS10", "T10YIE", "VIXCLS", "DTWEXBGS", "NASDAQCOM", "DCOILWTICO", "DFF")
-LAG = {"DTWEXBGS": 8}  # days from the date of a value to the midnight it may be used; the dollar index is published weekly
-DEFAULT_LAG = 2
+DEFAULT_LAG = 2  # days from the date of a value to the midnight it may be used
+LAG = {"DTWEXBGS": 8}  # published weekly
 MAX_AGE = 14  # days a last value is carried: a long weekend, not a series that ended
 
 # DefiLlama's chain -> the coins it belongs to (ids as in the sector map), layer 1 and 2 only.
 CHAINS = {
-    "Ethereum": ["ETH"], "Solana": ["SOL"], "Tron": ["TRX"], "BSC": ["BNB"], "Arbitrum": ["ARB"], "Avalanche": ["AVAX"],
-    "Polygon": ["MATIC", "POL"], "OP Mainnet": ["OP"], "Sui": ["SUI"], "Aptos": ["APT"], "Near": ["NEAR"],
-    "Cardano": ["ADA"], "Algorand": ["ALGO"], "Fantom": ["FTM"], "Sonic": ["S"], "TON": ["TON"], "Sei": ["SEI"],
-    "Hedera": ["HBAR"], "MultiversX": ["EGLD"], "Kava": ["KAVA"], "Celo": ["CELO"], "Harmony": ["ONE"],
-    "Vaulta": ["EOS", "A"], "Tezos": ["XTZ"], "Waves": ["WAVES"], "Conflux": ["CFX"], "Flow": ["FLOW"], "Starknet": ["STRK"],
-    "ZKsync Era": ["ZK"], "Manta": ["MANTA"], "Metis": ["METIS"], "Stacks": ["STX"], "Stellar": ["XLM"], "XRPL": ["XRP"],
-    "ICP": ["ICP"], "Berachain": ["BERA"], "Hyperliquid L1": ["HYPE"], "Injective": ["INJ"], "THORChain": ["RUNE"],
-    "Monad": ["MON"], "Plasma": ["XPL"], "Movement": ["MOVE"], "Terra Classic": ["LUNA", "1000LUNC"], "Terra2": ["LUNA2"],
-    "NEO": ["NEO"], "Ontology": ["ONT"], "Zilliqa": ["ZIL"], "Icon": ["ICX"], "Kaia": ["KLAY", "KAIA"], "Astar": ["ASTR"]}
+    "Ethereum": ["ETH"], "Solana": ["SOL"], "Tron": ["TRX"], "BSC": ["BNB"], "Arbitrum": ["ARB"],
+    "Avalanche": ["AVAX"], "Polygon": ["MATIC", "POL"], "OP Mainnet": ["OP"], "Sui": ["SUI"], "Aptos": ["APT"],
+    "Near": ["NEAR"], "Cardano": ["ADA"], "Algorand": ["ALGO"], "Fantom": ["FTM"], "Sonic": ["S"], "TON": ["TON"],
+    "Sei": ["SEI"], "Hedera": ["HBAR"], "MultiversX": ["EGLD"], "Kava": ["KAVA"], "Celo": ["CELO"],
+    "Harmony": ["ONE"], "Vaulta": ["EOS", "A"], "Tezos": ["XTZ"], "Waves": ["WAVES"], "Conflux": ["CFX"],
+    "Flow": ["FLOW"], "Starknet": ["STRK"], "ZKsync Era": ["ZK"], "Manta": ["MANTA"], "Metis": ["METIS"],
+    "Stacks": ["STX"], "Stellar": ["XLM"], "XRPL": ["XRP"], "ICP": ["ICP"], "Berachain": ["BERA"],
+    "Hyperliquid L1": ["HYPE"], "Injective": ["INJ"], "THORChain": ["RUNE"], "Monad": ["MON"], "Plasma": ["XPL"],
+    "Movement": ["MOVE"], "Terra Classic": ["LUNA", "1000LUNC"], "Terra2": ["LUNA2"], "NEO": ["NEO"],
+    "Ontology": ["ONT"], "Zilliqa": ["ZIL"], "Icon": ["ICX"], "Kaia": ["KLAY", "KAIA"], "Astar": ["ASTR"]}
 
 # Coin, or the word for the whole market -> every title its English article has had.
 ARTICLES = {
-    "Cryptocurrency": ["Cryptocurrency"], "BTC": ["Bitcoin"], "ETH": ["Ethereum"], "LTC": ["Litecoin"], "DOGE": ["Dogecoin"],
-    "XRP": ["XRP_Ledger", "Ripple_(payment_protocol)"],
+    "Cryptocurrency": ["Cryptocurrency"], "BTC": ["Bitcoin"], "ETH": ["Ethereum"], "LTC": ["Litecoin"],
+    "DOGE": ["Dogecoin"], "XRP": ["XRP_Ledger", "Ripple_(payment_protocol)"],
     "ADA": ["Cardano_(blockchain_platform)", "Cardano_(cryptocurrency_platform)"],
     "SOL": ["Solana_(blockchain_platform)", "Solana_(blockchain)"],
-    "DOT": ["Polkadot_(blockchain_platform)", "Polkadot_(cryptocurrency)"], "AVAX": ["Avalanche_(blockchain_platform)"],
+    "DOT": ["Polkadot_(blockchain_platform)", "Polkadot_(cryptocurrency)"],
+    "AVAX": ["Avalanche_(blockchain_platform)"],
     "TRX": ["Tron_(blockchain)", "Tron_(cryptocurrency)", "TRON_(cryptocurrency)"],
     "LINK": ["Chainlink_(blockchain_oracle)", "Chainlink_(blockchain)"], "MATIC": ["Polygon_(blockchain)"],
     "POL": ["Polygon_(blockchain)"], "1000SHIB": ["Shiba_Inu_(cryptocurrency)"], "BCH": ["Bitcoin_Cash"],
     "XLM": ["Stellar_(payment_network)"], "XMR": ["Monero", "Monero_(cryptocurrency)"], "ZEC": ["Zcash"],
-    "DASH": ["Dash_(cryptocurrency)"], "EOS": ["EOS.IO"], "XTZ": ["Tezos"], "ALGO": ["Algorand"], "ETC": ["Ethereum_Classic"],
-    "FIL": ["Filecoin"], "NEO": ["NEO_(cryptocurrency)"], "IOTA": ["IOTA_(technology)"], "LUNA": ["Terra_(blockchain)"],
-    "LUNA2": ["Terra_(blockchain)"], "1000LUNC": ["Terra_(blockchain)"], "TON": ["The_Open_Network"], "HBAR": ["Hashgraph"],
-    "BNB": ["Binance"], "FTT": ["FTX", "FTX_(company)"], "UNI": ["Uniswap"], "WLD": ["World_(blockchain)", "Worldcoin"],
-    "TRUMP": ["$Trump"], "MELANIA": ["$Melania"], "AXS": ["Axie_Infinity"], "MANA": ["Decentraland"], "APE": ["Bored_Ape"],
-    "WLFI": ["World_Liberty_Financial"], "PUMP": ["Pump.fun"]}
+    "DASH": ["Dash_(cryptocurrency)"], "EOS": ["EOS.IO"], "XTZ": ["Tezos"], "ALGO": ["Algorand"],
+    "ETC": ["Ethereum_Classic"], "FIL": ["Filecoin"], "NEO": ["NEO_(cryptocurrency)"], "IOTA": ["IOTA_(technology)"],
+    "LUNA": ["Terra_(blockchain)"], "LUNA2": ["Terra_(blockchain)"], "1000LUNC": ["Terra_(blockchain)"],
+    "TON": ["The_Open_Network"], "HBAR": ["Hashgraph"], "BNB": ["Binance"], "FTT": ["FTX", "FTX_(company)"],
+    "UNI": ["Uniswap"], "WLD": ["World_(blockchain)", "Worldcoin"], "TRUMP": ["$Trump"], "MELANIA": ["$Melania"],
+    "AXS": ["Axie_Infinity"], "MANA": ["Decentraland"], "APE": ["Bored_Ape"], "WLFI": ["World_Liberty_Financial"],
+    "PUMP": ["Pump.fun"]}
 
 
 def get(url: str, retries: int = 4):
@@ -112,14 +117,16 @@ def fetch(name: str, last: str, get=get, fred_key: str | None = None) -> dict[st
         out = {c: {_date(r["date"]): r["tvl"] for r in rows} for c, rows in found.items() if rows}
     elif name == "macro":
         found = {s: get(fred_url("series/observations", fred_key, series_id=s, observation_start=FIRST)) for s in FRED}
-        out = {s: {o["date"]: float(o["value"]) for o in d["observations"] if o["value"] != "."} for s, d in found.items()}
+        out = {s: {o["date"]: float(o["value"]) for o in d["observations"] if o["value"] != "."}
+               for s, d in found.items()}
     else:
         base = "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user"
         out = {}
         for title in dict.fromkeys(t for titles in ARTICLES.values() for t in titles):
             d = get(f"{base}/{quote(title, safe='')}/daily/{FIRST.replace('-', '')}/{last.replace('-', '')}")
             if d:
-                out[title] = {f"{i['timestamp'][:4]}-{i['timestamp'][4:6]}-{i['timestamp'][6:8]}": i["views"] for i in d["items"]}
+                out[title] = {"-".join((i["timestamp"][:4], i["timestamp"][4:6], i["timestamp"][6:8])): i["views"]
+                              for i in d["items"]}
     return {s: {d: v for d, v in x.items() if FIRST <= d <= last} for s, x in out.items()}
 
 
@@ -134,14 +141,15 @@ def update(root, last: str, names=NAMES, get=get, fred_key: str | None = None):
 
 
 def load(root, calendar_root=None) -> dict:
-    """What is stored: the keys of the module doc, for `ctx["outside"]`. `calendar_root` holds macro/ if it is not `root`."""
+    """What is stored, for `ctx["outside"]` (keys: the module doc). `calendar_root` holds macro/ if `root` does not."""
     out = {}
     for name in NAMES:
         path = os.path.join(root, "outside", f"{name}.json")
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 out[name] = json.load(f)
-    releases = sorted({(r["ts"], r["kind"]) for r in store.load(calendar_root or root) if r["kind"] in NEWS and r["exact"]})
+    rows = store.load(calendar_root or root)
+    releases = sorted({(r["ts"], r["kind"]) for r in rows if r["kind"] in NEWS and r["exact"]})
     return out | ({"releases": releases} if releases else {})
 
 

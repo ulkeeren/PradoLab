@@ -1,18 +1,20 @@
-"""The clock as information (TG-65): what each coin did in Asian, London and New York hours, as features for the daily model
-(`block`, used by context.py), and one intraday use, a forecast at each opening of the return until that session's close.
+"""The clock as information (TG-65): what each coin did in Asian, London and New York hours, as features for the daily
+model (`block`, used by context.py), and one intraday use, a forecast at each opening of the return until that session's
+close.
 
-The split of a day (`split`): Asia from midnight UTC to London's 08:00, London until New York's 09:30, New York until the next
-midnight, daylight saving included. The three returns add up to the day's, weekends too: coins trade around the clock.
+The split of a day (`split`): Asia from midnight UTC to London's 08:00, London until New York's 09:30, New York until
+the next midnight, daylight saving included. The three returns add up to the day's, weekends too: coins trade around the
+clock.
 `load` reads the stored 1-minute marks coin by coin (a few minutes) and caches the result; `run` has to put it into
 `ctx["sessions"] = {"ret", "vol": [3 x T x N]}`. Row t is the day that ended at day[t]. `vol` is per minute.
 
-`session_open`: at 09:30 in Hong Kong, 08:00 in London and 09:30 in New York, on weekdays, forecast BTC's and ETH's return
-until 16:00, 16:30 and 16:00 there (the sessions of `xs/intraday.py`) from the state at that minute (`state`). One
-model for all six, refitted like the daily ones on the sessions that had closed. It trades the sign of the forecast,
-in at the opening and out at the close, only when the forecast is larger than a round trip costs. London overlaps with both
-others, so each opening has a third of the equity, half of it per coin. "How busy the last hour was" is measured by its
-volatility: the stored marks have no volume. Needs `ctx["intraday"]` (`intraday.load`); without it the book stays flat.
-No paper behind it: intraday predictability from the state at the opening is the user's question.
+`session_open`: at 09:30 in Hong Kong, 08:00 in London and 09:30 in New York, on weekdays, forecast BTC's and ETH's
+return until 16:00, 16:30 and 16:00 there (the sessions of `xs/intraday.py`) from the state at that minute (`state`).
+One model for all six, refitted like the daily ones on the sessions that had closed. It trades the sign of the forecast,
+in at the opening and out at the close, only when the forecast is larger than a round trip costs. London overlaps with
+both others, so each opening has a third of the equity, half of it per coin. "How busy the last hour was" is measured by
+its volatility: the stored marks have no volume. Needs `ctx["intraday"]` (`intraday.load`); without it the book stays
+flat. No paper behind it: intraday predictability from the state at the opening is the user's question.
 """
 import math
 import os
@@ -88,7 +90,7 @@ def block(p, ctx):
     return f, {}
 
 
-# --- the forecast at an opening ----------------------------------------------------------------------------------------
+# --- the forecast at an opening ------------------------------------------------------------------------------------
 
 def _known(events, now, limit: int = WEEK):
     """(minutes until the next event at or after `now`, minutes since the last one before it), at most `limit`."""
@@ -98,8 +100,9 @@ def _known(events, now, limit: int = WEEK):
 
 
 def state(p, x) -> dict:
-    """The table the models learn from: "X" [T x 6 x F], "y" [T x 6] the return from the opening to the close, "a" and "b"
-    [T x 3] their minutes, "mask" [T x 6] and "names". Columns: BTC and ETH in Hong Kong, then London, New York. Everything
+    """The table the models learn from: "X" [T x 6 x F], "y" [T x 6] the return from the opening to the close, "a" and
+    "b" [T x 3] their minutes, "mask" [T x 6] and "names". Columns: BTC and ETH in Hong Kong, then London, New York.
+    Everything
     in X is known when minute a begins; prices are the close of the minute before."""
     venues, t = list(intraday.SESSIONS.items()), len(p.day)
     a, b = (np.array([[x.at(int(d), city, clock[i]) for city, clock in venues] for d in p.day]) for i in (0, 1))
@@ -113,7 +116,8 @@ def state(p, x) -> dict:
         common = {f"hours_to_{kind}": v[0] / HOUR for kind, v in until.items()}
         common |= {"due": np.any([v[0] < b[:, k] - now for v in until.values()], axis=0),
                    "hours_since": np.min([v[1] for v in until.values()], axis=0) / HOUR,
-                   "weekday": (p.day // DAY_MS + 3) % 7, "in_london": np.full(t, k == 1), "in_newyork": np.full(t, k == 2)}
+                   "weekday": (p.day // DAY_MS + 3) % 7, "in_london": np.full(t, k == 1),
+                   "in_newyork": np.full(t, k == 2)}
         for j, s in enumerate(intraday.SYMBOLS):
             m = x.bars[s]
             with np.errstate(divide="ignore", invalid="ignore"):
@@ -172,7 +176,8 @@ def pool(parts: list[dict]) -> dict:
     tr = np.vstack([r["trades"] for r in parts])
     tr = tr[np.argsort(tr[:, 0], kind="stable")]
     gross, paid = (float(tr[:, c].mean()) * 1e4 if len(tr) else math.nan for c in (1, 2))
-    out["metrics"] = {**lab.summary(out["net"], out), "ruined": None, "trades_per_year": len(tr) / len(out["net"]) * lab.YEAR,
+    out["metrics"] = {**lab.summary(out["net"], out), "ruined": None,
+                      "trades_per_year": len(tr) / len(out["net"]) * lab.YEAR,
                       "win_rate": float((tr[:, 3] > 0).mean()) if len(tr) else math.nan,
                       "gross_bps": gross, "funding_bps": paid, "breakeven_bps": (gross - paid) / 2}
     return out | {"day": parts[0]["day"], "trades": tr}

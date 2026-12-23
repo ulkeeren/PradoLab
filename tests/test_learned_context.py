@@ -25,8 +25,9 @@ def world(t, known=None, seed=5):
 
     releases = [(outside.DAY_MS * d + 48_600_000, k) for d in range(9, t + 40, 30) for k in ("CPI", "NFP")]
     releases += [(cx.intraday.to_utc(d * DAY, "newyork", (14, 0)), "FOMC") for d in range(20, t + 40, 45)]
-    out = {"stablecoins": {"USD": series()}, "tvl": {"Ethereum": series()}, "views": {"Bitcoin": series(), "Ethereum": series(),
-           "Cryptocurrency": series()}, "macro": {s: series(outside.LAG.get(s, 2)) for s in outside.FRED}}
+    out = {"stablecoins": {"USD": series()}, "tvl": {"Ethereum": series()},
+           "views": {title: series() for title in ("Bitcoin", "Ethereum", "Cryptocurrency")},
+           "macro": {s: series(outside.LAG.get(s, 2)) for s in outside.FRED}}
     sessions = {k: np.random.default_rng(9).normal(0.01, 0.003, (3, t, 12)).astype(np.float32) for k in ("ret", "vol")}
     return {"outside": out | {"releases": sorted(releases)}, "sessions": sessions}
 
@@ -67,7 +68,8 @@ def test_sector_shares_by_hand(full):
     c, total = dollars[g == "C"].sum(), dollars.sum()
     assert f["sector_share"][t, 8] == pytest.approx(math.log(c / total))
     assert f["sector_share_7"][t, 8] == pytest.approx(math.log(c / total / (before[g == "C"].sum() / before.sum())))
-    assert f["share_of_sector"][t, 8] == pytest.approx(math.log(dollars[8] / c)) and np.isnan(f["share_of_sector"][t, 9])
+    assert f["share_of_sector"][t, 8] == pytest.approx(math.log(dollars[8] / c))
+    assert np.isnan(f["share_of_sector"][t, 9])
     assert f["sector_hhi"][t, 8] == pytest.approx(((dollars[g == "C"] / c) ** 2).sum())
     assert m["sectors_hhi"][t] == pytest.approx(sum((dollars[g == s].sum() / total) ** 2 for s in "ABC"))
     assert m["btc_share"][t] == pytest.approx(math.log(dollars[0] / total))
@@ -111,7 +113,8 @@ def test_the_book_is_neutral_and_renews_a_seventh_a_day(full):
     w = cx.book(p, ctx, "line", "sectors")
     assert (w[:core.FIRST] == 0).all() and np.abs(w).sum(axis=1).max() <= 1 + 1e-9
     assert np.allclose(w.sum(axis=1), 0)
-    assert np.abs(np.diff(w[core.FIRST + 7:590], axis=0)).sum(axis=1).max() <= 2 / 7 + 1e-9 or p.hole[core.FIRST + 7:590].any()
+    assert np.abs(np.diff(w[core.FIRST + 7:500], axis=0)).sum(axis=1).max() <= 2 / 7 + 1e-9  # day 500 is a hole
+    assert np.abs(w[500]).sum() > 0.5
 
 
 def test_daily_ic_is_the_rank_correlation():
@@ -131,7 +134,8 @@ def test_paired_errors_cancel_what_both_series_share():
     assert diff == pytest.approx((own[0] - own[1]).mean() + 0.02)
     assert se == pytest.approx(0.05 * math.sqrt(2 / 3000), rel=0.25) and p < 0.01
     x = shared + 0.05
-    assert cx.paired(x, shared, cx.sharpe)[0] == pytest.approx((x.mean() / x.std() - shared.mean() / shared.std()) * math.sqrt(365))
+    ratio = lambda v: v.mean() / v.std() * math.sqrt(365)  # noqa: E731
+    assert cx.paired(x, shared, cx.sharpe)[0] == pytest.approx(ratio(x) - ratio(shared))
 
 
 @boosted

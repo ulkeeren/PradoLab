@@ -34,7 +34,7 @@ def test_every_source_becomes_dated_series_and_comes_back_from_disk(tmp_path):
     outside.update(tmp_path, "2024-01-10", ("stablecoins", "tvl", "views"), fake)
     x = outside.load(tmp_path)
     assert x["stablecoins"] == {"USD": {"2024-01-01": 5.0}}
-    assert x["tvl"] == {"Tron": {"2024-01-01": 7}, "OP Mainnet": {"2024-01-01": 7}}  # a chain it does not know is skipped
+    assert x["tvl"] == {"Tron": {"2024-01-01": 7}, "OP Mainnet": {"2024-01-01": 7}}  # unknown chains are skipped
     assert "macro" not in x and "releases" not in x  # never downloaded: no key, no error
     assert outside.views(x["views"], "XRP") == {"2024-01-01": 13}  # both titles of a renamed article
     assert outside.views(x["views"], "BTC") == {}
