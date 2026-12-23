@@ -179,3 +179,13 @@ def test_a_held_symbol_that_leaves_the_universe_is_closed():
     res = lab.evaluate(make_panel(fill, universe=uni), [[0.5, 0.5], [np.nan] * 2, [np.nan] * 2, [np.nan] * 2],
                        fee_bps=0, slippage_bps=0)
     assert res["gross"][1] == pytest.approx(0.55 / 1.05) and res["gross"][2] == res["gross"][1]
+
+
+def test_a_wiped_out_account_stays_wiped_out():
+    fill = [[100.0, 100.0], [350.0, 100.0], [350.0, 200.0], [350.0, 400.0]]
+    w = [[-0.5, 0.5], [0.0, 1.0], [0.0, 1.0], [np.nan] * 2]  # the short loses 125% of equity; coin 1 doubles afterwards
+    res = lab.evaluate(make_panel(fill), w, fee_bps=0, slippage_bps=0)
+    assert res["net"].tolist() == res["before_costs"].tolist() == [-1.0, 0.0, 0.0] and res["turnover"][1] == 0
+    m = res["metrics"]
+    assert m["ruined"] == D0 and m["total_return"] == m["max_drawdown"] == m["cagr"] == -1.0
+    assert lab.evaluate(make_panel(fill), np.abs(w), fee_bps=0, slippage_bps=0)["metrics"]["ruined"] is None

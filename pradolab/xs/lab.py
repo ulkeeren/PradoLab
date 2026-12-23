@@ -166,13 +166,15 @@ def context(p, market: str = "BTCUSDT", beta_window: int = 90) -> dict:
 def evaluate(p, weights, *, fee_bps: float = 5.0, slippage_bps: float = 2.0, start: int = 0, R=None) -> dict:
     """Daily returns of the book `weights` [T x N] from row `start` (see the module doc). Rows are holding days t ->
     t + 1, so the last row is left out. Returns per-row arrays (net, before_costs = no fees/slippage but funding,
-    turnover, fees, funding, gross, net_exposure) and summary metrics."""
+    turnover, fees, funding, gross, net_exposure) and summary metrics. A day that loses everything ends the account:
+    it counts as -100% (`metrics["ruined"]` is that day, else None) and every later day as 0.
+    shortcut: an exchange liquidates earlier, at the maintenance margin; add that rule before trading near it."""
     w_in = np.asarray(weights, dtype=float)
     R = hold_returns(p) if R is None else R
     cost = (fee_bps + slippage_bps) / 1e4
     rows = range(start, len(p.day) - 1)
     out = {k: np.zeros(len(rows)) for k in ("net", "before_costs", "turnover", "fees", "funding", "gross", "net_exp")}
-    held = np.zeros(w_in.shape[1])
+    held, ruined = np.zeros(w_in.shape[1]), None
     for i, t in enumerate(rows):
         row = w_in[t]
         if p.hole[t]:
@@ -186,8 +188,12 @@ def evaluate(p, weights, *, fee_bps: float = 5.0, slippage_bps: float = 2.0, sta
         out["net"][i], out["before_costs"][i], out["turnover"][i] = net, pnl - fund, traded
         out["fees"][i], out["funding"][i] = traded * cost, fund
         out["gross"][i], out["net_exp"][i] = np.abs(tgt).sum(), tgt.sum()
-        held = tgt * (1 + r) / (1 + net) if net > -1 else np.zeros_like(tgt)
-    out["metrics"] = summary(out["net"], out)
+        if net <= -1:
+            out["net"][i], out["before_costs"][i] = -1.0, max(pnl - fund, -1.0)
+            ruined = int(p.day[t])
+            break
+        held = tgt * (1 + r) / (1 + net)
+    out["metrics"] = {**summary(out["net"], out), "ruined": ruined}
     out["day"] = p.day[start:len(p.day) - 1]
     return out
 
@@ -202,7 +208,7 @@ def summary(net, parts: dict | None = None) -> dict:
     m = {"days": len(net), "total_return": float(eq[-1] - 1), "cagr": float(eq[-1] ** (YEAR / len(net)) - 1)
          if eq[-1] > 0 else -1.0, "vol": float(sd * math.sqrt(YEAR)),
          "sharpe": float(net.mean() / sd * math.sqrt(YEAR)) if sd > 0 else math.nan,
-         "max_drawdown": float((eq / np.maximum.accumulate(eq) - 1).min())}
+         "max_drawdown": float((eq / np.maximum(np.maximum.accumulate(eq), 1.0) - 1).min())}  # the start is a peak
     if parts:
         b = parts["before_costs"]
         sb = b.std(ddof=1)
