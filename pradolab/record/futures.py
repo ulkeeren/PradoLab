@@ -136,7 +136,7 @@ def load_funding(root, exchange: str, symbols=None, start_ms=None, end_ms=None) 
         return {}
     filters = []
     if symbols:
-        filters.append(("symbol", "in", sorted({s.upper() for s in symbols})))
+        filters.append(("symbol", "in", sorted({n for s in symbols for n in (s, s.upper())})))  # Hyperliquid: kPEPE
     if start_ms is not None:
         filters.append(("ts", ">=", start_ms))
     if end_ms is not None:

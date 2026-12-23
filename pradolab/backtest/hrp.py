@@ -39,7 +39,6 @@ import math
 import os
 import sys
 import time
-from dataclasses import replace
 from datetime import datetime, timezone
 
 import numpy as np
@@ -292,6 +291,7 @@ def load_run(root, run_id: str) -> dict:
 def main():
     from ..replay.__main__ import parse_ts
     from .__main__ import fmt
+    from .. import venues
     from .market import load_markets
     p = argparse.ArgumentParser(prog="pradolab.backtest.hrp")
     p.add_argument("--root", required=True)
@@ -307,7 +307,7 @@ def main():
     p.add_argument("--formation-days", type=float, default=3.0)
     p.add_argument("--trading-days", type=float, default=1.0)
     p.add_argument("--lookbacks", default="1,3", help="covariance windows in days, comma list (<= formation)")
-    p.add_argument("--fee-bps", type=float, default=5.0)
+    venues.add_args(p)
     p.add_argument("--slippage-bps", type=float, default=1.0)
     p.add_argument("--leverage", type=float, default=1.0)
     p.add_argument("--margin", default="cross", choices=MARGINS)
@@ -316,6 +316,7 @@ def main():
     p.add_argument("--rebalance", type=float, help="also resize the legs when one drifts this far from its weight")
     p.add_argument("--out", help="result folder (default ROOT/ml/hrp/run-START-END)")
     args = p.parse_args()
+    args.fee_bps = venues.taker_bps(args.exchange, args.venue) if args.fee_bps is None else args.fee_bps
     sys.stdout.reconfigure(errors="replace")
     if args.formation_days < 1:  # the universe and clock come from the first day: it must be formation only
         p.error("--formation-days must be >= 1")
@@ -325,14 +326,10 @@ def main():
     panel = load_days(args.root, args.exchange, start, end, args.top, args.bars_per_day,
                       os.path.join(args.root, "ml", "hrp", "panel")).every(args.every)
     drop = {x.strip().upper() for x in args.exclude.split(",") if x.strip()}
-    if drop:
-        keep = [j for j, s in enumerate(panel.symbols) if s not in drop]
-        panel = replace(panel, symbols=[panel.symbols[j] for j in keep], price=panel.price[:, keep],
-                        staleness=panel.staleness[:, keep], next_price=panel.next_price[:, keep],
-                        next_ts=panel.next_ts[:, keep])
+    panel = panel.without(drop | venues.unlisted(args.root, args.exchange, args.venue, panel.symbols))
     t, symbols, price = panel.t_close, panel.symbols, panel.price
     print(f"{len(t):,} bars x {len(symbols)} symbols, {int(panel.gap.sum())} gap row(s)")
-    markets = load_markets(args.root, args.exchange, symbols, int(t[0]), int(t[-1]), funding=not args.no_funding)
+    markets = load_markets(args.root, args.exchange, symbols, int(t[0]), int(t[-1]), not args.no_funding, args.venue)
     t0 = time.perf_counter()
     try:
         rep = compare(t, symbols, price, formation_days=args.formation_days, trading_days=args.trading_days,

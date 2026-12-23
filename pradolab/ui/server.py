@@ -19,6 +19,7 @@ from urllib.parse import parse_qs
 
 import numpy as np
 
+from .. import venues
 from ..backtest.data import DAY_MS, KINDS, LoadStats, exchanges, load_bars, load_bars_all, recorded_range, recorded_symbols
 from ..backtest import hrp
 from ..backtest.engine import EXECUTIONS, MARGINS, backtest
@@ -103,6 +104,7 @@ class Api:
             "sides": list(SIDES),
             "executions": list(EXECUTIONS),
             "margins": list(MARGINS),
+            "venues": {k: {"label": v.label, "taker_bps": v.taker_bps} for k, v in venues.VENUES.items()},
             "strategies": [
                 {"name": s.name, "label": s.label, "family": s.family, "doc": s.doc,
                  "params": [{"name": p.name, "default": p.default, "int": p.is_int, "min": p.min, "max": p.max}
@@ -186,6 +188,12 @@ class Api:
 
         return self._cached((exchange, tuple(symbols or ()), start, end, kind, mode, size, "all"), build)
 
+    def _venue(self, req: dict) -> str | None:
+        venue = req.get("venue") or None
+        if venue and venue not in venues.VENUES:
+            raise ValueError(f"unknown venue {venue!r}")
+        return venue
+
     def _engine_opts(self, req: dict) -> dict:
         return dict(fee_bps=_num(req, "fee_bps", 5.0), slippage_bps=_num(req, "slippage_bps", 1.0),
                     execution=req.get("execution") or "next_open", capital=_num(req, "capital", 10_000.0),
@@ -203,10 +211,11 @@ class Api:
         markets = load_markets(self.root, info["exchange"], list(bars),
                                min((int(b.t_open[0]) for b in nonempty), default=0),
                                max((int(b.t_close[-1]) for b in nonempty), default=0),
-                               funding=req.get("funding", True) is not False)
+                               req.get("funding", True) is not False, self._venue(req))
+        info = {**info, "not_listed": len(bars) - len(markets)}
+        bars = {s: b for s, b in bars.items() if s in markets}
         out = scan(bars, STRATEGIES[name], req.get("params") or {}, req.get("side") or "long_short",
                    int(_num(req, "min_bars", 50)), markets=markets, **self._engine_opts(req))
-        info = dict(info)
         per_symbol = info.pop("per_symbol")
         for r in out["rows"]:
             r["agg_trades"] = per_symbol[r["symbol"]]["trades"]
@@ -233,7 +242,7 @@ class Api:
             strat = STRATEGIES[name]
             params = strat.resolve(req.get("params") or {})
             sig = strat.run(bars, params, req.get("side") or "long_short")
-            market = market_for(self.root, info["exchange"], bars, funding=req.get("funding", True) is not False)
+            market = market_for(self.root, info["exchange"], bars, req.get("funding", True) is not False, self._venue(req))
             res = backtest(bars, sig.position, market=market, **self._engine_opts(req))
             out["signal"] = {"overlays": sig.overlays, "panel": sig.panel, "levels": list(sig.levels),
                              "params": params}

@@ -1,4 +1,4 @@
-"""Paper trading core for Binance USDT-M futures: matching, fees, positions, margin, funding, liquidation. No IO.
+"""Paper trading core for USDT perpetuals, with Binance's order rules at every venue: matching, fees, positions, margin, funding, liquidation. No IO.
 
 All state is one JSON-able dict (`Paper.s`), so the server persists it as is. Times are epoch ms.
 
@@ -28,9 +28,9 @@ Matching (we see the top 20 levels and the public trades, never our place in the
 
 Costs and risk are those of pradolab/backtest/engine.py: fees on traded notional (taker 5 bps, maker 2 bps by default);
 funding = positionAmt * mark * rate at each settlement (> 0 means paid: longs pay a positive rate); liquidation when
-the mark crosses the price where equity falls to the maintenance margin of the Binance bracket (engine
+the mark crosses the price where equity falls to the maintenance margin of the venue's tier (engine
 `liquidation_price`, brackets via engine `Market`): the position is closed at that price without a trading fee and
-the remaining maintenance margin is lost (`liquidationFee`). Cross: the cross wallet plus the other cross positions'
+the remaining maintenance margin is lost (`liquidationFee`; Hyperliquid: a taker fee, the rest stays). Cross: the cross wallet plus the other cross positions'
 unrealised PnL minus their maintenance margin backs a position; isolated: only its own wallet (notional / leverage
 moved out of the cross wallet at each increase; funding is taken from it; fees from the cross wallet).
 New exposure needs initial margin (notional / leverage) from the available balance, and a position may not exceed
@@ -157,22 +157,25 @@ def _trail(o: dict, price: float) -> bool:
 
 
 class Paper:
-    def __init__(self, state: dict, brackets: dict | None = None, taker_bps: float = 5.0, maker_bps: float = 2.0):
+    def __init__(self, state: dict, brackets: dict | None = None, taker_bps: float = 5.0, maker_bps: float = 2.0,
+                 liq_to_book: bool = False):
         self.s = state
         self.brackets = brackets or {}  # {SYMBOL: tiers}, pradolab.record.futures.load_brackets
-        self.taker, self.maker = taker_bps / 1e4, maker_bps / 1e4
+        self.taker, self.maker, self.liq_to_book = taker_bps / 1e4, maker_bps / 1e4, liq_to_book
         self._markets: dict[str, Market] = {}
         self.closed: list[dict] = []  # orders that left the book since the server last logged them
 
     # --- views -------------------------------------------------------------------------------------------------
     def market(self, sym: str) -> Market:
         if sym not in self._markets:
-            self._markets[sym] = Market(brackets=self.brackets.get(sym, []))
+            self._markets[sym] = Market(brackets=self.brackets.get(sym, []), liq_to_book=self.liq_to_book)
         return self._markets[sym]
 
     def pos(self, sym: str) -> dict:
         if sym not in self.s["positions"]:
-            self.s["positions"][sym] = {"positionAmt": 0.0, "entryPrice": 0.0, "leverage": DEFAULT_LEVERAGE,
+            tiers = self.brackets.get(sym)
+            top = int(tiers[0]["max_leverage"]) if tiers else DEFAULT_LEVERAGE
+            self.s["positions"][sym] = {"positionAmt": 0.0, "entryPrice": 0.0, "leverage": min(DEFAULT_LEVERAGE, top),
                                         "marginType": "cross", "isolatedWallet": 0.0}
         return self.s["positions"][sym]
 
@@ -192,8 +195,9 @@ class Paper:
 
     def _maint(self, sym: str, p: dict, price: float | None = None) -> tuple[float, dict]:
         """(maintenance margin, bracket) of the position at `price` (default: the mark)."""
-        notional = abs(p["positionAmt"]) * (self.mark(sym) if price is None else price)
-        b = self.market(sym).bracket(notional)
+        price = self.mark(sym) if price is None else price
+        notional = abs(p["positionAmt"]) * price
+        b = self.market(sym).bracket(notional, price)
         return max(b["mmr"] * notional - b["cum"], 0.0), b
 
     def liquidation(self, sym: str) -> float | None:
@@ -302,7 +306,7 @@ class Paper:
         need, avail = opened * price / lev, self.available()
         if need > avail:
             raise Reject(-2019, f"Margin is insufficient: needs {need:.2f} USDT at {lev}x, available {avail:.2f}.")
-        cap = self.market(sym).max_notional(lev)
+        cap = self.market(sym).max_notional(lev, price)
         if abs(q + dq) * price > cap:
             raise Reject(-2027, f"Exceeded the maximum allowable position at current leverage: {cap:,.0f} USDT "
                                 f"at {lev}x.")
@@ -329,7 +333,7 @@ class Paper:
         if not 1 <= lev <= top:
             raise Reject(-4028, f"Leverage {lev} is not valid: {sym} allows 1..{top}.")
         p = self.pos(sym)
-        cap = self.market(sym).max_notional(lev)
+        cap = self.market(sym).max_notional(lev, self.mark(sym))
         if abs(p["positionAmt"]) * self.mark(sym) > cap:
             raise Reject(-2027, f"The position is larger than {cap:,.0f} USDT, the limit at {lev}x.")
         p["leverage"] = lev
@@ -436,8 +440,8 @@ class Paper:
     def _liquidate(self, sym: str, p: dict, px: float, now: int) -> dict:
         for o in self.open_orders(sym):
             self.cancel(sym, o["orderId"], now)
-        lost = self._maint(sym, p, px)[0]  # what is left of the margin at the liquidation price: the clearance fee
-        q = p["positionAmt"]
+        q, b = p["positionAmt"], self._maint(sym, p, px)[1]
+        lost = self.market(sym).liquidation_loss(abs(q) * px, b["mmr"], b["cum"], self.taker)
         fill = self._fill(sym, None, "SELL" if q > 0 else "BUY", abs(q), px, False, now, fee_rate=0.0)
         self.s["balance"] -= lost
         self.s["liquidationFees"] += lost

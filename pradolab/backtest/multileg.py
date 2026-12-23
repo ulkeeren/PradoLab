@@ -81,7 +81,6 @@ class _Legs:
         self.liq, self.mm = np.full(n, np.nan), [(0.0, 0.0)] * n  # isolated: liquidation price, (rate, amount)
         self.fees, self.slippage, self.traded, self.funding, self.liq_loss = (np.zeros(n) for _ in range(5))
         self.liquidations, self.capped, self.rejected = (np.zeros(n, dtype=int) for _ in range(3))
-        self.limit = [m.max_notional(leverage) for m in markets]
 
     def notional(self, last):
         return np.where(self.qty != 0, self.qty * last, 0.0)  # 0 * NaN would be NaN for a leg not listed yet
@@ -112,7 +111,7 @@ class _Legs:
         if not self.qty[k]:
             self.liq[k] = math.nan
             return
-        b = self.markets[k].bracket(abs(self.qty[k]) * price)
+        b = self.markets[k].bracket(abs(self.qty[k]) * price, price)
         self.mm[k] = b["mmr"], b["cum"]
         self.liq[k] = liquidation_price(self.qty[k], self.iso[k], *self.mm[k])
 
@@ -144,12 +143,13 @@ class _Legs:
         cut = np.zeros(len(want), dtype=bool)
         for k in legs:
             notional = abs(self.w[k]) * eq
-            if notional > self.limit[k]:  # Binance refuses positions above the tier limit of the leverage setting
-                if self.limit[k] <= 0:
+            limit = self.markets[k].max_notional(self.leverage, price[k])
+            if notional > limit:  # the exchange refuses positions above the tier limit of the leverage setting
+                if limit <= 0:
                     self.rejected[k] += 1
                     continue
                 cut[k] = True
-                notional = self.limit[k]
+                notional = limit
             want[k] = math.copysign(notional, self.w[k]) / price[k]
         for k in legs:  # reductions first: they free margin
             if abs(want[k]) < abs(self.qty[k]):
@@ -180,7 +180,7 @@ class _Legs:
         if self.isolated:
             for k in np.flatnonzero(((q > 0) & (price <= self.liq)) | ((q < 0) & (price >= self.liq))):
                 px, (rate, amount) = self.liq[k], self.mm[k]
-                lost = max(rate * abs(q[k]) * px - amount, 0.0)  # what is left of the leg's margin
+                lost = self.markets[k].liquidation_loss(abs(q[k]) * px, rate, amount, self.fee + self.slip)
                 self.cash += q[k] * px - lost
                 self.cf[k] += q[k] * px - lost
                 self.liq_loss[k] += lost
@@ -191,17 +191,18 @@ class _Legs:
         legs = np.flatnonzero(q)
         if not len(legs) or not np.isfinite(price[legs]).all():  # a stale mark next to fresh ones: wait
             return
-        mm = np.array([(b := self.markets[k].bracket(abs(q[k]) * price[k]))["mmr"] * abs(q[k]) * price[k] - b["cum"]
-                       for k in legs])
+        size = np.abs(q[legs]) * price[legs]
+        mm = np.array([(b := self.markets[k].bracket(v, price[k]))["mmr"] * v - b["cum"] for k, v in zip(legs, size)])
         eq = self.equity(price)
         if eq > mm.sum():
             return
         share = mm / mm.sum()  # the clearance fee (or the insurance fund's gap) split by maintenance margin
-        self.cf[legs] += q[legs] * price[legs] - eq * share
-        self.liq_loss[legs] += max(eq, 0.0) * share
+        kept = max(eq - (self.fee + self.slip) * size.sum(), 0.0) if self.markets[0].liq_to_book else 0.0
+        self.cf[legs] += q[legs] * price[legs] - (eq - kept) * share
+        self.liq_loss[legs] += (max(eq, 0.0) - kept) * share
         self.liquidations[legs] += 1
         q[legs] = 0.0
-        self.cash = 0.0
+        self.cash = kept
 
 
 def backtest_legs(t, symbols, price, weights, *, fee_bps: float = 5.0, slippage_bps: float = 1.0,
@@ -336,6 +337,7 @@ def main():
     [--grid 60 --start ... --end ... --leverage 1 --margin cross]: a fixed-ratio pair held from the first bar."""
     from ..replay.__main__ import parse_ts
     from .__main__ import fmt
+    from .. import venues
     from .market import load_markets
     p = argparse.ArgumentParser(prog="pradolab.backtest.multileg")
     p.add_argument("--root", required=True)
@@ -347,7 +349,7 @@ def main():
     p.add_argument("--grid", type=float, default=60.0, help="seconds between the panel's prices")
     p.add_argument("--start", help="UTC ISO time (default: oldest recorded hour)")
     p.add_argument("--end", help="UTC ISO time, exclusive (default: newest recorded hour)")
-    p.add_argument("--fee-bps", type=float, default=5.0)
+    venues.add_args(p)
     p.add_argument("--slippage-bps", type=float, default=1.0)
     p.add_argument("--leverage", type=float, default=1.0)
     p.add_argument("--margin", default="cross", choices=MARGINS)
@@ -356,13 +358,16 @@ def main():
     p.add_argument("--rebalance", type=float, help="resize both legs when one drifts this far from its weight x "
                                                    "leverage (0 = every grid point; default: never after the entry)")
     args = p.parse_args()
+    args.fee_bps = venues.taker_bps(args.exchange, args.venue) if args.fee_bps is None else args.fee_bps
     sys.stdout.reconfigure(errors="replace")
 
     symbols = [args.long.upper(), args.short.upper()]
     t, price = grid_prices(args.root, args.exchange, symbols, parse_ts(args.start), parse_ts(args.end), args.grid)
     gaps = ", ".join(f"{s} {np.isnan(price[:, k]).mean() * 100:.2f}%" for k, s in enumerate(symbols))
     print(f"{len(t):,} prices every {args.grid:g} s, {(t[-1] - t[0]) / 86_400_000:.2f} days; untradable: {gaps}")
-    markets = load_markets(args.root, args.exchange, symbols, int(t[0]), int(t[-1]), funding=not args.no_funding)
+    markets = load_markets(args.root, args.exchange, symbols, int(t[0]), int(t[-1]), not args.no_funding, args.venue)
+    if len(markets) < 2:
+        raise SystemExit(f"{venues.VENUES[args.venue].label} does not list both {args.long} and {args.short}")
     weights = np.tile([args.weight, -args.weight * args.ratio], (len(t), 1))
     res = backtest_legs(t, symbols, price, weights, fee_bps=args.fee_bps, slippage_bps=args.slippage_bps,
                         capital=args.capital, leverage=args.leverage, margin=args.margin, markets=markets,

@@ -68,6 +68,12 @@ class Panel:
         r[self.gap] = np.nan
         return r
 
+    def without(self, drop) -> "Panel":
+        """The panel without the symbols in `drop`."""
+        keep = [j for j, s in enumerate(self.symbols) if s not in drop]
+        return replace(self, symbols=[self.symbols[j] for j in keep], price=self.price[:, keep],
+                       staleness=self.staleness[:, keep], next_price=self.next_price[:, keep], next_ts=self.next_ts[:, keep])
+
     def every(self, k: int) -> "Panel":
         """The clock that closes every k-th bar (about the clock with k x threshold)."""
         if int(k) != k or k < 1:

@@ -21,6 +21,7 @@ import time
 import numpy as np
 
 from ..replay.__main__ import parse_ts
+from .. import venues
 from .data import KINDS, LoadStats, load_bars, load_bars_all
 from .engine import EXECUTIONS, MARGINS, backtest, log_returns
 from .market import load_markets, market_for
@@ -75,10 +76,10 @@ def main():
     p.add_argument("--strategy", default="sma_cross", choices=sorted(STRATEGIES))
     p.add_argument("-p", "--param", action="append", default=[], metavar="NAME=V[,V...]")
     p.add_argument("--side", default="long_short", choices=SIDES)
-    p.add_argument("--fee-bps", type=float, default=5.0, help="per fill, on notional (Binance USDT-M taker: 5)")
+    venues.add_args(p)
     p.add_argument("--slippage-bps", type=float, default=1.0)
     p.add_argument("--execution", default="next_open", choices=EXECUTIONS)
-    p.add_argument("--leverage", type=float, default=1.0, help="Binance leverage setting")
+    p.add_argument("--leverage", type=float, default=1.0, help="leverage setting at the exchange")
     p.add_argument("--size", type=float, default=1.0, help="share of equity used as margin per position (0-1]")
     p.add_argument("--margin", default="cross", choices=MARGINS)
     p.add_argument("--no-funding", action="store_true", help="leave funding payments out")
@@ -88,6 +89,7 @@ def main():
     p.add_argument("--trials", type=float, help="trials the Deflated Sharpe counts (default: the combinations or "
                                                 "symbols run here)")
     args = p.parse_args()
+    args.fee_bps = venues.taker_bps(args.exchange, args.venue) if args.fee_bps is None else args.fee_bps
 
     sys.stdout.reconfigure(errors="replace")  # some symbols are not ASCII (e.g. Chinese names) on a cp125x console
     if args.list:
@@ -111,7 +113,7 @@ def main():
     if len(bars) < 2:
         raise SystemExit("not enough bars: widen the range or make the bars smaller")
 
-    market = market_for(args.root, args.exchange, bars, funding=not args.no_funding)
+    market = market_for(args.root, args.exchange, bars, not args.no_funding, args.venue)
     grid = parse_grid(args.param)
     combos = [dict(zip(grid, values)) for values in itertools.product(*grid.values())] or [{}]
     runs = []
@@ -161,7 +163,10 @@ def run_many(args, strat, opts):
           f"aggTrades in {stats.hours} h; {stats.gaps} gap(s); {time.perf_counter() - t0:.1f} s")
     span = [min((int(b.t_open[0]) for b in bars.values() if len(b)), default=0),
             max((int(b.t_close[-1]) for b in bars.values() if len(b)), default=0)]
-    markets = load_markets(args.root, args.exchange, list(bars), *span, funding=not args.no_funding)
+    markets = load_markets(args.root, args.exchange, list(bars), *span, not args.no_funding, args.venue)
+    if len(markets) < len(bars):
+        print(f"{len(bars) - len(markets)} symbol(s) not on {venues.VENUES[args.venue].label}, left out")
+        bars = {s: b for s, b in bars.items() if s in markets}
     out = scan(bars, strat, params, args.side, args.min_bars, markets=markets, n_trials=args.trials, **opts)
     if out["rows"]:
         print_data_notes(out["rows"][0], args)
@@ -187,7 +192,7 @@ def run_many(args, strat, opts):
               f"{sm['liquidations']} liquidation(s) on {sm['liquidated_symbols']} symbol(s), "
               f"{sm['ruined']} account(s) wiped out")
         if sm["capped_symbols"] or sm["refused_symbols"]:
-            print(f"Binance position limits at {args.leverage:g}x: entries cut on {sm['capped_symbols']} symbol(s), "
+            print(f"position limits at {args.leverage:g}x: entries cut on {sm['capped_symbols']} symbol(s), "
                   f"refused on {sm['refused_symbols']} (their first tier allows less leverage)")
 
 
@@ -196,7 +201,7 @@ def print_data_notes(m: dict, args):
         print("funding: left out (--no-funding)")
     elif not m["funding_data"]:
         print("funding: no data for this range, left out; run: python -m pradolab.record futures --root "
-              f"{args.root} --exchange {args.exchange}")
+              f"{args.root} --exchange {args.venue or args.exchange}")
     if not m["mark_data"]:
         print("liquidations: no mark prices, checked on trade prices (wicks further than the mark)")
     if not m["bracket_data"]:

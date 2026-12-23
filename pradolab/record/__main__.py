@@ -1,6 +1,7 @@
 """python -m pradolab.record compact --root E:\\tgdata [--keep-wal-hours 48] [--log-file E:\\tgdata\\logs\\compact.log]
 python -m pradolab.record vision --root E:\\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-09-01 [--end 2026-10-01]
 python -m pradolab.record futures --root E:\\tgdata [--exchange binance_futures_hist] [--symbols all] [--no-mark]
+python -m pradolab.record futures --root E:\\tgdata --exchange bybit_futures [--symbols BTCUSDT,ETHUSDT] [--start 2021-01-01]
 pythonw -m pradolab.record backfill --root E:\\tgdata --log-file E:\\tgdata\\logs\\backfill.log [--rate-mbit 20]
 python -m pradolab.record metrics --root E:\\tgdata [--symbols BTCUSDT,ETHUSDT]
 python -m pradolab.record qc --root E:\\tgdata
@@ -22,10 +23,12 @@ import json
 import logging
 import os
 import sys
+import time
 from datetime import date, datetime, timezone
 
 from ..replay.__main__ import parse_ts
 from ..replay.source import _recorded_bounds
+from .. import venues
 from . import futures
 from .store import cleanup_wal, compact_closed
 from .vision import EXCHANGE as VISION_EXCHANGE
@@ -50,7 +53,8 @@ def main():
     v.add_argument("--force", action="store_true", help="re-import days that were imported before")
     f = sub.add_parser("futures", help="fetch funding, 1m mark prices and margin brackets (Binance USDT-M)")
     f.add_argument("--root", required=True)
-    f.add_argument("--exchange", default="binance_futures", help="recording whose range and symbols to cover")
+    f.add_argument("--exchange", default="binance_futures", help="recording whose range and symbols to cover, or "
+                   + ", ".join(venues.SOURCES) + ": that venue's margin tiers and funding (pradolab/venues.py)")
     f.add_argument("--symbols", default="all", help="mark prices for these (comma separated) or all recorded symbols")
     f.add_argument("--start", help="UTC ISO time (default: start of the recording)")
     f.add_argument("--end", help="UTC ISO time (default: end of the recording)")
@@ -119,6 +123,16 @@ def main():
     if args.cmd == "futures":
         from ..backtest.data import recorded_symbols
 
+        if args.exchange in venues.SOURCES:
+            start = parse_ts(args.start) or _recorded_bounds(args.root, "binance_futures")[0]
+            if not start:
+                raise SystemExit(f"nothing recorded under {args.root}; give --start")
+            symbols = None if args.symbols.lower() == "all" else [s.strip() for s in args.symbols.split(",") if s.strip()]
+            out = venues.update(args.root, args.exchange, symbols, start,
+                                parse_ts(args.end) or int(time.time() * 1000), log=logging.getLogger("pradolab.record").info)
+            print(f"{out['settlements']:,} new funding settlements; margin tiers of {out['contracts']} contracts "
+                  f"{'saved' if out['brackets'] else 'unchanged'}")
+            return
         first, last = _recorded_bounds(args.root, args.exchange)
         start, end = parse_ts(args.start) or first, parse_ts(args.end) or last
         if not end:

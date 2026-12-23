@@ -1,6 +1,7 @@
-"""Paper trading on Binance USDT-M futures with live public market data (no API key).
+"""Paper trading on USDT perpetuals with live public market data (no API key).
 
     python -m pradolab.paper serve --root E:\\tgdata [--port 8060] [--balance 10000] [--taker-bps 5] [--maker-bps 2]
+    python -m pradolab.paper serve --root E:\\tgdata --exchange bybit_futures --port 8061   # then --port 8061 below
     python -m pradolab.paper order BTCUSDT BUY 0.002                     # market
     python -m pradolab.paper order BTCUSDT SELL 0.002 --price 95000      # limit (GTC)
     python -m pradolab.paper order BTCUSDT SELL 0.002 --reduce-only
@@ -19,6 +20,7 @@ import urllib.request
 from urllib.parse import urlencode
 
 from .core import SIDES
+from .feeds import FEEDS
 from .server import Service, make_server
 
 DEFAULT_PORT = 8060
@@ -42,10 +44,10 @@ def call(port: int, method: str, path: str, **params):
 
 def serve(args):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    svc = Service(args.root, args.balance, args.taker_bps, args.maker_bps)
+    svc = Service(args.root, args.balance, args.taker_bps, args.maker_bps, args.exchange)
     svc.start_feed()
     server = make_server(svc, port=args.port)
-    logging.getLogger("pradolab.paper").info("paper trading on http://127.0.0.1:%d, state in %s", args.port, svc.dir)
+    logging.getLogger("pradolab.paper").info("paper trading %s on http://127.0.0.1:%d, state in %s", args.exchange, args.port, svc.dir)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -64,8 +66,10 @@ def main(argv=None):
     s = sub.add_parser("serve", parents=[port], help="run the paper trading server")
     s.add_argument("--root", required=True, help="data root; state goes to <root>/paper/, brackets from <root>/futures/")
     s.add_argument("--balance", type=float, default=10_000.0, help="starting USDT balance (only for a new account)")
-    s.add_argument("--taker-bps", type=float, default=5.0)
-    s.add_argument("--maker-bps", type=float, default=2.0)
+    s.add_argument("--exchange", default="binance_futures", choices=sorted(FEEDS),
+                   help="whose market data and rules; run one server per exchange, each on its own --port")
+    s.add_argument("--taker-bps", type=float, help="default: the exchange's fee without a volume tier")
+    s.add_argument("--maker-bps", type=float)
     o = sub.add_parser("order", parents=[port], help="market; limit with --price; trailing stop with --callback-rate")
     o.add_argument("symbol")
     o.add_argument("side", type=str.upper, choices=SIDES)

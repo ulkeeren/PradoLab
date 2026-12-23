@@ -1,13 +1,14 @@
-"""Paper trading server: a local HTTP API on Binance USDT-M REST paths, filled against live public market data.
+"""Paper trading server: a local HTTP API on Binance USDT-M REST paths, filled against live public market data of
+Binance, Bybit, OKX or Hyperliquid (one server and one account per exchange; feeds.py).
 
-State lives in <root>/paper/: state.json (balance, positions, open orders, last marks; rewritten atomically after
+State lives in <root>/paper/ (other exchanges: <root>/paper/<exchange>/): state.json (balance, positions, open orders, last marks; rewritten atomically after
 every change, so a restart resumes where it stopped), fills.jsonl, funding.jsonl and orders.jsonl (orders that
 left the book: filled, canceled, expired; append-only logs).
 
 Market data comes from the server's own websocket connections, only for symbols with open orders or positions (and
 the symbol of an order being placed): <sym>@depth20@100ms on /public/stream for fills, <sym>@aggTrade and
 <sym>@markPrice@1s on /market/stream for resting limits and trailing stops, mark price, funding and liquidation. A change of symbols
-reconnects. Nothing but these public streams goes to Binance; no API key is used. Binds to 127.0.0.1 only.
+reconnects. The other exchanges' streams are in feeds.py. Nothing but these public streams goes to an exchange; no API key is used. Binds to 127.0.0.1 only.
 """
 import asyncio
 import json
@@ -22,13 +23,13 @@ from urllib.parse import parse_qsl, urlsplit
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
+from .. import venues
 from ..record.futures import load_brackets
 from .core import Paper, Reject, new_state, parse_order, parse_symbol
+from .feeds import FEEDS
 
 log = logging.getLogger("pradolab.paper")
 
-PUBLIC = "wss://fstream.binance.com/public/stream?streams="
-MARKET = "wss://fstream.binance.com/market/stream?streams="
 FRESH_MS = 5_000  # an order waits for a book and a mark younger than this
 TRIGGER_FRESH_MS = 1_000  # a triggered trailing stop fills on a book this fresh, else on the next one
 LOGS = ("fills.jsonl", "funding.jsonl", "orders.jsonl")
@@ -65,8 +66,10 @@ def _replace(path: str, text: str):
 
 
 class Service:
-    def __init__(self, root, balance: float = 10_000.0, taker_bps: float = 5.0, maker_bps: float = 2.0):
-        self.dir = os.path.join(root, "paper")
+    def __init__(self, root, balance: float = 10_000.0, taker_bps: float | None = None, maker_bps: float | None = None,
+                 venue: str = "binance_futures"):
+        self.feed, v, home = FEEDS[venue](root), venues.VENUES[venue], venue == "binance_futures"
+        self.dir = os.path.join(root, "paper") if home else os.path.join(root, "paper", venue)
         os.makedirs(self.dir, exist_ok=True)
         self.state_path = os.path.join(self.dir, "state.json")
         try:
@@ -74,7 +77,9 @@ class Service:
                 state = json.load(f)  # a corrupt file stops the server rather than starting a fresh account
         except FileNotFoundError:
             state = new_state(balance)
-        self.paper = Paper(state, load_brackets(root, "binance_futures"), taker_bps, maker_bps)
+        self.paper = Paper(state, load_brackets(root, venue) if home else venues.brackets(root, venue),
+                           v.taker_bps if taker_bps is None else taker_bps,
+                           v.maker_bps if maker_bps is None else maker_bps, venue in venues.LIQ_TO_BOOK)
         self.lock = threading.Lock()
         self.books: dict[str, dict] = {}
         self.pending = Counter()  # symbols of orders waiting for market data
@@ -159,6 +164,8 @@ class Service:
     def order(self, params: dict) -> dict:
         req = parse_order(params)
         sym = req["symbol"]
+        if not self.feed.lists(sym):
+            raise Reject(-1121, f"Invalid symbol {sym}: this exchange does not list it.")
         with self.lock:
             self.pending[sym] += 1
         try:
@@ -221,7 +228,7 @@ class Service:
             return sorted(self.paper.symbols() | {s for s, n in self.pending.items() if n > 0})
 
     def handle(self, d: dict):
-        """One websocket payload (the "data" of a combined-stream message)."""
+        """One payload from the feed, in Binance's form."""
         kind, sym, now = d.get("e"), d.get("s"), now_ms()
         if kind == "depthUpdate":
             book = {"bids": [[float(p), float(q)] for p, q in d["b"]], "asks": [[float(p), float(q)] for p, q in d["a"]],
@@ -244,17 +251,19 @@ class Service:
                 if funding or fills or self.paper.closed or time.time() - self.saved > SAVE_EVERY_S:
                     self.commit(fills, funding)
 
-    async def _stream(self, base: str, kinds: list[str]):
+    async def _stream(self, i: int):
         backoff = 1.0
         while True:
             syms = self.symbols()
             if not syms:
                 await asyncio.sleep(0.2)
                 continue
-            url = base + "/".join(f"{s.lower()}@{k}" for s in syms for k in kinds)
+            url, messages = self.feed.streams(syms)[i]
             try:
                 async with connect(url, max_size=None) as ws:  # permessage-deflate is negotiated by default
-                    log.info("subscribed %s", url)
+                    for m in messages:
+                        await ws.send(json.dumps(m))
+                    log.info("subscribed %s %s", url, ",".join(syms) if messages else "")
                     backoff = 1.0
                     while self.symbols() == syms:
                         try:
@@ -262,19 +271,21 @@ class Service:
                         except TimeoutError:
                             continue
                         try:
-                            self.handle(json.loads(raw).get("data") or {})
+                            for event in self.feed.parse(json.loads(raw)):
+                                self.handle(event)
+                        except ConnectionError:  # the feed lost its place: connect again for a fresh book
+                            raise
                         except Exception:  # keep the feed alive; the traceback goes to the console
                             log.exception("bad message %.200s", raw)
             except asyncio.CancelledError:
                 raise
             except (WebSocketException, OSError, TimeoutError) as e:
-                log.warning("%s dropped: %r; reconnecting in %.0fs", base, e, backoff)
+                log.warning("%.60s dropped: %r; reconnecting in %.0fs", url, e, backoff)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 30.0)
 
     async def _feed(self):
-        await asyncio.gather(self._stream(PUBLIC, ["depth20@100ms"]),
-                             self._stream(MARKET, ["aggTrade", "markPrice@1s"]))
+        await asyncio.gather(*(self._stream(i) for i in range(len(self.feed.streams([])))))
 
     def start_feed(self) -> threading.Thread:
         t = threading.Thread(target=asyncio.run, args=(self._feed(),), name="paper-feed", daemon=True)

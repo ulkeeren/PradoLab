@@ -45,6 +45,7 @@
       <button type="button" class="link" id="defaults">reset parameters</button>
       <label>Side <select id="side"></select></label>
       <div class="grid2">
+        <label>Rules of <select id="venue" title="Fees, funding and margin rules of this exchange, at the prices of the data chosen above"></select></label>
         <label>Fee (bps) <input id="fee_bps" type="number" step="any" min="0" value="5"></label>
         <label>Slippage (bps) <input id="slippage_bps" type="number" step="any" min="0" value="1"></label>
         <label>Fill at <select id="execution"></select></label>
@@ -65,8 +66,8 @@
   </form>
   <p class="hint bt-only">Root: <span id="root"></span><br>Position notional = margin used × leverage. Fee and slippage apply
     to every fill; a signal at a bar's close fills at the next bar's open unless "Fill at" says otherwise. Funding is
-    paid at each settlement; positions are liquidated at Binance's maintenance margin, on the mark price. Both need
-    <code>python -m pradolab.record futures</code> for the range.</p>
+    paid at each settlement; positions are liquidated at the maintenance margin of the exchange under "Rules of", on the mark
+    price of the data. Both need <code>python -m pradolab.record futures</code> for the range.</p>
 </aside>
 <main>
   <div class="bt-only">

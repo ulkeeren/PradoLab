@@ -1,4 +1,5 @@
-"""Bar-by-bar backtest of a target-position series on a Binance USDT-M perpetual.
+"""Bar-by-bar backtest of a target-position series on a USDT perpetual, by Binance's rules or another venue's
+(pradolab/venues.py says where they differ).
 
 `position[i]` is the exposure (sign = side, 1 = one unit of `size`) wanted after the close of bar i. With
 execution="next_open" (default) it is filled at the open of bar i+1, i.e. the first trade after the signal, so a
@@ -14,14 +15,14 @@ Costs, all charged to equity:
 - Funding (with a `Market`): at each settlement a long pays notional * rate at the settlement's mark price (a short
   receives it; negative rates reverse this). Settlements between two bars hit the position held between them.
 - Liquidation: when equity backing the position falls to the maintenance margin (notional * rate - amount of the
-  Binance bracket for that notional), the position is closed at the liquidation price and the remaining maintenance
-  margin is lost (the clearance fee). margin="cross" puts the whole account behind the position, so a liquidation
+  margin tier for that notional), the position is closed at the liquidation price and the remaining maintenance
+  margin is lost (the clearance fee; Hyperliquid: only the cost of closing in its book). margin="cross" puts the whole account behind the position, so a liquidation
   leaves ~0; margin="isolated" risks only the position's margin (notional / leverage). Losses beyond the liquidation
   price (gaps) are the insurance fund's, as on Binance. The trigger is the mark price: a bar's trade low/high only
   counts when the 1-minute mark candles over the same time went as far, or on trade prices alone when there is no
   mark data (more liquidations than reality: trades wick further than the mark). After a liquidation the strategy
   stays flat until its target changes.
-- Position limits: Binance only accepts a notional up to the last bracket tier that still allows the leverage
+- Position limits: the exchange only accepts a notional up to the last bracket tier that still allows the leverage
   setting. Larger entries are cut to that limit (`orders_capped`); if even the first tier allows less leverage the
   entry is refused (`orders_rejected`).
 Not modelled: partial fills, latency beyond one trade, lot size and minimum notional, ADL.
@@ -53,23 +54,34 @@ class Market:
     mark_ts: np.ndarray = _empty(np.int64)  # 1-minute mark price candles, open time
     mark_high: np.ndarray = _empty()
     mark_low: np.ndarray = _empty()
-    brackets: list = field(default_factory=list)  # [{"cap", "mmr", "cum", "max_leverage"}] ascending
+    brackets: list = field(default_factory=list)  # [{"cap", "mmr", "cum", "max_leverage"}] ascending; OKX: "qty" for "cap"
+    liq_to_book: bool = False  # a liquidation only costs the closing order, the rest of the margin stays (Hyperliquid)
     funding_known: bool = False  # settlements were fetched for the range (an empty list then means none happened)
 
-    def bracket(self, notional: float) -> dict:
+    @staticmethod
+    def _cap(b: dict, price: float | None) -> float:
+        return b["cap"] if "cap" in b else b["qty"] * price  # a tier sized in coins is worth more when the price rises
+
+    def bracket(self, notional: float, price: float | None = None) -> dict:
         for b in self.brackets:
-            if notional <= b["cap"]:
+            if notional <= self._cap(b, price):
                 return b
         if self.brackets:
             return self.brackets[-1]
         return {"cap": math.inf, "mmr": DEFAULT_MMR, "cum": 0.0, "max_leverage": 125}
 
-    def max_notional(self, leverage: float) -> float:
-        """Largest position Binance accepts at this leverage setting: the cap of the last tier that still allows it
+    def max_notional(self, leverage: float, price: float | None = None) -> float:
+        """Largest position the exchange accepts at this leverage setting: the cap of the last tier that still allows it
         (0 when even the first tier does not; unlimited without bracket data)."""
         if not self.brackets:
             return math.inf
-        return max((b["cap"] for b in self.brackets if b["max_leverage"] >= leverage), default=0.0)
+        return max((self._cap(b, price) for b in self.brackets if b["max_leverage"] >= leverage), default=0.0)
+
+    def liquidation_loss(self, notional: float, rate: float, amount: float, cost: float) -> float:
+        """What a liquidation takes besides the price move: the rest of the maintenance margin, or only `cost` (fee and
+        slippage per unit of notional) where the exchange closes the position in its book."""
+        left = max(rate * notional - amount, 0.0)
+        return min(left, notional * cost) if self.liq_to_book else left
 
 
 def liquidation_price(qty: float, wallet: float, rate: float, amount: float) -> float:
@@ -121,8 +133,7 @@ class _Book:
         self.mm = (0.0, 0.0)  # (rate, amount) of its maintenance margin bracket
         self.fees = self.slippage = self.notional = self.funding = self.liq_loss = 0.0
         self.liquidations = self.capped = self.rejected = 0
-        self.min_max_leverage = math.inf  # lowest leverage cap Binance would have allowed for the wanted sizes
-        self.limit = market.max_notional(leverage)
+        self.min_max_leverage = math.inf  # lowest leverage cap the exchange would have allowed for the wanted sizes
         self.trades: list[Trade] = []
         self.open: Trade | None = None
 
@@ -152,7 +163,7 @@ class _Book:
         if not self.qty:
             self.liq = None
             return
-        b = self.market.bracket(abs(self.qty) * price)
+        b = self.market.bracket(abs(self.qty) * price, price)
         self.mm = b["mmr"], b["cum"]
         self.liq = liquidation_price(self.qty, self.iso_wallet if self.isolated else self.cash, *self.mm)
 
@@ -178,13 +189,14 @@ class _Book:
         if eq <= 0:
             return
         notional = abs(w) * eq
-        if notional > self.limit:  # Binance refuses positions above the tier limit of the leverage setting
-            self.min_max_leverage = min(self.min_max_leverage, self.market.bracket(notional)["max_leverage"])
-            if self.limit <= 0:
+        limit = self.market.max_notional(self.leverage, price)
+        if notional > limit:  # the exchange refuses positions above the tier limit of the leverage setting
+            self.min_max_leverage = min(self.min_max_leverage, self.market.bracket(notional, price)["max_leverage"])
+            if limit <= 0:
                 self.rejected += 1
                 return
             self.capped += 1
-            notional = self.limit
+            notional = limit
         qty = math.copysign(notional, w) / price
         if self.open is None:
             self.open = Trade(1 if w > 0 else -1, i, ts, 0.0, eq)
@@ -209,7 +221,7 @@ class _Book:
             return False
         px = self.liq
         rate, amount = self.mm
-        lost = max(rate * abs(self.qty) * px - amount, 0.0)  # what is left of the margin: the clearance fee
+        lost = self.market.liquidation_loss(abs(self.qty) * px, rate, amount, self.fee + self.slip)
         self.cash += self.qty * px - lost
         self.qty = 0.0
         self.liq = None

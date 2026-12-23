@@ -5,7 +5,7 @@
 const LWC = window.LightweightCharts;
 const $ = (id) => document.getElementById(id);
 const STORE = 'pradolab-ui-v1';
-const FIELDS = ['exchange', 'symbol', 'start', 'end', 'kind', 'size_mode', 'size', 'strategy', 'side', 'fee_bps',
+const FIELDS = ['exchange', 'symbol', 'start', 'end', 'kind', 'size_mode', 'size', 'strategy', 'side', 'venue', 'fee_bps',
   'slippage_bps', 'execution', 'leverage', 'margin', 'size_pct'];
 const UNITS = { time: 'seconds', tick: 'trades', volume: 'base qty', dollar: 'USDT', tick_run: 'trades (E0[T])',
   volume_run: 'trades (E0[T])', dollar_run: 'trades (E0[T])', tick_imbalance: 'trades (E0[T])',
@@ -139,6 +139,7 @@ function request(withStrategy) {
     $('params').querySelectorAll('input').forEach((i) => { params[i.dataset.param] = i.value; });
     Object.assign(req, {
       strategy: $('strategy').value, params, side: $('side').value, execution: $('execution').value,
+      venue: $('venue').value,
       fee_bps: Number($('fee_bps').value), slippage_bps: Number($('slippage_bps').value), leverage: Number($('leverage').value),
       margin: $('margin').value, size_pct: Number($('size_pct').value), funding: $('funding').checked,
     });
@@ -372,12 +373,13 @@ function dataNotes(m) {
   if (!m.mark_data) notes.push('No mark prices: liquidations are checked on trade prices, which wick further.');
   if (!m.bracket_data) notes.push('No margin brackets: a 2.5% maintenance rate is assumed.');
   if (m.orders_capped || m.orders_rejected) {
-    notes.push(`Binance's position limit for ${m.leverage}×: ${m.orders_capped} entr${m.orders_capped === 1 ? 'y was' : 'ies were'} cut `
+    notes.push(`${META.venues[$('venue').value].label}'s position limit for ${m.leverage}×: ${m.orders_capped} entr${m.orders_capped === 1 ? 'y was' : 'ies were'} cut `
       + `and ${m.orders_rejected} refused (the wanted size allows at most ${m.max_leverage_allowed}×).`);
   }
   if (m.ruined) notes.push('The account was wiped out.');
   if (notes.length && (!m.funding_data || !m.mark_data || !m.bracket_data)) {
-    notes.push('Fetch the data with: python -m pradolab.record futures --root <root>');
+    notes.push('Fetch the data with: python -m pradolab.record futures --root <root>'
+      + ($('venue').value === 'binance_futures' ? '' : ` --exchange ${$('venue').value} --symbols ${$('symbol').value}`));
   }
   return notes.length ? ` ${notes.join(' ')}` : '';
 }
@@ -443,6 +445,7 @@ async function runScan() {
     setStatus(`${i.symbols} symbols · ${i.trades.toLocaleString('en-US')} aggTrades in ${i.hours} h · bars `
       + `${i.cached ? 'cached' : `${i.seconds} s`} · backtests ${i.backtest_seconds} s`
       + (scanData.skipped.length ? ` · ${scanData.skipped.length} symbol(s) with < 50 bars skipped` : '')
+      + (scanData.info.not_listed ? ` · ${scanData.info.not_listed} symbol(s) not on ${META.venues[$('venue').value].label} left out` : '')
       + ' · click a row to chart it');
   } catch (e) {
     setStatus(e.message, true);
@@ -542,6 +545,7 @@ async function init() {
   setOptions($('side'), META.sides, SIDE_LABELS);
   setOptions($('execution'), META.executions, EXEC_LABELS);
   setOptions($('margin'), META.margins);
+  setOptions($('venue'), Object.keys(META.venues), Object.fromEntries(Object.entries(META.venues).map(([k, v]) => [k, v.label])));
   if (saved.funding === false) $('funding').checked = false;
   const families = [...new Set(META.strategies.map((s) => s.family))];
   $('strategy').innerHTML = families.map((f) => `<optgroup label="${esc(f)}">${META.strategies.filter((s) => s.family === f)
@@ -575,6 +579,7 @@ async function init() {
     onSize();
   });
   $('strategy').addEventListener('change', () => { renderParams(); saveForm(); });
+  $('venue').addEventListener('change', () => { $('fee_bps').value = META.venues[$('venue').value].taker_bps; saveForm(); });
   $('defaults').addEventListener('click', () => { delete paramValues[$('strategy').value]; renderParams(); saveForm(); });
   $('show').addEventListener('click', () => run(false));
   $('scan_all').addEventListener('click', runScan);

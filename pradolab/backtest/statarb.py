@@ -549,6 +549,7 @@ def fill_prices(panel, max_delay_ms: float) -> np.ndarray:
 def main():
     from ..replay.__main__ import parse_ts
     from .__main__ import fmt
+    from .. import venues
     from .market import load_markets
     p = argparse.ArgumentParser(prog="pradolab.backtest.statarb")
     p.add_argument("which", nargs="?", default="all", choices=("all", "pairs", "pca"))
@@ -563,7 +564,7 @@ def main():
                    help="seconds: a fill is the first trade after the decision's close if it comes this soon")
     p.add_argument("--formation-days", type=float, default=2.0)
     p.add_argument("--trading-days", type=float, default=1.0)
-    p.add_argument("--fee-bps", type=float, default=5.0)
+    venues.add_args(p)
     p.add_argument("--slippage-bps", type=float, default=1.0)
     p.add_argument("--leverage", type=float, default=1.0)
     p.add_argument("--margin", default="cross", choices=MARGINS)
@@ -573,19 +574,21 @@ def main():
     p.add_argument("--out", help="result folder (default ROOT/statarb/run-START-END-WHICH)")
     p.add_argument("--cpcv", help="N,k: CPCV of picking the best trial on the training rows (overfit.cpcv_select), e.g. 9,2")
     args = p.parse_args()
+    args.fee_bps = venues.taker_bps(args.exchange, args.venue) if args.fee_bps is None else args.fee_bps
     sys.stdout.reconfigure(errors="replace")
 
     start, end = parse_ts(args.start), parse_ts(args.end)
     start -= start % DAY_MS
     panel = load_days(args.root, args.exchange, start, end, args.top, args.bars_per_day,
                       os.path.join(args.root, "statarb", "panel")).every(args.every)
+    panel = panel.without(venues.unlisted(args.root, args.exchange, args.venue, panel.symbols))
     t, symbols, price = panel.t_close, panel.symbols, panel.price
     fill = fill_prices(panel, args.max_fill_delay * 1000)
     late = np.isnan(fill[np.isfinite(price)]).mean() * 100
     print(f"{len(t):,} bars x {len(symbols)} symbols ({len(t) / ((t[-1] - t[0]) / DAY_MS):,.0f} per day), "
           f"{int(panel.gap.sum())} gap row(s); no fill within {args.max_fill_delay:g} s and before the next close on "
           f"{late:.2f}% of priced cells")
-    markets = load_markets(args.root, args.exchange, symbols, int(t[0]), int(t[-1]), funding=not args.no_funding)
+    markets = load_markets(args.root, args.exchange, symbols, int(t[0]), int(t[-1]), not args.no_funding, args.venue)
     t0 = time.perf_counter()
     rep = run_trials(t, symbols, price, returns=panel.returns, fill_price=fill,
                      formation_days=args.formation_days, trading_days=args.trading_days,
