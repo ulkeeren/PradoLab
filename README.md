@@ -902,6 +902,11 @@ after the release, in basis points per usual miss. A round trip costs about 14.
   60 seconds it does as well without the number (0.35).
 - Over these 14 trials alone the SPA p-value is 10%: not proof, and all of it assumes a source that answers in 5 seconds.
 
+- A long and a short opened a minute before the release, one of them closed at the news (12 variants, not in the lab's
+  count): closing the wrong leg by the number earns what entering one side at that moment earns, minus about 14 bp for
+  opening the pair (25 seconds late: -12 bp a trade). Resting stops of 10 to 40 bp instead, which need no reading, lose 25
+  to 34 bp; at 10 bp both are hit within five minutes in 54% of the releases.
+
 **How fast the sources are** (`pradolab/macro/live.py`; every answer is logged in `ROOT/macro/readings.jsonl`). First live
 measurement, PCE and GDP on 2026-12-23: bea.gov 25 and 32 seconds (it is overloaded in that minute), news desks on Bluesky 35
 seconds to 4 minutes, FRED 13 minutes. That is too late for the table above. CPI and payrolls, the releases that move the
