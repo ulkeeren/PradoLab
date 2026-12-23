@@ -16,6 +16,8 @@ NaN means "no trade, let yesterday's book drift". `evaluate` turns weights into 
 - funding: a weight w pays w x the day's summed rates (a short receives them);
 - symbols outside the universe get weight 0 (a dropped or delisted symbol is closed);
 - on a data hole day (`panel.hole`) nothing trades: the book drifts and the move lands on the next day.
+A strategy that does not trade once a day may return what `evaluate` returns instead of weights (xs/intraday.py); it
+finds the first row and the costs in ctx["start"] and ctx["cost"].
 `run_trials` evaluates a list of (family, params, strategy) and adds the repo's overfitting checks: the Deflated
 Sharpe over every trial, PBO, CPCV of "pick the best parameters on the training rows" per family and overall, and
 the bootstrap tests of `backtest/reality.py` (White's Reality Check, Hansen's SPA, Romano & Wolf's survivors).
@@ -241,9 +243,11 @@ def run_trials(p, specs, *, start: int, ctx: dict | None = None, cpcv_groups: in
     training rows (`embargo` rows dropped after each test group: holdings overlap a few days), and after costs the
     Reality Check, the SPA and each trial's adjusted p-value `p_adj`, against a benchmark of zero."""
     ctx = context(p) if ctx is None else ctx
+    ctx.update(start=start, cost=cost)
     trials, nets, befores = [], [], []
     for family, params, fn in specs:
-        res = evaluate(p, fn(p, ctx, **params), start=start, R=ctx["R"], **cost)
+        res = fn(p, ctx, **params)
+        res = res if isinstance(res, dict) else evaluate(p, res, start=start, R=ctx["R"], **cost)
         trials.append({"family": family, "params": params, **res["metrics"], "yearly": yearly(res["day"], res["net"])})
         nets.append(res["net"])
         befores.append(res["before_costs"])
