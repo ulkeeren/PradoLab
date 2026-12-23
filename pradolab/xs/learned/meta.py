@@ -7,8 +7,8 @@
   and one-day reversal inside sectors.
 - A bet: every day a rule holds a coin is one bet on its side, open until the rule leaves or turns, at most `h` days
   (the vertical barrier): 7 for the trend rules, 1 for the reversal, whose book is new every day. One bet per trade, as
-  in the book, would leave a few hundred rows a year. Bets of one coin overlap up to 7 days: `walk_forward` drops the
-  last `h` rows before a refit. Every row overlaps about as much as the next, so uniqueness weights (AFML ch. 4) would
+  in the book, would leave the Turtles under a hundred rows a year. Bets of one coin overlap up to 7 days:
+  `walk_forward` drops the last `h` rows before a refit. Every row overlaps about as much as the next, so uniqueness weights (AFML ch. 4) would
   change nothing.
 - Label: 1 if the bet earns more than its funding and a round trip of costs. A trend rule loses more often than it wins
   and lives on the size of its wins, so counting wins would veto good bets. Each row therefore weighs its |profit| in
@@ -52,9 +52,16 @@ def held(p, ctx, w) -> np.ndarray:
     return out
 
 
+def volatility(ctx, h: int) -> np.ndarray:
+    """[T x N] each coin's volatility over `h` days, from the yearly one that `strategies.tsmom` keeps in ctx."""
+    if ("vol", 60.0) not in ctx:
+        ctx["vol", 60.0] = ewma_vol(ctx["r"])
+    return ctx["vol", 60.0] * np.sqrt(h / lab.YEAR)
+
+
 def bets(p, ctx, primary: str) -> dict:
     """[T x N] arrays, one bet per cell with `on`: the rule's `book` and `side`, `age` = rows since it took this side,
-    `rows` = how long the bet stays open, `y` = its profit after costs and funding over the coin's volatility in `h` days."""
+    `rows` = how long the bet stays open, `y` = its profit after costs and funding over the coin's `volatility`."""
     key = ("bets", primary)
     if key not in ctx:
         rule, h = PRIMARY[primary]
@@ -67,11 +74,9 @@ def bets(p, ctx, primary: str) -> dict:
         gain = np.full(side.shape, np.nan)
         for k in range(1, h + 1):
             gain = np.where(rows == k, core.outcome(p, k), gain)
-        if ("vol", 60.0) not in ctx:  # the one strategies.tsmom keeps
-            ctx["vol", 60.0] = ewma_vol(ctx["r"])
         cost = ctx.get("cost") or {"fee_bps": 5.0, "slippage_bps": 2.0}
         with np.errstate(divide="ignore", invalid="ignore"):
-            y = (side * gain - 2 * sum(cost.values()) / 1e4) / (ctx["vol", 60.0] * np.sqrt(h / lab.YEAR))
+            y = (side * gain - 2 * sum(cost.values()) / 1e4) / volatility(ctx, h)
         ctx[key] = {"book": book, "side": side, "age": age, "rows": rows, "h": h, "on": (side != 0) & ~p.hole[:, None],
                     "y": np.where(np.isfinite(y), y, np.nan)}
     return ctx[key]
@@ -145,9 +150,9 @@ GRID = [("meta", {"primary": r, "model": m, "use": "size"}, meta) for r in PRIMA
 
 
 def table(p, ctx, start: int, **cost) -> list[dict]:
-    """Per trial from row `start`: the metrics of the book (`meta`), of its rule alone (`rule`) and of the rule scaled down
-    to the book's average gross (`same_gross`); and how good p is on the bets: `won`, the share of them that made money,
-    AUC (one row one vote, and by money), and the log loss by money next to the one of `base_rate`."""
+    """Per trial from row `start`: the metrics of the book (`meta`), of its rule alone (`rule`) and of the rule scaled
+    down to the book's average gross (`same_gross`); and how good p is on the bets: `won`, the share of them that made
+    money, AUC (one row one vote, and by money), and the log loss by money next to the one of `base_rate`."""
     from sklearn.metrics import log_loss, roc_auc_score
     run = lambda w: lab.evaluate(p, w, start=start, R=ctx["R"], **cost)["metrics"]  # noqa: E731
     out = []
@@ -161,6 +166,7 @@ def table(p, ctx, start: int, **cost) -> list[dict]:
         same *= m["gross"] / run(same)["gross"]
         out.append({**params, "meta": m, "rule": run(PRIMARY[name][0](p, ctx)), "same_gross": run(same),
                     "bets": len(y), "won": y.mean(), "auc": roc_auc_score(y, q[ok]),
-                    "auc_money": roc_auc_score(y, q[ok], sample_weight=w), "log_loss": log_loss(y, q[ok], sample_weight=w),
+                    "auc_money": roc_auc_score(y, q[ok], sample_weight=w),
+                    "log_loss": log_loss(y, q[ok], sample_weight=w),
                     "log_loss_base": log_loss(y, base[ok], sample_weight=w)})
     return out

@@ -20,13 +20,13 @@ import math
 
 import numpy as np
 
-from .. import classics, lab, strategies
+from .. import classics, strategies
 from ..classics.alphas import ic
 from ..classics.alphas import rank as xs_rank
 from ..classics.factors import _mean
 from ..classics.indicators import _book
 from . import core
-from .meta import held
+from .meta import held, volatility
 
 H = 7
 RULES = ("tsmom", "ewmac", "turtle", "supertrend", "ichimoku", "golden_cross",  # trend
@@ -53,9 +53,8 @@ def target(p, ctx, book: str) -> np.ndarray:
     y = core.outcome(p, H)
     if book == "cross":
         return xs_rank(y, p.universe) - 0.5
-    _book(p, ctx, y)  # fills ctx["vol", 60.0]
     with np.errstate(divide="ignore", invalid="ignore"):
-        y = np.clip(y / (ctx["vol", 60.0] * np.sqrt(H / lab.YEAR)), -3, 3)
+        y = np.clip(y / volatility(ctx, H), -3, 3)
     return np.where(p.universe, y, np.nan)
 
 
