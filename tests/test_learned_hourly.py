@@ -50,7 +50,7 @@ def test_a_row_holds_what_ended_by_the_hour_and_its_fill_five_minutes_later(tmp_
     ts = D0 + np.arange(2 * 1440) * MIN
     close, high, low = np.full(len(ts), 100.0), np.full(len(ts), 100.0), np.full(len(ts), 100.0)
     h = 8 * 60  # minute index of 08:00
-    close[h - 1], close[h + 4], close[h + 5] = 101, 105, 999  # the candle of 07:59 ends at 08:00, that of 08:04 at 08:05
+    close[h - 1], close[h + 4], close[h + 5] = 101, 105, 999  # the candle of 07:59 ends at 08:00
     high[h - 60], high[h], low[h - 1], low[h - 61] = 110, 120, 90, 80  # 07:00 to 07:59 belong to the row
     store_marks(tmp_path, "BTCUSDT", ts, close, high, low)
     futures.store_funding(tmp_path, EXCHANGE, [("BTCUSDT", D0 + 8 * HOUR + 3, 0.01, 100.0)])
@@ -95,7 +95,9 @@ def test_price_features_by_hand():
     close = np.full((n, 1), 100.0)
     close[-1] = 104
     bars = {"high": close * 1.02, "low": close / 1.02, "var": np.full((n, 1), 1e-4)}
-    P = grid_panel(close, funding=np.full((n, 1), 1e-5))
+    funding = np.full((n, 1), 1e-5)
+    funding[-1] = 9  # paid after the decision
+    P = grid_panel(close, funding=funding)
     sigma = hourly.volatility(bars, 1)
     assert sigma[-1, 0] == pytest.approx(0.01)
     f = {k: v[-1, 0] for k, v in hourly.price_features(P, bars, sigma, 1)}
@@ -105,6 +107,13 @@ def test_price_features_by_hand():
     assert f["place_24"] == pytest.approx((wide - math.log(1.02)) / wide)
     assert f["ma_24"] == pytest.approx(move * 23 / 24 / 0.01 / math.sqrt(24))
     assert (f["vol_1"], f["vol_24"], f["funding_24"]) == pytest.approx((0, 0, 24e-5), abs=1e-12)
+
+
+def test_an_outcome_that_begins_or_ends_in_a_hole_is_not_learned():
+    ctx, one = {}, np.ones((10, 2))
+    P = grid_panel(one, hole=np.arange(10) == 5)
+    hourly.forecast(ctx, ("x",), P, one[:, :, None], one, one > 0, 2, None)
+    assert np.flatnonzero(np.isnan(ctx["hourly", "x"][1][:, 0])).tolist() == [3, 5, 8, 9]
 
 
 # --- the trade rules ------------------------------------------------------------------------------------------------
@@ -194,7 +203,7 @@ def world(root, days=None):
     c = np.column_stack(marks)
     close = np.vstack([np.full(len(NAMES), 100.0), c[np.arange(1, DAYS) * 1440 - 1]])
     fill, uni = c[np.arange(DAYS) * 1440 + 59], np.ones(close.shape, bool)
-    uni[45:55, 3], uni[60:, 5] = False, False
+    uni[45:55, 3], uni[CUT:, 5] = False, False
     hole = np.isin(np.arange(DAYS), (50, 51))
     parts = close, fill, uni | True, np.zeros(close.shape), uni & ~hole[:, None], hole
     p = DailyPanel(day[:days], NAMES, ["A"] * len(NAMES), *(x[:days] for x in parts), {"lag_min": 60})
