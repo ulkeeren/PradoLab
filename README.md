@@ -155,7 +155,7 @@ python -m pradolab.backtest --root E:\tgdata --symbol all --strategy ema_cross  
   (mean reversion). A strategy returns a target position per bar; tests re-run each one on truncated bars to prove it
   never looks ahead.
 - `pradolab/backtest/engine.py` – fills a signal at the next bar's open, fee and slippage per fill, flips as two trades,
-  funding at every settlement, liquidation at Binance's maintenance margin (cross or isolated, on the mark price),
+  funding at every settlement, liquidation at the exchange's maintenance margin (cross or isolated, on the mark price),
   position limits of the leverage tier. `scan.py` runs one strategy on every symbol.
 - Bar size is an explicit threshold or a bars-per-day target; the target is derived from the selected range itself
   (mild look-ahead), use a threshold when that matters.
@@ -172,6 +172,31 @@ python -m pradolab.backtest --root E:\tgdata --symbol all --strategy ema_cross -
 
 Without that data funding is left out, liquidations are checked on trade prices with a 2.5% maintenance rate, and
 the output says so. "Before costs" in the results adds fees, slippage, funding and liquidation losses back.
+
+### Rules of Bybit, OKX and Hyperliquid (`pradolab/venues.py`, TG-63)
+
+`--venue` (in the UI: "Rules of") asks what a strategy would have made at another exchange: prices stay Binance's, while the
+taker fee, funding settlements, margin tiers, position limits and the liquidation rule are the other exchange's.
+
+```bash
+python -m pradolab.record futures --root E:\tgdata --exchange bybit_futures --symbols BTCUSDT,ETHUSDT --start 2021-01-01
+python -m pradolab.backtest --root E:\tgdata --symbol BTCUSDT --strategy ema_cross --leverage 10 --venue bybit_futures
+python -m pradolab.backtest.multileg ... --venue okx_futures      # also hrp and statarb
+```
+
+| | Taker / maker, bps | Funding | Margin tiers | At a liquidation |
+|---|---|---|---|---|
+| Binance | 5 / 2 | 1, 4 or 8 h | in USDT | the rest of the maintenance margin is lost |
+| Bybit | 5.5 / 2 | 1 to 8 h, public back to 2020 | in USDT, closing fee added | same |
+| OKX | 5 / 2 | 1 to 8 h, public for 3 months only | in contracts, the rate holds for the whole position, closing fee added | same |
+| Hyperliquid | 4.5 / 1.5 | every hour | in USDC, half the initial margin | closed in its book, the rest stays with the trader |
+
+- The first command stores the tiers of every contract and the funding of the given symbols. A range that the funding does not
+  cover (OKX beyond three months, a coin listed later) runs without funding, and the output says so.
+- Contracts are matched by ticker (`1000PEPEUSDT` = `kPEPE` = `PEPE-USDT-SWAP` x 1000). A live price comparison found a few tickers
+  that mean something else on each side (ON, CAT, BB, QNT, JD, OPENAI); they are left out, like coins the exchange does not list.
+- Not modelled: the price gap between exchanges (median 5 bps on 2026-12-23), Hyperliquid's liquidator vault, volume discounts.
+- `tests/test_venues.py` holds the exchanges' own examples, such as OKX's liquidation price of 51,226.5.
 
 ### Multi-leg backtests (pairs, baskets)
 
@@ -756,6 +781,18 @@ Romano and Wolf's survivors, Lo's standard error of a Sharpe ratio), which the r
 - Not tested: trading the surprise of a release (no licensed consensus history, TG-57) and unscheduled headlines (the news
   archive is too short).
 
+### Smart money concepts (`pradolab/xs/classics/smc.py`, TG-62)
+
+Five trials on daily candles bring the count to 95: market structure (break of structure, swings of 50 and 5 days), order
+block, fair value gap and liquidity sweep, with the usual indicators' default lengths. A swing counts only once
+its later days have closed.
+- Sharpe after costs: 0.10 (structure 50), 0.37 (structure 5), 0.14 (order block), 0.21 (fair value gap), −0.45 (sweep), each
+  +/- 0.38. The best four are trend following under another name: structure 5, order block and gap correlate 0.71 to 0.93
+  with 30-day trend and Supertrend.
+- Drawing the swing on the day it happened instead of the day it was known (repainting) lifts structure 5 from 0.37 to 0.85.
+- Gaps do get filled: 84.0% of them, against 83.1% on a random walk. After a sweep the price tends to go on, not turn.
+- With 95 trials the SPA p-value of the best rule overall is 17.2%, PBO 36.9%; no trial survives at 5%.
+
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
 Three of these strategies trade around the clock on paper, each on its own account of 10,000 USDT:
@@ -1017,7 +1054,7 @@ Real data (Dec 2026, after costs, xgboost, pt = sl = 1):
 ## Paper trading
 
 A local mock of Binance USDT-M futures: orders over a local HTTP API (Binance REST paths and field names, so a testnet
-client can replace it later), filled against live public market data. No API key; nothing goes to Binance but public
+client can replace it later), filled against live public market data. No API key; nothing goes to an exchange but public
 websocket subscriptions, and only for symbols with open orders or positions.
 
 ```bash
@@ -1029,7 +1066,13 @@ python -m pradolab.paper orders [--all] | positions | account | fills [--symbol 
 python -m pradolab.paper cancel BTCUSDT 7
 python -m pradolab.paper leverage BTCUSDT 10                           # default 20x
 python -m pradolab.paper margin BTCUSDT isolated                       # or cross (default); only while flat
+python -m pradolab.paper serve --root E:\tgdata --exchange bybit_futures --port 8061   # or okx_futures, hyperliquid_futures
 ```
+
+- One server is one account at one exchange (`pradolab/paper/feeds.py`): its live book, trades, mark price and funding, its fees and
+  margin tiers, state in `<root>/paper/<exchange>/`. Symbols keep Binance's spelling everywhere, and so do the order types: an
+  exchange's own ones are not imitated. It needs the tiers from `record futures --exchange ...` first. Hyperliquid shows 5
+  levels a side at 0.5 s, so larger market orders are refused there.
 
 - Market orders walk the live `depth20@100ms` book: the fill price is the VWAP of the levels taken, `slippage` is that
   against the best price at arrival (USDT). An order larger than the 20 visible levels is **rejected whole**: we cannot
