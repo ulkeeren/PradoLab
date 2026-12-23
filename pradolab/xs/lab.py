@@ -236,12 +236,8 @@ def yearly(day, net) -> dict[str, float]:
     return out
 
 
-def run_trials(p, specs, *, start: int, ctx: dict | None = None, cpcv_groups: int = 6, cpcv_test: int = 2,
-               embargo: int = 7, **cost) -> dict:
-    """Evaluate every (family, params, strategy) in `specs` from row `start`, then the overfitting checks:
-    DSR over all trials (after costs and before), PBO, per family and overall the CPCV of picking the best Sharpe on
-    training rows (`embargo` rows dropped after each test group: holdings overlap a few days), and after costs the
-    Reality Check, the SPA and each trial's adjusted p-value `p_adj`, against a benchmark of zero."""
+def run_trials(p, specs, *, start: int, ctx: dict | None = None, **cost) -> dict:
+    """Evaluate every (family, params, strategy) in `specs` from row `start`, then the overfitting `checks`."""
     ctx = context(p) if ctx is None else ctx
     ctx.update(start=start, cost=cost)
     trials, nets, befores = [], [], []
@@ -251,7 +247,14 @@ def run_trials(p, specs, *, start: int, ctx: dict | None = None, cpcv_groups: in
         trials.append({"family": family, "params": params, **res["metrics"], "yearly": yearly(res["day"], res["net"])})
         nets.append(res["net"])
         befores.append(res["before_costs"])
-    net, before = np.column_stack(nets), np.column_stack(befores)
+    return checks(trials, np.column_stack(nets), np.column_stack(befores), p.day[start:len(p.day) - 1])
+
+
+def checks(trials: list[dict], net, before, day, cpcv_groups: int = 6, cpcv_test: int = 2, embargo: int = 7) -> dict:
+    """The report over `trials`, whose daily returns are the columns of `net` and `before` (costs): DSR over all trials
+    (after costs and before), PBO, per family and overall the CPCV of picking the best Sharpe on training rows
+    (`embargo` rows dropped after each test group: holdings overlap a few days), and after costs the Reality Check, the
+    SPA and each trial's adjusted p-value `p_adj`, against a benchmark of zero."""
     for m, d, db in zip(trials, deflate_all(net), deflate_all(before)):
         m["dsr"], m["dsr_before_costs"] = float(d), float(db)
     real = reality_check(net)
@@ -266,5 +269,5 @@ def run_trials(p, specs, *, start: int, ctx: dict | None = None, cpcv_groups: in
         cv[name] = {"path_sharpes": sharpes.tolist(), "median_sharpe": float(np.median(sharpes)),
                     "share_positive": float(np.mean(sharpes > 0)),
                     "picks": [trials[cols[k]]["params"] for k in res["picks"]]}
-    return {"trials": trials, "net": net, "before_costs": before, "day": p.day[start:len(p.day) - 1],
+    return {"trials": trials, "net": net, "before_costs": before, "day": day,
             "pbo": pbo(net), "pbo_before_costs": pbo(before), "cpcv": cv, "reality": real}

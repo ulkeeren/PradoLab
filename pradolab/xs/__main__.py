@@ -1,7 +1,8 @@
 """python -m pradolab.xs panel --root E:\\tgdata [--start 2020-01-01] [--end 2026-12-15] [--top 50]
 python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-bps 5] [--slippage-bps 2]
-python -m pradolab.xs classics --root E:\\tgdata [--only trend,indicators,sessions,news,release] [--out DIR]
+python -m pradolab.xs classics --root E:\\tgdata [--only trend,sessions,news,fomc,positioning,release] [--out DIR]
 python -m pradolab.xs learned --root E:\\tgdata [--only rank,meta] [--out DIR]
+python -m pradolab.xs joint RUN_DIR [RUN_DIR ...] --out DIR
 python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
 python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:\\tgdata\\logs\\paper-books.log]
 
@@ -9,12 +10,14 @@ python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:
 per sector, and the universe symbols the sector map does not list yet. `strategies` runs every trend and
 mean-reversion trial (strategies.GRID) from `--since`, with the benchmarks and the overfitting checks, and saves
 the report under ROOT/xs/runs/. `classics` does it for the textbook strategies of well-known authors (classics/) and
-the 1-minute clock and news strategies (intraday.GRIDS: sessions, news) and the rules on what a release said
-(release.py; needs `python -m pradolab.macro.expect` once) on top of those trials, so the overfitting checks count them
-all; `--only` runs some modules alone. `learned` adds the gradient boosting strategies (learned/) to all of those; it
-needs the environment of requirements-ml.txt. `alloc` does the same for the long-only allocation rules (alloc.GRID) and
-adds each rule's mean weight and risk share per sector. `books` trades three of the strategies on paper accounts, live
-(pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no sector).
+the 1-minute clock and news strategies (intraday.GRIDS: sessions, news), the Fed cycle (fomc), the open interest rules
+(positioning.py) and the rules on what a release said (release.py; needs `python -m pradolab.macro.expect` once) on top
+of those trials, so the overfitting checks count them all; `--only` runs some modules alone. `learned` adds the gradient
+boosting strategies (learned/) to all of those; it needs the environment of requirements-ml.txt and, for its context
+trials, the files of outside.py. All of it in one process takes hours and most of 16 GB: run the modules apart with
+`--only` and let `joint` count their saved trials together. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds each
+rule's mean weight and risk share per sector. `books` trades three of the strategies and the releases on paper accounts,
+live (pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no sector).
 Runs at Windows' idle CPU and lowest disk priority: the recorder shares both.
 """
 import argparse
@@ -27,8 +30,9 @@ from collections import Counter
 import numpy as np
 
 from ..control import background
-from . import intraday, lab, ohlcv, release
+from . import intraday, lab, ohlcv, positioning, release
 from . import sectors as sec
+from .classics import calendar
 from .panel import DailyPanel, build
 
 
@@ -164,7 +168,13 @@ def run(args, specs, bench_weights, name: str, candles: bool = False):
     if candles:
         ctx["ohlcv"] = ohlcv.load(args.root, p, progress=_progress)
         ctx["intraday"] = intraday.load(args.root, p)
+        ctx["fomc"] = calendar.fomc_days(args.root)
+        ctx["metrics"] = positioning.load(args.root, p)
         ctx["root"] = args.root  # release.py reads its trades only when one of its trials runs
+        if name == "learned":
+            from . import outside
+            from .learned import sessions
+            ctx["outside"], ctx["sessions"] = outside.load(args.root), sessions.load(args.root, p)
     rep = lab.run_trials(p, specs, start=start, ctx=ctx, **cost)
     bench, bench_net = {}, {}
     for k, w in bench_weights(p, ctx).items():
@@ -175,6 +185,27 @@ def run(args, specs, bench_weights, name: str, candles: bool = False):
     out = args.out or os.path.join(args.root, "xs", "runs", f"{name}-{args.since}-{args.end}")
     save(rep, bench, bench_net, out, args)
     return out, rep, ctx
+
+
+def joint(folders: list[str], out: str):
+    """The overfitting checks over the trials of several saved runs together; a trial that is in two counts once."""
+    trials, columns, day = {}, {}, None
+    for folder in folders:
+        with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+        z = np.load(os.path.join(folder, "returns.npz"))
+        same = {k: doc["args"][k] for k in ("since", "end", "top", "fee_bps", "slippage_bps")}
+        if day is None:
+            day, first = z["day"], same
+        if not np.array_equal(day, z["day"]) or same != first:
+            raise SystemExit(f"{folder} covers other days or costs: {same}, not {first}")
+        for m, net, before in zip(doc["trials"], z["net"].T, z["before_costs"].T):
+            if label(m) not in trials:
+                trials[label(m)], columns[label(m)] = m, (net, before)
+    net, before = (np.column_stack(c) for c in zip(*columns.values()))
+    rep = lab.checks(list(trials.values()), net, before, day)
+    print_report(rep, {})
+    save(rep, {}, {}, out, argparse.Namespace(runs=folders, **first))
 
 
 def alloc_sectors(out: str, rep: dict, ctx: dict):
@@ -198,11 +229,14 @@ def main():
     add_run_args(sub.add_parser("strategies", help="trend and mean-reversion trials with the overfitting checks"))
     add_run_args(sub.add_parser("alloc", help="long-only allocation rules (sector tree, HRP, NCO, ...) compared"))
     for name, what, where in (("classics", "textbook strategies of well-known authors",
-                               "classics, or sessions, news, release"),
+                               "classics, or sessions, news, fomc, positioning, release"),
                               ("learned", "gradient boosting strategies", "learned")):
         c = sub.add_parser(name, help=f"{what}, with every trial counted")
         add_run_args(c)
-        c.add_argument("--only", help=f"comma-separated modules of pradolab/xs/{where}; the checks then count only these")
+        c.add_argument("--only", help=f"modules of pradolab/xs/{where}, comma-separated; only these are counted then")
+    j = sub.add_parser("joint", help="count the trials of several saved runs together in the overfitting checks")
+    j.add_argument("runs", nargs="+", help="folders written by the commands above")
+    j.add_argument("--out", required=True)
     b = sub.add_parser("books", help="paper accounts that trade the trend and mean-reversion strategies every day")
     b.add_argument("action", choices=("run", "status"))
     b.add_argument("--root", required=True)
@@ -214,13 +248,15 @@ def main():
     background()
     if args.cmd == "panel":
         coverage(get_panel(args))
+    elif args.cmd == "joint":
+        joint(args.runs, args.out)
     elif args.cmd == "strategies":
         from .strategies import GRID, benchmarks
         run(args, GRID, benchmarks, "strategies")
     elif args.cmd in ("classics", "learned"):
         from . import classics, learned
         from .strategies import GRID, benchmarks
-        clock = {**intraday.GRIDS, "release": release.GRID}
+        clock = {**intraday.GRIDS, "fomc": calendar.FOMC, "positioning": positioning.GRID, "release": release.GRID}
         textbook = lambda names: [t for n in names for t in clock.get(n) or classics.grid([n])]  # noqa: E731
         if args.only:
             specs = (textbook if args.cmd == "classics" else learned.grid)(args.only.split(","))

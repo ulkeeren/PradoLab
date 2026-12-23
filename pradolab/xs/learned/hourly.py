@@ -36,8 +36,6 @@ with missing marks; a move across such a hole lands on the first hour after it.
 shortcut: fills are the MARK price, a few basis points from the last trade on liquid perps (xs/panel.py) and more on
 small ones. Price a winner on trades before believing it.
 """
-import argparse
-
 import numpy as np
 import pyarrow.parquet as pq
 
@@ -296,18 +294,11 @@ def ranking(p, ctx, root, model: str):
     return P, ranked(P, z * unit)
 
 
-def data_root(ctx) -> str | None:
-    """ctx["root"], else the `--root` this program was started with: the lab does not pass the folder on."""
-    flag = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    flag.add_argument("--root")
-    return ctx.get("root") or flag.parse_known_args()[0].root
-
-
 def _trial(rule):
     """The rule as a lab strategy that evaluates itself; a market without minutes (the daily tests) stays flat."""
     def run(p, ctx, **params):
-        root = data_root(ctx)
-        if root is None and "intraday" not in ctx:
+        root = ctx.get("root")
+        if root is None:
             return lab.evaluate(p, np.zeros(p.close.shape), start=ctx.get("start", 0))
         return book(p, ctx, *rule(p, ctx, root, **params))
     return run

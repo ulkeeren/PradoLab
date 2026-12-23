@@ -793,6 +793,51 @@ its later days have closed.
 - Gaps do get filled: 84.0% of them, against 83.1% on a random walk. After a sweep the price tends to go on, not turn.
 - With 95 trials the SPA p-value of the best rule overall is 17.2%, PBO 36.9%; no trial survives at 5%.
 
+### Strategy catalogue: 69 more trials (TG-66)
+
+All of them were fixed before their first run and are counted in every overfitting check of
+`python -m pradolab.xs classics`. Sharpe ratios are after costs, 2021-01-01 to 2026-12-14, each with a standard error of
+about 0.4; the 30-day trend rule makes 0.69 on the same days. **Nothing survives the count.** What the four groups showed:
+
+**Anomalies of the stock literature** (`classics/anomalies.py`, 18): refined momentum (52-week high, residual, frog in the
+pan, volatility target, crash protection, trend factor, acceleration), sector and factor momentum, lead-lag, skewness,
+downside beta, coskewness, salience and volume, rebuilt weekly.
+- Best: 0.87 (short coins whose turnover jumped), 0.69 (six-month sector momentum), 0.61 (trend factor), with drawdowns of
+  37-54%. All three are nearly uncorrelated with the 30-day trend rule; without their five best days they make 0.58, 0.38 and
+  0.34.
+- Rules that need a year of prices never held RAVE; two rules without that need were wiped out by shorting it. Part of the
+  ranking is therefore probably history length, not signal. The sector rules use a sector map written in December 2026.
+- Low skewness, salience and downside risk did not pay. Following BTC's move of the day before loses even before costs.
+
+**Calendar, events and positioning** (`classics/calendar.py`, `classics/events.py`, `positioning.py`, 18): days of the
+week, turn of the month, option expiry week, the Fed cycle; jumps, crashes, volume bursts, young listings, extreme funding;
+open interest and long/short ratios of BTC and ETH.
+- The best, 30-day trend without positions on the crowded side of funding (0.83), earns no more than plain trend; it only
+  holds less. Fading small accounts against top traders makes 0.49, all of it on BTC. Fading open interest flushes makes 0.36
+  and loses without its five best days. The open interest table of the futures books makes 0.12 and -0.48.
+- No calendar window beats the other days (all t about 1 or less). Shorting young perps lost everything in April 2026.
+
+**Structural breaks, entropy, filters and patterns** (`classics/breaks.py`, `classics/signals.py`, 17): López de Prado's
+chapters 17-18 as rules (SADF, Chow-type Dickey-Fuller, CUSUM; plug-in, Lempel-Ziv and Kontoyiannis entropy), Ehlers'
+trendline, a DFA switch, SSA, a one-sided Hodrick-Prescott trend, nearest-neighbour analogs, candlesticks, NR7 and inside
+days, Heikin-Ashi and Keltner's ten-day rule.
+- Trading the 30-day trend only in low-entropy coins makes 0.66-0.69 against 0.62 in all of them: no significant difference.
+  These three trials are copies of the trend rule (correlation 0.95).
+- SADF calls 5.6% of coin-days explosive at the 5% level, about what random walks give. Riding those regimes makes 0.29, and
+  less than zero without the five best days; fading them afterwards loses.
+- Patterns lose before costs too: engulfing and hammer -0.07, NR7 -0.62, inside days -0.88.
+- SADF, Chow, CUSUM and the entropies are plain functions `(close or returns, window) -> [T x N]`, usable as model features.
+
+**Online portfolio selection and the strategy of strategies** (`classics/online.py`, `classics/ensemble.py`, 16): six
+long-only algorithms from Li and Hoi's survey on the year's ten most traded coins; and eleven rules of this lab, one per
+family, as assets, with ten ways to split the capital monthly from their last 180 days of net returns, traded as one netted
+book.
+- Follow the leader is the best online rule (0.53, drawdown -95%). The reversal ones (Anticor, PAMR, OLMAR) make nothing; PAMR
+  turns its book over 544 times a year and pays 38% a year in fees.
+- No mix beats 30-day trend alone: equal capital makes 0.34 (-0.11 without its five best days), inverse volatility 0.13, HRP
+  -0.16. All in on the best past Sharpe lost everything in April 2026. Mixing cannot create an edge its parts do not have.
+- Netting opposite trades cuts turnover by about a fifth.
+
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
 Three of these strategies trade around the clock on paper, each on its own account of 10,000 USDT:
