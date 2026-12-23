@@ -1,4 +1,4 @@
-"""Structural breaks and entropy (pradolab/xs/classics/breaks.py) against slow versions and strings made by hand (TG-66)."""
+"""Breaks and entropy (pradolab/xs/classics/breaks.py) against slow versions and hand-made strings (TG-66)."""
 import numpy as np
 import pytest
 

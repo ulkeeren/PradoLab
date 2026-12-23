@@ -172,7 +172,7 @@ def ride(signal, close, stop, uni, days: int) -> np.ndarray:
         if signal[i] and uni[i]:
             side, left, level = signal[i], days, stop[i]
         elif left <= 0 or not uni[i] or side * (close[i] - level) < 0:
-            side = 0
+            side = left = 0
         pos[i] = side
     return pos
 
