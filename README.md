@@ -845,7 +845,8 @@ XGBoost models and, for each, the linear model it has to beat, on the same panel
 (López de Prado). Settings were fixed before the first run. They need the environment of `requirements-ml.txt`:
 
 ```bash
-python -m pradolab.xs learned --root E:\tgdata --only rank --out DIR      # rank meta stack risk regime hourly context sessions release
+python -m pradolab.xs learned --root E:\tgdata --only rank --out DIR      # rank meta stack risk regime hourly pooled context sessions release
+python -m pradolab.xs metrics --root E:\tgdata                            # positioning data of `pooled`'s coins, once
 python -m pradolab.xs joint DIR [DIR ...] --out ALL                       # counts the trials of several runs together
 ```
 
@@ -881,6 +882,8 @@ python -m pradolab.xs joint DIR [DIR ...] --out ALL                       # coun
 - Trading the opens of London and New York with a model lost 16% to 23% a year: 1.8 bp per trade before costs of 14.
 - Quantile sizing lost everything in April 2026 when RAVE rose 80-fold: a model that never saw such a move sizes for the
   ones it saw.
+- `pooled` (TG-68) asks whether the positioning result holds beyond BTC and ETH: one model over all L1, L2 and big coins,
+  8 trials, not run yet. Its data must be fetched first (`metrics` above).
 - `context` needs `ROOT/outside/` (`outside.py`: DefiLlama, FRED, Wikimedia; personal use, do not republish).
 
 ### Trading a US release (`pradolab/xs/release.py`, `newsbooks.py`, TG-67)
