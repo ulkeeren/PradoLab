@@ -1,71 +1,77 @@
-"""The cross-sectional anomalies of the stock literature, on coins: which trait of the last weeks or year ranks the next?
+"""The cross-sectional anomalies of the stock literature, on coins: which trait of the last weeks or year ranks the
+next?
 
 Refined momentum
 - `high52`: George & Hwang, "The 52-Week High and Momentum Investing" (2004). Rank on price / highest close of the last
   year; long the coins nearest to their high, short the farthest. The paper takes the top and bottom 30%.
 - `residual_momentum`: Blitz, Huij & Martens, "Residual Momentum" (2011). Momentum of the part of the return that the
-  market does not explain: the mean of r - beta x BTC from 12 months to 1 month ago, divided by its sd. The paper has three
-  factors and fits them on 36 months; we have BTC and the 11 months themselves, so the fitted constant stays in the
-  residual (without it the mean would be 0 by construction).
-- `frog_in_pan`: Da, Gurun & Warachka, "Frog in the Pan" (2014). Investors miss news that comes in small pieces, so momentum
-  is stronger after many small moves than after one jump. ID = sign(PRET) x (% down days - % up days) over the 12-1 month
-  return PRET. Winners and losers are thirds, then the half with the lowest ID of each is held (the paper: fifths twice).
+  market does not explain: the mean of r - beta x BTC from 12 months to 1 month ago, divided by its sd. The paper has
+  three factors and fits them on 36 months; we have BTC and the 11 months themselves, so the fitted constant stays in
+  the residual (without it the mean would be 0 by construction).
+- `frog_in_pan`: Da, Gurun & Warachka, "Frog in the Pan" (2014). Investors miss news that comes in small pieces, so
+  momentum is stronger after many small moves than after one jump. ID = sign(PRET) x (% down days - % up days) over the
+  12-1 month return PRET. Winners and losers are thirds, then the half with the lowest ID of each is held (the paper:
+  fifths twice).
 - `momentum_vol_target`: Barroso & Santa-Clara, "Momentum Has Its Moments" (2015). A momentum book times 12% / (its own
   realised volatility over the last six months).
 - `momentum_dynamic`: Daniel & Moskowitz, "Momentum Crashes" (2016). Momentum crashes when a market that fell a lot
-  rebounds. Weight = c x mean / variance of the momentum book: the variance is that of the last six months, the mean comes
-  from regressing its returns on I x (market variance of six months), I = 1 if the market lost over 24 months. It may turn
-  negative. Everything is fitted each week on the weeks so far (26 at least), and so is c, which gives those weeks 12%
-  volatility. The paper also uses a GJR-GARCH forecast and picks c on the full sample. Bitcoin's first 24 months in the
-  panel end in 2022: until then I = 0.
+  rebounds. Weight = c x mean / variance of the momentum book: the variance is that of the last six months, the mean
+  comes from regressing its returns on I x (market variance of six months), I = 1 if the market lost over 24 months. It
+  may turn negative. Everything is fitted each week on the weeks so far (26 at least), and so is c, which gives those
+  weeks 12% volatility. The paper also uses a GJR-GARCH forecast and picks c on the full sample. Bitcoin's first 24
+  months in the panel end in 2022: until then I = 0.
   Both overlays act on `strategies.xsmom` with a 28-day lookback: Liu, Tsyvinski & Wu, "Common Risk Factors in
   Cryptocurrency" (2022) find crypto momentum at 1 to 4 weeks only, and that book is a trial of its own to compare with.
-- `trend_factor`: Han, Zhou & Zhu, "A Trend Factor" (2016). Every week the coins' last weekly returns are regressed on what
-  their moving averages / price were a week before; the forecast is the mean slope of the last year times today's averages.
-  Lags 3 to 200 days (the paper goes on to 1000: too long for coins) and at least 26 weekly regressions.
-- `acceleration`: Gettleman & Marks, "Acceleration Strategies" (2005). The change in the 6-month return since a month ago.
+- `trend_factor`: Han, Zhou & Zhu, "A Trend Factor" (2016). Every week the coins' last weekly returns are regressed on
+  what their moving averages / price were a week before; the forecast is the mean slope of the last year times today's
+  averages. Lags 3 to 200 days (the paper goes on to 1000: too long for coins) and at least 26 weekly regressions.
+- `acceleration`: Gettleman & Marks, "Acceleration Strategies" (2005). The change in the 6-month return since a month
+  ago.
 
 Groups, and who follows whom
 - `sector_momentum`: Moskowitz & Grinblatt, "Do Industries Explain Momentum?" (1999). Rank the sectors on their 6-month
   return, long all coins of the best 30% of sectors, short those of the worst (the paper: 3 of 20 industries).
-- `factor_momentum`: Ehsani & Linnainmaa, "Factor Momentum and the Momentum Factor" (2022). Hold every factor that made money
-  over the last year and the reverse of every one that lost. The factors are seven books of `factors.py`, equally weighted.
+- `factor_momentum`: Ehsani & Linnainmaa, "Factor Momentum and the Momentum Factor" (2022). Hold every factor that made
+  money over the last year and the reverse of every one that lost. The factors are seven books of `factors.py`, equally
+  weighted.
 - `btc_lead`: the lagged market beta of Hou & Moskowitz, "Market Frictions, Price Delay" (2005). Over a year each coin's
-  return is regressed on BTC's of the same day and of the day before; the second slope x today's BTC return is the forecast.
-  Traded daily, since the delay is a day; the paper is weekly and uses delay as a trait, the forecast is ours.
+  return is regressed on BTC's of the same day and of the day before; the second slope x today's BTC return is the
+  forecast. Traded daily, since the delay is a day; the paper is weekly and uses delay as a trait, the forecast is ours.
 - `sector_lead`: Lo & MacKinlay, "When Are Contrarian Profits Due to Stock Market Overreaction?" (1990); Hou, "Industry
-  Information Diffusion and the Lead-Lag Effect" (2007): last week's return of an industry's big firms leads its small ones.
-  Big = the 30% of a sector's coins with the most dollars traded in 30 days (no market values here). Long the other coins
-  of the 30% of sectors whose leaders did best, short those of the worst.
+  Information Diffusion and the Lead-Lag Effect" (2007): last week's return of an industry's big firms leads its small
+  ones. Big = the 30% of a sector's coins with the most dollars traded in 30 days (no market values here). Long the
+  other coins of the 30% of sectors whose leaders did best, short those of the worst.
 
 Shape of the returns
-- `skewness`: Amaya, Christoffersen, Jacobs & Vasquez, "Does Realized Skewness Predict the Cross-Section of Equity Returns?"
-  (2015). sqrt(n) x sum r^3 / (sum r^2)^1.5; long the lowest. Theirs is of 5-minute returns averaged over a week, ours of
-  the daily returns of 30 days. Their kurtosis was not robust and is left out.
-- `downside_beta`: Ang, Chen & Xing, "Downside Risk" (2006). The beta on the days when BTC did worse than its mean of the
-  year. We rank on that beta minus the plain one, the paper's relative downside beta: the plain part is `bab` reversed.
-  Long the highest: they are paid for falling with the market.
-- `coskewness`: Harvey & Siddique, "Conditional Skewness in Asset Pricing Tests" (2000). E[e m^2] / (sd(e) var(m)), e the
-  residual on the market and m its demeaned return. Long the lowest. A year of days here, 60 months there.
+- `skewness`: Amaya, Christoffersen, Jacobs & Vasquez, "Does Realized Skewness Predict the Cross-Section of Equity
+  Returns?" (2015). sqrt(n) x sum r^3 / (sum r^2)^1.5; long the lowest. Theirs is of 5-minute returns averaged over a
+  week, ours of the daily returns of 30 days. Their kurtosis was not robust and is left out.
+- `downside_beta`: Ang, Chen & Xing, "Downside Risk" (2006). The beta on the days when BTC did worse than its mean of
+  the year. We rank on that beta minus the plain one, the paper's relative downside beta: the plain part is `bab`
+  reversed. Long the highest: they are paid for falling with the market.
+- `coskewness`: Harvey & Siddique, "Conditional Skewness in Asset Pricing Tests" (2000). E[e m^2] / (sd(e) var(m)), e
+  the residual on the market and m its demeaned return. Long the lowest. A year of days here, 60 months there.
 - `salience`: Cosemans & Frehen, "Salience Theory and Stock Prices" (2021). A day stands out by |r - market| / (|r| +
-  |market| + 0.1), the market being the coins' mean; the k-th most salient of the last 30 days weighs 0.7^k. ST = salience-
-  weighted mean return - plain mean. Buyers overpay for coins with salient gains: long the lowest.
+  |market| + 0.1), the market being the coins' mean; the k-th most salient of the last 30 days weighs 0.7^k. ST =
+  salience-weighted mean return - plain mean. Buyers overpay for coins with salient gains: long the lowest.
 
 Volume
-- `volume_premium`: Gervais, Kaniel & Mingelgrin, "The High-Volume Return Premium" (2001), their weekly sample. Long the coins
-  whose last week had the highest volume of ten weeks, short those with the lowest, each held 4 weeks (their 20 trading
-  days) without a change: the book is the mean of the last four weekly books. No book in a week when a side is empty.
-- `abnormal_turnover`: Liu, Stambaugh & Yuan, "Size and Value in China" (2019). Coins traded a day over the last month / over
-  the last year. Heavy trading is optimism: long the lowest, short the highest.
-- `order_flow`: Chordia & Subrahmanyam, "Order Imbalance and Individual Stock Returns" (2004). (Bought by takers - sold by
-  takers) / volume; pressure goes on for a while: long the highest. They use one day, we a week.
+- `volume_premium`: Gervais, Kaniel & Mingelgrin, "The High-Volume Return Premium" (2001), their weekly sample. Long the
+  coins whose last week had the highest volume of ten weeks, short those with the lowest, each held 4 weeks (their 20
+  trading days) without a change: the book is the mean of the last four weekly books. No book in a week when a side is
+  empty.
+- `abnormal_turnover`: Liu, Stambaugh & Yuan, "Size and Value in China" (2019). Coins traded a day over the last month /
+  over the last year. Heavy trading is optimism: long the lowest, short the highest.
+- `order_flow`: Chordia & Subrahmanyam, "Order Imbalance and Individual Stock Returns" (2004). (Bought by takers - sold
+  by takers) / volume; pressure goes on for a while: long the highest. They use one day, we a week.
 
 Left out: the size factor of Liu, Tsyvinski & Wu needs market values, their volume traits rank like `illiquidity` in
 `factors.py`, and their momentum is `strategies.xsmom`.
 
-Common to all: long the top fifth, short the bottom fifth, equal weights, gross 1, rebuilt every 7 days (`btc_lead`: every
-day), like `xsmom`. The papers rebalance monthly or weekly, mostly hold thirds or tenths, and often weigh by market value.
-Months are 30 days and years 365, since crypto trades every day; a trait needs 80% of its window, a book MIN_NAMES coins.
+Common to all: long the top fifth, short the bottom fifth, equal weights, gross 1, rebuilt every 7 days (`btc_lead`:
+every day), like `xsmom`. The papers rebalance monthly or weekly, mostly hold thirds or tenths, and often weigh by
+market value. Months are 30 days and years 365, since crypto trades every day; a trait needs 80% of its window, a book
+MIN_NAMES coins.
 """
 import math
 
@@ -73,7 +79,7 @@ import numpy as np
 
 from .. import lab
 from ..strategies import _logc, _past, xsmom
-from .factors import (MIN_NAMES, MOM, VALUE, _fifths, _mean, bab, carry, illiquidity, ivol, max_lottery, momentum, value)
+from .factors import MIN_NAMES, MOM, VALUE, _fifths, _mean, bab, carry, illiquidity, ivol, max_lottery, momentum, value
 from .regimes import book_returns
 
 STEP = 7
@@ -238,7 +244,8 @@ def trend_forecast(p, lags=LAGS, weeks: int = 52, min_weeks: int = 26) -> np.nda
         y = p.close[t] / p.close[t - STEP] - 1
         j = np.flatnonzero(ready[t - STEP] & np.isfinite(y))
         if len(j) >= max(MIN_NAMES, len(lags) + 2):
-            slopes.append((t, np.linalg.lstsq(np.column_stack([np.ones(len(j)), ma[t - STEP, j]]), y[j], rcond=None)[0][1:]))
+            x = np.column_stack([np.ones(len(j)), ma[t - STEP, j]])
+            slopes.append((t, np.linalg.lstsq(x, y[j], rcond=None)[0][1:]))
         recent = [b for s, b in slopes[-weeks:] if s > t - weeks * STEP]
         if len(recent) >= min_weeks:
             out[t] = np.where(ready[t], ma[t] @ np.mean(recent, axis=0), np.nan)
