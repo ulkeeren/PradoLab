@@ -1,12 +1,14 @@
 """python -m pradolab.xs panel --root E:\\tgdata [--start 2020-01-01] [--end 2026-12-15] [--top 50]
 python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-bps 5] [--slippage-bps 2]
+python -m pradolab.xs classics --root E:\\tgdata [--only trend,indicators] [--out DIR]
 python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
 python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:\\tgdata\\logs\\paper-books.log]
 
 `panel` builds (or loads from ROOT/xs/) the daily sector panel and prints its coverage: universe size per year, names
 per sector, and the universe symbols the sector map does not list yet. `strategies` runs every trend and
 mean-reversion trial (strategies.GRID) from `--since`, with the benchmarks and the overfitting checks, and saves
-the report under ROOT/xs/runs/. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds
+the report under ROOT/xs/runs/. `classics` does it for the textbook strategies of well-known authors (classics/) on
+top of those trials, so the overfitting checks count them all; `--only` runs some modules alone. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds
 each rule's mean weight and risk share per sector. `books` trades three of the strategies on paper accounts, live
 (pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no sector).
 Runs at Windows' idle CPU and lowest disk priority: the recorder shares both.
@@ -21,7 +23,7 @@ from collections import Counter
 import numpy as np
 
 from ..control import background
-from . import lab
+from . import lab, ohlcv
 from . import sectors as sec
 from .panel import DailyPanel, build
 
@@ -35,12 +37,17 @@ def panel_path(root, args) -> str:
     return os.path.join(root, "xs", f"panel-{args.start}-{args.end}-top{args.top}-map{v}.npz")
 
 
+def _progress(i: int, n: int, s: str):
+    if i % 10 == 0 or i == n:
+        print(f"\r{i}/{n} {s:<20}", end="" if i < n else "\n", flush=True)
+
+
 def get_panel(args) -> DailyPanel:
     path = panel_path(args.root, args)
     if os.path.exists(path) and not getattr(args, "rebuild", False):
         return DailyPanel.load(path)
     p = build(args.root, day_ms(args.start), day_ms(args.end), top=args.top,
-              progress=lambda i, n, s: print(f"\r{i}/{n} {s:<20}", end="", flush=True) if i % 10 == 0 or i == n else None)
+              progress=_progress)
     print()
     p.save(path)
     print(f"saved {path}")
@@ -88,7 +95,8 @@ def add_run_args(p):
 
 COLS = [("sharpe", "Sharpe", "f"), ("sharpe_before_costs", "pre-cost", "f"), ("cagr", "CAGR", "%"),
         ("vol", "vol", "%"), ("max_drawdown", "maxDD", "%"), ("turnover_per_year", "turn/yr", "x"),
-        ("fees_per_year", "fees/yr", "%"), ("funding_per_year", "fund/yr", "%"), ("dsr", "DSR", "%")]
+        ("fees_per_year", "fees/yr", "%"), ("funding_per_year", "fund/yr", "%"), ("dsr", "DSR", "%"),
+        ("sharpe_se", "Sharpe SE", "f"), ("p_adj", "p (all)", "%")]
 
 
 def _cell(v, kind) -> str:
@@ -105,8 +113,17 @@ def print_report(rep: dict, bench: dict):
     print(f"\n{'trial':<44}" + "".join(f"{h:>10}" for _, h, _ in COLS))
     for m in rep["trials"] + [{"family": k, "params": {}, **v} for k, v in bench.items()]:
         print(f"{label(m):<44}" + "".join(f"{_cell(m.get(c), k):>10}" for c, _, k in COLS))
+    for m in rep["trials"]:
+        if m["ruined"] is not None:
+            print(f"lost everything on {np.datetime64(m['ruined'], 'ms').astype('datetime64[D]')}: {label(m)}")
     print(f"\nPBO {_cell(rep['pbo'], '%')} (before costs {_cell(rep['pbo_before_costs'], '%')}); "
           f"best DSR {_cell(max(m['dsr'] for m in rep['trials']), '%')}")
+    real, kept = rep["reality"], [label(m) for m in rep["trials"] if m["p_adj"] <= 0.05]
+    print(f"Chance that the best of {len(rep['trials'])} trials without any edge does as well as the best one here: "
+          f"SPA {_cell(real['spa_p'], '%')} (bounds {_cell(real['spa_lower_p'], '%')} to "
+          f"{_cell(real['spa_upper_p'], '%')}), Reality Check {_cell(real['reality_check_p'], '%')} "
+          f"({real['n_boot']:,} redrawn histories, runs of {real['block']:.1f} days)")
+    print(f"Trials that beat zero at 5% after counting all of them: {'; '.join(kept) or 'none'}")
     print("CPCV, picking the best parameters on the training rows (annualised Sharpe of the test paths):")
     for name, cv in rep["cpcv"].items():
         print(f"  {name:<14} median {cv['median_sharpe']:.2f}, paths above 0: {cv['share_positive'] * 100:.0f}%")
@@ -119,7 +136,8 @@ def save(rep: dict, bench: dict, bench_net: dict, out: str, args):
         [deep(v) for v in x] if isinstance(x, list) else clean(x))
     doc = {"args": {k: v for k, v in vars(args).items()}, "map_version": sec.load()["version"],
            "trials": deep(rep["trials"]), "benchmarks": deep(bench), "pbo": clean(rep["pbo"]),
-           "pbo_before_costs": clean(rep["pbo_before_costs"]), "cpcv": deep(rep["cpcv"])}
+           "pbo_before_costs": clean(rep["pbo_before_costs"]), "cpcv": deep(rep["cpcv"]),
+           "reality": deep(rep["reality"])}
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
         json.dump(doc, f, indent=1)
     np.savez_compressed(os.path.join(out, "returns.npz"), day=rep["day"], net=rep["net"],
@@ -128,10 +146,12 @@ def save(rep: dict, bench: dict, bench_net: dict, out: str, args):
     print(f"\nsaved {out}")
 
 
-def run(args, specs, bench_weights, name: str):
+def run(args, specs, bench_weights, name: str, candles: bool = False):
     p, start = analysis_panel(args)
     cost = {"fee_bps": args.fee_bps, "slippage_bps": args.slippage_bps}
     ctx = lab.context(p)
+    if candles:
+        ctx["ohlcv"] = ohlcv.load(args.root, p, progress=_progress)
     rep = lab.run_trials(p, specs, start=start, ctx=ctx, **cost)
     bench, bench_net = {}, {}
     for k, w in bench_weights(p, ctx).items():
@@ -164,6 +184,9 @@ def main():
     add_panel_args(sub.add_parser("panel", help="build the daily panel and show its coverage"))
     add_run_args(sub.add_parser("strategies", help="trend and mean-reversion trials with the overfitting checks"))
     add_run_args(sub.add_parser("alloc", help="long-only allocation rules (sector tree, HRP, NCO, ...) compared"))
+    c = sub.add_parser("classics", help="textbook strategies of well-known authors, with every trial counted")
+    add_run_args(c)
+    c.add_argument("--only", help="comma-separated modules of pradolab/xs/classics; the checks then count only these")
     b = sub.add_parser("books", help="paper accounts that trade the trend and mean-reversion strategies every day")
     b.add_argument("action", choices=("run", "status"))
     b.add_argument("--root", required=True)
@@ -178,6 +201,11 @@ def main():
     elif args.cmd == "strategies":
         from .strategies import GRID, benchmarks
         run(args, GRID, benchmarks, "strategies")
+    elif args.cmd == "classics":
+        from . import classics
+        from .strategies import GRID, benchmarks
+        specs = classics.grid(args.only.split(",")) if args.only else GRID + classics.grid()
+        run(args, specs, benchmarks, "classics", candles=True)
     elif args.cmd == "alloc":
         from .alloc import GRID
         from .strategies import benchmarks

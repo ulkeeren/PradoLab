@@ -1,0 +1,214 @@
+"""The systematic trend followers: Carver, Clenow and the Turtles, on daily crypto perps.
+
+Robert Carver, "Systematic Trading" (2015) and "Advanced Futures Trading Strategies" (2023, strategy nine); numbers
+checked in his pysystemtrade and in the book's example code. No entries and exits, only a forecast per coin and day:
+- `ewmac`: fast EMA minus slow EMA (slow = 4 x fast) of the price, over the daily volatility in price units, times a
+  scalar that makes the average absolute forecast 10, capped at +-20. The speeds are averaged, multiplied by the
+  forecast diversification multiplier (an average of imperfectly correlated forecasts is too small) and capped again.
+  `fastest` = 2 takes all six speeds, 16 the three slow ones of the 2015 book's example system.
+- `breakout` (his blog, May 2016): 40 x (close - middle of the L-day range) / range, smoothed by an EMA of span L/4,
+  for L = 20..320 (he dropped 10 for its costs), scaled, combined and capped the same way.
+- Position: `target_vol` (20%) / volatility x forecast / 10, averaged over the coins. The volatility is 70% a 32-day
+  EWMA and 30% its own average since the listing (the book: over 10 years). Buffering: no trade while the position is
+  within 10% of an average position (forecast 10) of the target, else trade to the edge of that band.
+- Deviations: no instrument diversification multiplier (coins move together; it only scales the book). A year has
+  365 days here and about 256 in futures, so every span covers less calendar time.
+
+Andreas Clenow:
+- `clenow_core` ("Following the Trend" 2013; rules on followingthetrend.com): buy a close above the last 50 closes if
+  EMA 50 > EMA 100, short the mirror image, leave after a close 3 ATR from the best close since the entry. Size: a
+  move of 1 ATR is 0.2% of equity. The ATR is a 100-day exponential one (his comment under the rules), its current
+  value is used in the stop (my reading). Positions are not resized: he left that out of the book too.
+- `clenow_rank` ("Stocks on the Move" 2015): long only, looked at on Wednesdays. Rank by the annualised slope of a
+  90-day regression of log price on time, times its R squared. Hold coins in the top fifth and above their 100-day
+  average; open new ones only while the index is above its 200-day average (BTC stands in for the S&P 500). Size: 1
+  ATR (20 days) is 0.1% of equity, reset every second week. Deviation: his "no 15% day in the last 90" filter is left
+  out, for an altcoin such a day is routine.
+
+The Turtles (Richard Dennis and William Eckhardt 1983; Curtis Faith, "Way of the Turtle" 2007):
+- `turtle`: enter beyond the high or low of the last 20 (55) days, leave beyond the opposite 10-day (20-day) one or
+  2 N from the last fill. N is the 20-day ATR with Wilder's smoothing. A unit is sized so that 1 N is 1% of equity;
+  one unit is added for every half N in favour, up to `units`. At most 6 units a side among closely correlated
+  markets (here: a sector) and 12 a side in all; when several signals compete, the one furthest beyond its level, in
+  N, goes first.
+- Deviations: they traded the moment a level broke, here only the daily close counts and at most one unit is added a
+  day. The rule that skips a 20-day breakout after a winning one is left out, and so is the cut in size after losses.
+
+Clenow and the Turtles trade fixed quantities, so `account` keeps a small account (quantities, equity from the closes,
+before costs) and turns it into weights. A day without an order is a NaN row: the book drifts. They read the traded
+candles, and a coin without a candle that day is closed; Carver's rules need closes only and read the marks.
+"""
+import numpy as np
+
+from ...backtest.indicators import rolling_max, rolling_min, shift, sma
+from .. import lab
+from ..strategies import ewma_vol
+
+EWMAC_SCALAR = {2: 12.1, 4: 8.53, 8: 5.95, 16: 4.10, 32: 2.79, 64: 1.91}
+BREAKOUT_SCALAR = {20: 0.791, 40: 0.817, 80: 0.837, 160: 0.841, 320: 0.834}
+FDM = {3: 1.08, 5: 1.19, 6: 1.26}  # by number of speeds; the book gives it for EWMAC, breakout borrows it
+CAP = 20.0
+MAX_GROSS = 5.0
+
+
+def _ema(x, alpha: float, min_obs: int = 1) -> np.ndarray:
+    """EMA down the columns: weights (1 - alpha)^age over the values seen so far; a NaN is skipped."""
+    num, den, seen = np.zeros(x.shape[1]), np.zeros(x.shape[1]), np.zeros(x.shape[1])
+    out = np.full(x.shape, np.nan)
+    for t in range(len(x)):
+        ok = np.isfinite(x[t])
+        num = np.where(ok, (1 - alpha) * num + alpha * np.nan_to_num(x[t]), num)
+        den = np.where(ok, (1 - alpha) * den + alpha, den)
+        seen += ok
+        out[t] = np.divide(num, den, out=np.full(len(num), np.nan), where=seen >= min_obs)
+    return out
+
+
+def _span(x, n: float, min_obs: int = 1) -> np.ndarray:
+    return _ema(x, 2 / (n + 1), min_obs)
+
+
+def _cols(fn, x, n: int) -> np.ndarray:
+    return np.column_stack([fn(c, n) for c in x.T])
+
+
+# --- Carver ---------------------------------------------------------------------------------------------------------
+def _vol(ctx) -> np.ndarray:
+    """Annualised: 70% a recent EWMA, 30% its own average so far (volatility comes back to its long-run level)."""
+    fast = ewma_vol(ctx["r"], com=15.5)  # the centre of mass of a span of 32
+    return 0.7 * fast + 0.3 * np.nancumsum(fast, axis=0) / np.maximum(np.isfinite(fast).cumsum(axis=0), 1)
+
+
+def _forecast_book(p, ctx, forecasts, buffer: float, target_vol: float) -> np.ndarray:
+    """Scaled forecasts, one [T x N] per speed, to a buffered book (a speed a young coin lacks is left out)."""
+    f = np.clip(forecasts, -CAP, CAP)
+    n = np.isfinite(f).sum(axis=0)
+    f = np.clip(np.nansum(f, axis=0) / np.maximum(n, 1) * FDM[len(f)], -CAP, CAP)
+    vol = _vol(ctx)
+    ok = p.universe & (n > 0) & (vol > 0)
+    average = np.where(ok, target_vol / np.where(ok, vol, 1) / np.maximum(ok.sum(axis=1, keepdims=True), 1), 0.0)
+    target, band = average * f / 10, buffer * average
+    held, r, w = np.zeros(f.shape[1]), np.nan_to_num(ctx["r"]), np.full(f.shape, np.nan)
+    for t in range(len(w)):
+        held = held * (1 + r[t]) / (1 + held @ r[t])
+        if not p.hole[t]:
+            w[t] = held = np.clip(held, target[t] - band[t], target[t] + band[t])
+    return w
+
+
+def ewmac(p, ctx, fastest: int, buffer: float = 0.10, target_vol: float = 0.20) -> np.ndarray:
+    sd = p.close * _vol(ctx) / np.sqrt(lab.YEAR)  # daily, in price units
+    return _forecast_book(p, ctx, [k * (_span(p.close, s) - _span(p.close, 4 * s)) / sd
+                                   for s, k in EWMAC_SCALAR.items() if s >= fastest], buffer, target_vol)
+
+
+def breakout(p, ctx, buffer: float = 0.10, target_vol: float = 0.20) -> np.ndarray:
+    out = []
+    for n, k in BREAKOUT_SCALAR.items():
+        hi, lo = _cols(rolling_max, p.close, n), _cols(rolling_min, p.close, n)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            raw = 40 * (p.close - (hi + lo) / 2) / (hi - lo)
+        out.append(k * np.where(np.isfinite(p.close), _span(raw, n // 4), np.nan))
+    return _forecast_book(p, ctx, out, buffer, target_vol)
+
+
+# --- Clenow and the Turtles -----------------------------------------------------------------------------------------
+def _true_range(x) -> np.ndarray:
+    before = np.vstack([np.full((1, x["close"].shape[1]), np.nan), x["close"][:-1]])
+    tr = np.fmax(x["high"], before) - np.fmin(x["low"], before)
+    return np.where(np.isfinite(x["high"]), tr, np.nan)
+
+
+def _beyond(close, high, low, n: int) -> np.ndarray:
+    """How far the close is above the high of the n days before (> 0) or below their low (< 0); 0 in between."""
+    hi = _cols(lambda c, k: shift(rolling_max(c, k)), high, n)
+    lo = _cols(lambda c, k: shift(rolling_min(c, k)), low, n)
+    return np.nan_to_num(np.maximum(close - hi, 0) + np.minimum(close - lo, 0))
+
+
+def account(p, close, atr, enter, leave, risk: float, *, stop: float = 1e9, trail: bool = False, units: int = 1,
+            per_sector: float = np.inf, per_side: float = np.inf, resize: int = 0) -> np.ndarray:
+    """Trade fixed quantities and return them as weights. `enter` [T x N]: > 0 buys, < 0 shorts, the size ranks the
+    signals of a day; `leave`: 1 closes longs, -1 closes shorts. A unit moves equity by `risk` when the price moves 1
+    ATR. The stop is `stop` ATRs from the last fill, or with `trail` from the best close since. See the module doc for
+    `units` and the limits; `resize` resets the size every so many rows."""
+    sector = np.unique(p.sector, return_inverse=True)[1]
+    qty, count, ref, last = (np.zeros(close.shape[1]) for _ in range(4))
+    gap = np.ones(close.shape[1])  # the ATR the stop is measured in
+    equity, w = 1.0, np.zeros(close.shape)
+    for t in range(len(close)):
+        w[t] = np.nan
+        if p.hole[t]:
+            continue
+        ok = p.universe[t] & np.isfinite(close[t]) & (atr[t] > 0)
+        px = np.where(np.isfinite(close[t]), close[t], last)
+        equity += qty @ (px - last)
+        last, before, side = px, qty.copy(), np.sign(qty)
+        if equity <= 0:  # broke: no trades, ever again
+            w[t:] = 0.0
+            break
+        if trail:
+            ref, gap = np.where(side * (px - ref) > 0, px, ref), np.where(atr[t] > 0, atr[t], gap)
+        qty[~ok | (leave[t] == side) | (side * (px - ref) <= -stop * gap)] = 0.0
+        side = np.sign(qty)
+        count *= side != 0
+        size = risk * equity / np.where(ok, atr[t], np.inf)
+        if resize and t % resize == 0:
+            qty = side * count * size
+        ahead = (px - ref) / gap
+        want = np.where(side == 0, enter[t], np.where((count < units) & (side * ahead >= 0.5), ahead, 0.0)) * ok
+        for j in np.argsort(-np.abs(want), kind="stable")[:np.count_nonzero(want)]:
+            s = np.sign(want[j])
+            same = count * (np.sign(qty) == s)
+            if same.sum() < per_side and same[sector == sector[j]].sum() < per_sector:
+                qty[j] += s * size[j]
+                count[j] += 1
+                ref[j], gap[j] = px[j], atr[t, j]
+        if (qty != before).any():
+            w[t] = qty * px / equity
+            w[t] *= min(1.0, MAX_GROSS / max(np.abs(w[t]).sum(), 1e-12))
+    return w
+
+
+def clenow_core(p, ctx) -> np.ndarray:
+    x, c = ctx["ohlcv"], ctx["ohlcv"]["close"]
+    trend = np.sign(_span(c, 50, 100) - _span(c, 100, 100))
+    enter = _beyond(c, c, c, 50)
+    return account(p, c, _span(_true_range(x), 100, 100), np.where(np.sign(enter) == trend, enter, 0.0),
+                   np.full(c.shape, np.nan), 0.002, stop=3, trail=True)
+
+
+def clenow_rank(p, ctx) -> np.ndarray:
+    x, c = ctx["ohlcv"], ctx["ohlcv"]["close"]
+    week = np.arange(91, len(c), 7)  # row 0 of the panel, 2020-01-01, is a Wednesday
+    score, k = np.full(c.shape, np.nan), np.arange(90) - 44.5
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for t in week:
+            y = np.log(c[t - 89:t + 1])
+            y = y - y.mean(axis=0)
+            slope = k @ y / (k @ k)
+            score[t] = np.expm1(slope * lab.YEAR) * slope ** 2 * (k @ k) / (y ** 2).sum(axis=0)
+        good = c > _cols(sma, c, 100)
+    good[week] &= lab.xs_rank(score[week], p.universe[week]) > 0.8
+    looked = np.zeros((len(c), 1), dtype=bool)
+    looked[week] = True
+    btc = c[:, p.symbols.index("BTCUSDT")]
+    index_up = (btc > sma(btc, 200))[:, None]
+    return account(p, c, _ema(_true_range(x), 1 / 20, 20), (looked & good & index_up).astype(float),
+                   (looked & ~good).astype(float), 0.001, resize=14)
+
+
+def turtle(p, ctx, entry: int, exit: int, units: int = 4) -> np.ndarray:
+    x = ctx["ohlcv"]
+    n = _ema(_true_range(x), 1 / 20, 20)
+    ahead = np.nan_to_num(_beyond(x["close"], x["high"], x["low"], entry) / n)
+    leave = -np.sign(_beyond(x["close"], x["high"], x["low"], exit))
+    return account(p, x["close"], n, ahead, leave, 0.01, stop=2, units=units, per_sector=6, per_side=12)
+
+
+GRID = [("ewmac", {"fastest": 2}, ewmac), ("ewmac", {"fastest": 16}, ewmac),
+        ("ewmac", {"fastest": 2, "buffer": 0.0}, ewmac),  # what buffering saves
+        ("breakout", {}, breakout),
+        ("clenow_core", {}, clenow_core), ("clenow_rank", {}, clenow_rank),
+        ("turtle", {"entry": 20, "exit": 10}, turtle), ("turtle", {"entry": 55, "exit": 20}, turtle),
+        ("turtle", {"entry": 55, "exit": 20, "units": 1}, turtle)]  # what pyramiding adds

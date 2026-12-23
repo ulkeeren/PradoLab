@@ -17,7 +17,8 @@ NaN means "no trade, let yesterday's book drift". `evaluate` turns weights into 
 - symbols outside the universe get weight 0 (a dropped or delisted symbol is closed);
 - on a data hole day (`panel.hole`) nothing trades: the book drifts and the move lands on the next day.
 `run_trials` evaluates a list of (family, params, strategy) and adds the repo's overfitting checks: the Deflated
-Sharpe over every trial, PBO, and CPCV of "pick the best parameters on the training rows" per family and overall.
+Sharpe over every trial, PBO, CPCV of "pick the best parameters on the training rows" per family and overall, and
+the bootstrap tests of `backtest/reality.py` (White's Reality Check, Hansen's SPA, Romano & Wolf's survivors).
 """
 import math
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 from ..backtest.overfit import cpcv_select, deflate_all, pbo
+from ..backtest.reality import reality_check, sharpe_se
 
 YEAR = 365.0
 
@@ -166,13 +168,15 @@ def context(p, market: str = "BTCUSDT", beta_window: int = 90) -> dict:
 def evaluate(p, weights, *, fee_bps: float = 5.0, slippage_bps: float = 2.0, start: int = 0, R=None) -> dict:
     """Daily returns of the book `weights` [T x N] from row `start` (see the module doc). Rows are holding days t ->
     t + 1, so the last row is left out. Returns per-row arrays (net, before_costs = no fees/slippage but funding,
-    turnover, fees, funding, gross, net_exposure) and summary metrics."""
+    turnover, fees, funding, gross, net_exposure) and summary metrics. A day that loses everything ends the account:
+    it counts as -100% (`metrics["ruined"]` is that day, else None) and every later day as 0.
+    shortcut: an exchange liquidates earlier, at the maintenance margin; add that rule before trading near it."""
     w_in = np.asarray(weights, dtype=float)
     R = hold_returns(p) if R is None else R
     cost = (fee_bps + slippage_bps) / 1e4
     rows = range(start, len(p.day) - 1)
     out = {k: np.zeros(len(rows)) for k in ("net", "before_costs", "turnover", "fees", "funding", "gross", "net_exp")}
-    held = np.zeros(w_in.shape[1])
+    held, ruined = np.zeros(w_in.shape[1]), None
     for i, t in enumerate(rows):
         row = w_in[t]
         if p.hole[t]:
@@ -186,8 +190,12 @@ def evaluate(p, weights, *, fee_bps: float = 5.0, slippage_bps: float = 2.0, sta
         out["net"][i], out["before_costs"][i], out["turnover"][i] = net, pnl - fund, traded
         out["fees"][i], out["funding"][i] = traded * cost, fund
         out["gross"][i], out["net_exp"][i] = np.abs(tgt).sum(), tgt.sum()
-        held = tgt * (1 + r) / (1 + net) if net > -1 else np.zeros_like(tgt)
-    out["metrics"] = summary(out["net"], out)
+        if net <= -1:
+            out["net"][i], out["before_costs"][i] = -1.0, max(pnl - fund, -1.0)
+            ruined = int(p.day[t])
+            break
+        held = tgt * (1 + r) / (1 + net)
+    out["metrics"] = {**summary(out["net"], out), "ruined": ruined}
     out["day"] = p.day[start:len(p.day) - 1]
     return out
 
@@ -202,7 +210,8 @@ def summary(net, parts: dict | None = None) -> dict:
     m = {"days": len(net), "total_return": float(eq[-1] - 1), "cagr": float(eq[-1] ** (YEAR / len(net)) - 1)
          if eq[-1] > 0 else -1.0, "vol": float(sd * math.sqrt(YEAR)),
          "sharpe": float(net.mean() / sd * math.sqrt(YEAR)) if sd > 0 else math.nan,
-         "max_drawdown": float((eq / np.maximum.accumulate(eq) - 1).min())}
+         "sharpe_se": sharpe_se(net) * math.sqrt(YEAR),
+         "max_drawdown": float((eq / np.maximum(np.maximum.accumulate(eq), 1.0) - 1).min())}  # the start is a peak
     if parts:
         b = parts["before_costs"]
         sb = b.std(ddof=1)
@@ -228,8 +237,9 @@ def yearly(day, net) -> dict[str, float]:
 def run_trials(p, specs, *, start: int, ctx: dict | None = None, cpcv_groups: int = 6, cpcv_test: int = 2,
                embargo: int = 7, **cost) -> dict:
     """Evaluate every (family, params, strategy) in `specs` from row `start`, then the overfitting checks:
-    DSR over all trials (after costs and before), PBO, and per family and overall the CPCV of picking the best
-    Sharpe on training rows (`embargo` rows dropped after each test group: holdings overlap a few days)."""
+    DSR over all trials (after costs and before), PBO, per family and overall the CPCV of picking the best Sharpe on
+    training rows (`embargo` rows dropped after each test group: holdings overlap a few days), and after costs the
+    Reality Check, the SPA and each trial's adjusted p-value `p_adj`, against a benchmark of zero."""
     ctx = context(p) if ctx is None else ctx
     trials, nets, befores = [], [], []
     for family, params, fn in specs:
@@ -240,6 +250,9 @@ def run_trials(p, specs, *, start: int, ctx: dict | None = None, cpcv_groups: in
     net, before = np.column_stack(nets), np.column_stack(befores)
     for m, d, db in zip(trials, deflate_all(net), deflate_all(before)):
         m["dsr"], m["dsr_before_costs"] = float(d), float(db)
+    real = reality_check(net)
+    for m, p_adj in zip(trials, real.pop("p_adj")):
+        m["p_adj"] = float(p_adj)
     fams = list(dict.fromkeys(m["family"] for m in trials))
     cv = {}
     for name, cols in [(f, [i for i, m in enumerate(trials) if m["family"] == f]) for f in fams] + \
@@ -250,4 +263,4 @@ def run_trials(p, specs, *, start: int, ctx: dict | None = None, cpcv_groups: in
                     "share_positive": float(np.mean(sharpes > 0)),
                     "picks": [trials[cols[k]]["params"] for k in res["picks"]]}
     return {"trials": trials, "net": net, "before_costs": before, "day": p.day[start:len(p.day) - 1],
-            "pbo": pbo(net), "pbo_before_costs": pbo(before), "cpcv": cv}
+            "pbo": pbo(net), "pbo_before_costs": pbo(before), "cpcv": cv, "reality": real}
