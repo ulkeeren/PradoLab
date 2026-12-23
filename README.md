@@ -679,7 +679,7 @@ no bars (samplers read the recorded trades) and re-measures the clock offset eve
 honest on a drifting PC clock.
 
 ```bash
-cd gofeed && go test ./... && go build -o tgfeed.exe .                                   # Go 1.23+
+cd gofeed && go test ./... && go build -o tgfeed.exe .                                   # Go 1.25+ (go 1.21+ downloads it itself)
 gofeed\tgfeed.exe --record E:\tgdata --writer-tag G --tradfi                              # standalone
 python -m tgbot.supervisor --root E:\tgdata --feed-exe gofeed\tgfeed.exe -- --tradfi      # supervised; reload works
 ```
