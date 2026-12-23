@@ -17,7 +17,8 @@ NaN means "no trade, let yesterday's book drift". `evaluate` turns weights into 
 - symbols outside the universe get weight 0 (a dropped or delisted symbol is closed);
 - on a data hole day (`panel.hole`) nothing trades: the book drifts and the move lands on the next day.
 `run_trials` evaluates a list of (family, params, strategy) and adds the repo's overfitting checks: the Deflated
-Sharpe over every trial, PBO, and CPCV of "pick the best parameters on the training rows" per family and overall.
+Sharpe over every trial, PBO, CPCV of "pick the best parameters on the training rows" per family and overall, and
+the bootstrap tests of `backtest/reality.py` (White's Reality Check, Hansen's SPA, Romano & Wolf's survivors).
 """
 import math
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ from datetime import datetime, timezone
 import numpy as np
 
 from ..backtest.overfit import cpcv_select, deflate_all, pbo
+from ..backtest.reality import reality_check, sharpe_se
 
 YEAR = 365.0
 
@@ -208,6 +210,7 @@ def summary(net, parts: dict | None = None) -> dict:
     m = {"days": len(net), "total_return": float(eq[-1] - 1), "cagr": float(eq[-1] ** (YEAR / len(net)) - 1)
          if eq[-1] > 0 else -1.0, "vol": float(sd * math.sqrt(YEAR)),
          "sharpe": float(net.mean() / sd * math.sqrt(YEAR)) if sd > 0 else math.nan,
+         "sharpe_se": sharpe_se(net) * math.sqrt(YEAR),
          "max_drawdown": float((eq / np.maximum(np.maximum.accumulate(eq), 1.0) - 1).min())}  # the start is a peak
     if parts:
         b = parts["before_costs"]
@@ -234,8 +237,9 @@ def yearly(day, net) -> dict[str, float]:
 def run_trials(p, specs, *, start: int, ctx: dict | None = None, cpcv_groups: int = 6, cpcv_test: int = 2,
                embargo: int = 7, **cost) -> dict:
     """Evaluate every (family, params, strategy) in `specs` from row `start`, then the overfitting checks:
-    DSR over all trials (after costs and before), PBO, and per family and overall the CPCV of picking the best
-    Sharpe on training rows (`embargo` rows dropped after each test group: holdings overlap a few days)."""
+    DSR over all trials (after costs and before), PBO, per family and overall the CPCV of picking the best Sharpe on
+    training rows (`embargo` rows dropped after each test group: holdings overlap a few days), and after costs the
+    Reality Check, the SPA and each trial's adjusted p-value `p_adj`, against a benchmark of zero."""
     ctx = context(p) if ctx is None else ctx
     trials, nets, befores = [], [], []
     for family, params, fn in specs:
@@ -246,6 +250,9 @@ def run_trials(p, specs, *, start: int, ctx: dict | None = None, cpcv_groups: in
     net, before = np.column_stack(nets), np.column_stack(befores)
     for m, d, db in zip(trials, deflate_all(net), deflate_all(before)):
         m["dsr"], m["dsr_before_costs"] = float(d), float(db)
+    real = reality_check(net)
+    for m, p_adj in zip(trials, real.pop("p_adj")):
+        m["p_adj"] = float(p_adj)
     fams = list(dict.fromkeys(m["family"] for m in trials))
     cv = {}
     for name, cols in [(f, [i for i, m in enumerate(trials) if m["family"] == f]) for f in fams] + \
@@ -256,4 +263,4 @@ def run_trials(p, specs, *, start: int, ctx: dict | None = None, cpcv_groups: in
                     "share_positive": float(np.mean(sharpes > 0)),
                     "picks": [trials[cols[k]]["params"] for k in res["picks"]]}
     return {"trials": trials, "net": net, "before_costs": before, "day": p.day[start:len(p.day) - 1],
-            "pbo": pbo(net), "pbo_before_costs": pbo(before), "cpcv": cv}
+            "pbo": pbo(net), "pbo_before_costs": pbo(before), "cpcv": cv, "reality": real}
