@@ -2,6 +2,7 @@
 python -m pradolab.record vision --root E:\\tgdata --symbols BTCUSDT,ETHUSDT --start 2026-09-01 [--end 2026-10-01]
 python -m pradolab.record futures --root E:\\tgdata [--exchange binance_futures_hist] [--symbols all] [--no-mark]
 pythonw -m pradolab.record backfill --root E:\\tgdata --log-file E:\\tgdata\\logs\\backfill.log [--rate-mbit 20]
+python -m pradolab.record metrics --root E:\\tgdata [--symbols BTCUSDT,ETHUSDT]
 python -m pradolab.record qc --root E:\\tgdata
 python -m pradolab.record coverage --root E:\\tgdata [--symbols BTCUSDT,ETHUSDT]
 
@@ -13,6 +14,7 @@ futures: fetches funding settlements, 1-minute mark prices and margin brackets f
 so backtests can charge funding and liquidate like Binance (see pradolab/record/futures.py).
 backfill: years of funding, 1m mark prices and aggTrades from data.binance.vision, throttled and paused whenever the
 live recorder struggles; stop with <root>/meta/backfill.stop, run it again to resume (see pradolab/record/backfill.py).
+metrics: open interest and long/short ratios every 5 minutes, from data.binance.vision (see pradolab/record/metrics.py).
 qc / coverage: the live recording against the imported history, and what is covered (see pradolab/record/quality.py).
 """
 import argparse
@@ -64,6 +66,9 @@ def main():
     b.add_argument("--quiet-s", type=float, default=180, help="resume after the recorder was fine this long")
     b.add_argument("--max-queue", type=int, default=5000, help="pause while the recorder's write queue is above")
     b.add_argument("--log-file", help="append logs here (needed under pythonw)")
+    m = sub.add_parser("metrics", help="open interest and top-trader long/short ratios, every 5 minutes")
+    m.add_argument("--root", required=True)
+    m.add_argument("--symbols", default="BTCUSDT,ETHUSDT", help="comma separated")
     q = sub.add_parser("qc", help="compare the live recording with the imported history where both exist")
     q.add_argument("--root", required=True)
     q.add_argument("--start", help="UTC ISO time (default: start of the recording)")
@@ -85,6 +90,12 @@ def main():
 
         run(args.root, args.rate_mbit, args.budget_gb, args.min_free_gb, args.top, args.widen,
             max_p99_ms=args.max_p99_ms, quiet_s=args.quiet_s, max_queue=args.max_queue)
+        return
+    if args.cmd == "metrics":
+        from .metrics import run
+
+        rows = run(args.root, [s.strip().upper() for s in args.symbols.split(",") if s.strip()])
+        print(", ".join(f"{s}: {n:,} rows" for s, n in rows.items()) or "nothing new")
         return
     if args.cmd == "qc":
         from .quality import overlap_qc, qc_text
