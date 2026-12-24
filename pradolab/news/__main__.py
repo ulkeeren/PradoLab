@@ -1,4 +1,4 @@
-"""python -m pradolab.news serve   --root E:\\tgdata [--config news_sources.toml] [--port 8070]
+"""python -m pradolab.news serve   --root E:\\tgdata [--config news_sources.toml] [--port 8070] [--log-file PATH]
 python -m pradolab.news sources  [--config ...] [--test SOURCE_ID] [--root E:\\tgdata]
 python -m pradolab.news tail     [--port 8070] [--topic T] [--symbol S] [--source ID] [--q WORDS]
 python -m pradolab.news search   WORDS --root E:\\tgdata [--topic T] [--symbol S] [--source ID] [--limit 20]
@@ -11,6 +11,7 @@ import logging
 import os
 import sys
 import time
+from logging.handlers import RotatingFileHandler
 
 from . import config
 
@@ -47,7 +48,7 @@ async def _test_source(cfg: dict, sid: str, root) -> int:
         print(f"no source {sid!r}", file=sys.stderr)
         return 2
     pipe = Pipeline(cfg, Store(":memory:"), root=root, universe=None if root else [])
-    ua = cfg.get("service", {}).get("user_agent", "PradoLab-news/0.1")
+    ua = cfg.get("service", {}).get("user_agent", "news-reader/0.1")
     async with aiohttp.ClientSession(headers={"User-Agent": ua},
                                      connector=aiohttp.TCPConnector(ssl=adapters.ssl_context())) as session:
         http = adapters.Http(session, 0)
@@ -123,6 +124,9 @@ def cmd_serve(args) -> int:
         asyncio.run(svc.run(port=args.port))
     except KeyboardInterrupt:
         pass
+    except Exception:
+        logging.exception("the news service stopped")  # under pythonw nothing else would say so
+        return 1
     return 0
 
 
@@ -140,6 +144,7 @@ def main():
     sp.add_argument("--config", default=None, help=f"default: {config.DEFAULT_CONFIG}")
     sp.add_argument("--port", type=int, default=8070)
     sp.add_argument("--env-file", default=".env", help="credentials for key-based sources (read only when needed)")
+    sp.add_argument("--log-file", help="log here, rotated (needed under pythonw)")
     sp.set_defaults(func=cmd_serve)
     so = sub.add_parser("sources", help="validate the config; --test ID fetches one source once")
     so.add_argument("--config", default=None)
@@ -163,7 +168,9 @@ def main():
     tl.add_argument("--root", required=True)
     tl.set_defaults(func=cmd_login)
     args = p.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+    path = getattr(args, "log_file", None)
+    files = [RotatingFileHandler(path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")] if path else None
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s", handlers=files)
     try:
         sys.exit(args.func(args))
     except config.ConfigError as e:

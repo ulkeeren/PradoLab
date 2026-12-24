@@ -260,7 +260,7 @@ class Service(Pipeline):
 
         from .server import make_app
         svc = self.cfg.get("service", {})
-        ua = svc.get("user_agent", "PradoLab-news/0.1")
+        ua = svc.get("user_agent", "news-reader/0.1")
         conn = aiohttp.TCPConnector(ssl=adapters.ssl_context(), limit_per_host=4)
         async with aiohttp.ClientSession(headers={"User-Agent": ua}, connector=conn) as session:
             http = adapters.Http(session, float(svc.get("host_gap_s", 1.0)), svc.get("host_gaps", {}),

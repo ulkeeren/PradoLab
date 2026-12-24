@@ -5,7 +5,7 @@
 # Secrets never go in this file: write ${ENV_VAR} and put the value in the environment or in .env.
 
 [service]
-user_agent = "PradoLab-news/0.1"     # generic; never a person's name or email
+user_agent = "news-reader/0.1"    # generic: no name of a person or of this project
 host_gap_s = 1.0                  # minimum gap between two requests to the same host
 dedup_window_h = 24               # same-title / near-duplicate stories merge inside this window
 near_dup_threshold = 0.6          # Jaccard similarity of the headline words
@@ -98,6 +98,7 @@ lang = "tr"
 [[source]]
 id = "coindesk"
 type = "rss"
+enabled = false                   # its site refuses programs (HTTP 429, a bot check; 2026-12-24)
 url = "https://www.coindesk.com/arc/outboundfeeds/rss/"
 interval = 60
 lang = "en"
@@ -177,8 +178,9 @@ handles = ["reuters.com", "apnews.com", "bloomberg.com", "wsj.com", "cnbc.com", 
 max_age = "12h"
 
 [[source]]
-id = "bsky_cashtags"              # every public post, filtered on our side (~50 posts/s, ~30 KiB/s in)
+id = "bsky_cashtags"              # every public post, filtered on our side: 63 posts/s, 3.4 GB a day (2026-12-24)
 type = "bluesky"
+enabled = false                   # all the other sources together take about 40 MB a day
 keywords = ["$BTC", "$ETH", "$SOL", "FOMC", "rate cut", "rate hike", "Binance listing"]
 max_age = "6h"
 

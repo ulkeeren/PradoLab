@@ -1565,6 +1565,7 @@ Its dependencies live in a project venv, never in the global `C:\Python314` that
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-news.txt
 .venv\Scripts\python -m pradolab.news serve --root E:\tgdata          # http://127.0.0.1:8070 ; monitor line every 30 s
+.venv\Scripts\pythonw -m pradolab.news serve --root E:\tgdata --log-file E:\tgdata\logs\news.log   # without a window, all day
 .venv\Scripts\python -m pradolab.news sources                         # validate news_sources.toml
 .venv\Scripts\python -m pradolab.news sources --test coindesk --root E:\tgdata   # fetch one source once, print items
 .venv\Scripts\python -m pradolab.news tail --topic fed_rates          # follow the live stream in the terminal
