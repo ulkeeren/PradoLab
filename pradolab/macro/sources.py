@@ -29,7 +29,7 @@ from urllib.parse import urlencode, urljoin, urlsplit
 
 from pradolab.news.adapters import _MONTHS, _full_month, _us_eastern_offset, ssl_context, tr_date_ms
 
-UA = "PradoLab-macro/0.1"  # generic; never a person's name or email
+UA = "macro-calendar/0.1"  # generic: no name of a person or of this project
 HOUR = 3_600_000
 
 
