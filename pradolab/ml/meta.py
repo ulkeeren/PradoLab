@@ -60,7 +60,7 @@ PANEL = {"pairs": {"entry": 2.0, "exit": 0.0, "stop": 4.0, "n_pairs": 5},
 INTS = ("n_pairs", "k", "window")
 MAX_CELLS = 25_000_000  # T x N x N per float array (~200 MB): the UI runs next to the recorder
 CHART_POINTS = 1500
-_erf = np.vectorize(math.erf)
+_erf = np.vectorize(math.erf, otypes=[float])  # without otypes an empty array is an error
 
 
 def bet_size(p, step: float = 0.0) -> np.ndarray:
