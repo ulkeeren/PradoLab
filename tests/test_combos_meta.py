@@ -1,17 +1,18 @@
-"""Meta-labels for all 24 rules (TG-70): the bets and their columns against numbers worked out by hand, and no look-ahead.
-`daily.natural` is replaced by a small table of its shape: two features of each coin per block."""
+"""Meta-labels for all 24 rules (TG-70): the bets and their columns against numbers worked out by hand, no look-ahead.
+A small table takes the place of the one of daily.py: two features of each coin per block."""
 import importlib.util
 import pickle
 from collections import ChainMap
 from functools import partial
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from test_classics import context, cut, market
+from test_learned_context import world
 
 from pradolab.xs.classics.trend import turtle
-from pradolab.xs.learned import combos, core, meta, stack
+from pradolab.xs.learned import core, meta, stack
+from pradolab.xs.learned.combos import daily
 from pradolab.xs.learned.combos import meta as cm
 from pradolab.xs.learned.context import slots
 
@@ -20,15 +21,15 @@ K = 641  # rows 0 to 640 are the past
 
 
 def natural(p, ctx):
-    f = list(core.coin_features(p, ctx).values())[:2 * len(cm.BLOCKS)]
+    f = list(core.coin_features(p, ctx).values())[:2 * len(daily.BLOCKS)]
     X = np.stack([np.take_along_axis(v, slots(p)[0], axis=1) for v in f], axis=2)
-    return X, {name: [2 * i, 2 * i + 1] for i, name in enumerate(cm.BLOCKS)}
+    return X, {name: [2 * i, 2 * i + 1] for i, name in enumerate(daily.BLOCKS)}
 
 
 def prepared(p, x):
     ctx = context(p, x)
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(combos, "daily", SimpleNamespace(natural=natural), raising=False)
+        m.setattr(daily, "natural", natural)
         cm.prepare(p, ctx)
     return p, ctx
 
@@ -106,6 +107,17 @@ def test_the_columns_are_x_and_x_seen_from_the_side_of_the_bet(full):
     assert cm.features(ctx, "supertrend", "all").shape[2] == 2 * x.shape[2] + 2
 
 
+def test_the_table_of_daily_fits():
+    p, x = market()
+    p.symbols[1] = "ETHUSDT"
+    ctx = context(p, x) | world(len(p.day))
+    cm.prepare(p, ctx)
+    count = {name: cm.features(ctx, "carry", name).shape[2] for name in (*daily.BLOCKS, "all")}
+    assert count.pop("positioning") == 2  # no files here: the side and the age alone
+    assert count.pop("all") - 2 == sum(n - 2 for n in count.values()) == 2 * daily.natural(p, ctx)[0].shape[2]
+    assert min(count.values()) > 2
+
+
 @pytest.mark.parametrize("use", ["size", "veto"])
 def test_a_position_is_a_share_of_the_rules_own(full, use):
     p, ctx = full
@@ -124,7 +136,7 @@ def test_a_job_trains_once_and_leaves_what_it_shares_alone(full, monkeypatch):
     p, ctx = full
     before, fits = pickle.dumps((p, ctx)), []
     monkeypatch.setattr(meta, "boosted", lambda *a: fits.append(1) or meta.base_rate(*a))
-    job = next(job for job in cm.GRID if job[0][1] == {"rule": "supertrend", "inputs": "all", "use": "size"})
+    job, = (job for job in cm.GRID if job[0][1] == {"rule": "supertrend", "inputs": "all", "use": "size"})
     mine = ChainMap({}, ctx)
     for _, params, fn in job:
         fn(p, mine, **params)
@@ -135,7 +147,7 @@ def test_a_job_trains_once_and_leaves_what_it_shares_alone(full, monkeypatch):
 @boosted
 @pytest.mark.parametrize("i", range(24))
 def test_no_job_knows_the_future(full, others, i, monkeypatch):
-    """Each rule with one of the ten inputs. The market is small: let a model learn from few bets and split them finely."""
+    """Each rule with one of the ten inputs. The market is small: models may use few bets and small leaves."""
     monkeypatch.setattr(core, "walk_forward", partial(core.walk_forward, min_rows=50))
     monkeypatch.setitem(core.XGB, "min_child_weight", 2)
     p, ctx = full

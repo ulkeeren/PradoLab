@@ -60,9 +60,9 @@ def volatility(ctx, h: int) -> np.ndarray:
 
 
 def label(p, ctx, book, h: int) -> dict:
-    """[T x N] arrays, one bet of at most `h` days per cell with `on`: the rule's `book` (`held`) and `side`, `age` = rows
-    since it took this side, `rows` = how long the bet stays open, `y` = its profit after costs and funding over the coin's
-    `volatility`."""
+    """[T x N] arrays, one bet of at most `h` days per cell with `on`: the rule's `book` (`held`) and `side`, `age` =
+    rows since it took this side, `rows` = how long the bet stays open, `y` = its profit after costs and funding over
+    the coin's `volatility`."""
     side, t = np.sign(book), np.arange(len(book))[:, None]
     turn = np.vstack([np.ones((1, side.shape[1]), bool), side[1:] != side[:-1]])
     age = t - np.maximum.accumulate(np.where(turn, t, 0))

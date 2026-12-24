@@ -1,32 +1,31 @@
-"""Meta-labels for all 24 rules of `stack.RULES`, one model per rule and set of inputs (TG-70). `learned/meta.py` did it for
-four rules chosen by hand with one set of inputs; what a bet, its label, its weight and its size are is explained there.
+"""Meta-labels for all 24 rules of `stack.RULES`, one model per rule and set of inputs (TG-70). `learned/meta.py` did it
+for four rules chosen by hand with one set of inputs; what a bet, its label, its weight and its size are is said there.
 
 - Rules: the first trial of each family, as in stack.py, so no parameter is picked by its past result. Every day a rule
   holds a coin is one bet on its side, open until the rule leaves or turns, at most H = 7 days, for the fast rules too.
-- Inputs: one block of `daily.natural` or all of them, in natural units: each number x as it is and once more times the
-  side of the bet ("this coin rose" becomes "it moved the bet's way"), whether that makes sense for it or not, so nobody
-  chooses which features have a direction. Plus the side and the age of the position.
-- Known at day[t], when the bet is made: the inputs, the rule's book, its side and age. The label is complete once the bet
-  is closed, at fill t + 7 at the latest; `walk_forward` therefore learns from rows up to refit - 8 only.
+- Inputs: one of the nine blocks of daily.py or all of them, in natural units: each number x as it is and once more
+  times the side of the bet ("this coin rose" becomes "it moved the bet's way"), whether that makes sense for it or not,
+  so nobody chooses which features have a direction. Plus the side and the age of the position.
+- Known at day[t], when the bet is made: the inputs, the rule's book, its side and age. The label is complete once the
+  bet is closed, at fill t + 7 at the latest; `walk_forward` therefore learns from rows up to refit - 8 only.
 - One model answers both uses, "size" and "veto". A rule needs 500 finished bets before its first model; until then, and
   before `core.FIRST`, it holds nothing.
 
-Everything lies on the slots of `context.slots`: about 50 coins a day instead of 400. `prepare` makes what the jobs share;
-a job writes only its own forecast to ctx.
+Everything lies on the slots of `context.slots`: about 50 coins a day instead of 400. `prepare` makes what the jobs
+share; a job writes only its own forecast to ctx.
 """
 import numpy as np
 
 from ... import classics, strategies
 from .. import core, meta, stack
 from ..context import slots
+from . import daily
 
 H = 7
-BLOCKS = ("price", "risk", "volume", "funding", "sectors", "sessions", "world", "rules", "positioning")
 
 
 def prepare(p, ctx):
     """Fill ctx with the inputs and, per rule, its bets: the arrays of `meta.label` on the slots."""
-    from . import daily
     ctx["combo_meta", "inputs"] = daily.natural(p, ctx)
     first = {family: (params, fn) for family, params, fn in reversed(strategies.GRID + classics.grid())}
     col, mask = slots(p)
@@ -41,7 +40,7 @@ def prepare(p, ctx):
 def features(ctx, rule: str, inputs: str) -> np.ndarray:
     """[T x K x F] float32: the columns x of the inputs, x times the side of the bet, the side, the age."""
     (X, blocks), b = ctx["combo_meta", "inputs"], ctx["combo_meta", rule]
-    x = X[:, :, [i for name in (BLOCKS if inputs == "all" else (inputs,)) for i in blocks[name]]]
+    x = X[:, :, [i for name in (daily.BLOCKS if inputs == "all" else (inputs,)) for i in blocks[name]]]
     side = b["side"][:, :, None].astype(np.float32)
     return np.concatenate([x, x * side, side, b["age"][:, :, None]], axis=2, dtype=np.float32)
 
@@ -68,4 +67,4 @@ def book(p, ctx, rule: str, inputs: str, use: str) -> np.ndarray:
 
 
 GRID = [[("combo_meta", {"rule": r, "inputs": i, "use": u}, book) for u in ("size", "veto")]
-        for r in stack.RULES for i in (*BLOCKS, "all")]
+        for r in stack.RULES for i in (*daily.BLOCKS, "all")]
