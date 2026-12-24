@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from pradolab.backtest.reality import block_length, day_counts, reality_check, sharpe_se
+from pradolab.backtest.reality import block_length, day_counts, drawn_days, mean_se, reality_check, sharpe_se
 from pradolab.xs import lab
 from pradolab.xs.__main__ import print_report, save
 from pradolab.xs.panel import DailyPanel
@@ -56,6 +56,32 @@ def test_block_length_grows_with_the_autocorrelation():
         assert np.mean([block_length(c) for c in ar1(rng, 800, 100, rho).T]) == pytest.approx(want, rel=0.2)
     assert np.mean([block_length(c) for c in rng.normal(size=(100, 800))]) < 2
     assert block_length(np.ones(100)) == 1
+
+
+def slow_se(x, block):
+    """Standard error of the columns' means under the stationary bootstrap, straight from the definition."""
+    t, z = len(x), x - x.mean(axis=0)
+    around = [(z * np.roll(z, k, axis=0)).mean(axis=0) for k in range(t)]
+    return np.sqrt((around[0] + 2 * sum((1 - k / t) * (1 - 1 / block) ** k * around[k] for k in range(1, t))) / t)
+
+
+def test_mean_se_is_the_spread_of_the_redrawn_means():
+    rng = np.random.default_rng(10)
+    for t, block in ((300, 1), (301, 4), (300, 25)):
+        x = ar1(rng, t, 3, 0.4)
+        assert np.allclose(mean_se(x.T, block), slow_se(x, block), rtol=1e-9)
+        assert np.allclose(mean_se(x.T, block), (day_counts(t, block, 8000, rng) @ x / t).std(axis=0), rtol=0.05)
+
+
+def test_long_blocks_and_rare_losses_do_not_make_luck_an_edge():
+    """Small wins every day and a rare loss that pays for them: no edge. With one error for all histories (Hansen) the
+    5% test said "edge" in 74 of these 100."""
+    rng = np.random.default_rng(11)
+    p = []
+    for s in range(100):
+        r = np.where(rng.random((500, 30)) < 0.02, -4.9, 0.1) + rng.normal(0, 0.2, (500, 30))
+        p.append(reality_check(r, n_boot=200, block=40, seed=s)["spa_p"])
+    assert np.mean(np.array(p) <= 0.05) <= 0.12
 
 
 def test_luck_alone_gives_uniform_p_values():
@@ -109,9 +135,10 @@ def test_adjusted_p_values_are_the_stepwise_procedure():
     rng = np.random.default_rng(7)
     r = rng.normal(size=(500, 12)) @ (np.eye(12) + 0.3) + np.linspace(-0.1, 0.35, 12)
     r[:, 5] *= 4
-    boot = day_counts(500, 3, 400, np.random.default_rng(0)) @ r / 500
-    t = r.mean(axis=0) / boot.std(axis=0)
-    luck = boot / boot.std(axis=0) - np.where(t < -math.sqrt(2 * math.log(math.log(500))), 0, t)
+    days = drawn_days(500, 3, 400, np.random.default_rng(0))
+    t = r.mean(axis=0) / slow_se(r, 3)
+    center = np.where(t < -math.sqrt(2 * math.log(math.log(500))), 0, r.mean(axis=0))
+    luck = np.array([(r[d].mean(axis=0) - center) / slow_se(r[d], 3) for d in days])
     out = reality_check(r, n_boot=400, block=3)
     steps = {}
     for alpha in (0.02, 0.05, 0.2, 0.5):

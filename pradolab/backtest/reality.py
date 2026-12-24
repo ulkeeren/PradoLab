@@ -13,7 +13,11 @@ instead of a formula for the best of N independent normal trials, they redraw th
 - Superior Predictive Ability (Hansen 2005) repairs both. Each mean is divided by its standard error, and a strategy
   whose t-value is below -sqrt(2 log log T) keeps its loss in the redrawn histories, so it stops counting. `spa_p` is
   this "consistent" version. `spa_upper_p` lets every strategy count (the Reality Check on t-values), `spa_lower_p`
-  none that lost.
+  none that lost. One thing differs from Hansen: he measures the standard error once and keeps it in every redrawn
+  history. Then a trial whose error came out too small by luck (few bets, a rare big loss that did not come, long runs
+  of days) looks great, and the redrawn histories are never allowed the same luck: over 4,290 trials without any edge
+  that test said "edge" at 5% in 25% to 67% of the cases. Here every redrawn history measures its own error, as Romano &
+  Wolf (2005) advise: 3% to 7%, at any run length.
 - Which ones survive (Romano & Wolf 2005, stepwise): accept the best, then test the next against the best of what is
   left, and so on. `p_adj` holds the adjusted p-values of their 2016 note: p_adj <= 5% are the strategies kept by the
   5% procedure, with at most a 5% chance that even one of them is a false discovery. It uses Hansen's centring (the
@@ -26,6 +30,7 @@ return. A net return series has the same mean in any order, so that test needs t
 is random") says nothing about fees, funding or a long bias. Returns are per period and simple, as in `overfit.py`.
 """
 import math
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -64,25 +69,60 @@ def block_length(r) -> float:
     return float(min(max(b, 1.0), 3 * math.sqrt(n), n / 3))
 
 
-def day_counts(t: int, block: float, n_boot: int, rng) -> np.ndarray:
-    """[n_boot x t] how often the stationary bootstrap draws each day (the last day is followed by the first).
-    A redrawn mean is then counts @ returns / t: no need to build the redrawn histories."""
+def drawn_days(t: int, block: float, n_boot: int, rng) -> np.ndarray:
+    """[n_boot x t] the days of every history of the stationary bootstrap (the last day is followed by the first)."""
     day = np.arange(t)
     jump = rng.random((n_boot, t)) < 1 / block
     jump[:, 0] = True
     run = np.maximum.accumulate(np.where(jump, day, 0), axis=1)  # where the current run began
     first = np.take_along_axis(rng.integers(t, size=(n_boot, t)), run, axis=1)
-    drawn = (first + day - run) % t + t * np.arange(n_boot)[:, None]
+    return (first + day - run) % t
+
+
+def day_counts(t: int, block: float, n_boot: int, rng) -> np.ndarray:
+    """[n_boot x t] how often the stationary bootstrap draws each day. A redrawn mean is then counts @ returns / t: no
+    need to build the redrawn histories."""
+    drawn = drawn_days(t, block, n_boot, rng) + t * np.arange(n_boot)[:, None]
     return np.bincount(drawn.ravel(), minlength=n_boot * t).reshape(n_boot, t).astype(float)
+
+
+def mean_se(x, block: float) -> np.ndarray:
+    """Standard error of the mean over the last axis: the spread the stationary bootstrap would give it, in closed form
+    (Politis & Romano 1994): the autocovariances of the days in a circle, weighted by the chance that two days stay in
+    one run."""
+    t = x.shape[-1]
+    lag = np.arange(t)
+    w = 2 * (1 - lag / t) * (1 - 1 / block) ** lag
+    w[0] = 1
+    w = np.fft.rfft(w).real
+    w[1:(t + 1) // 2] *= 2  # stands for its mirror image too
+    f = np.fft.rfft(x - x.mean(axis=-1, keepdims=True))
+    return np.sqrt(np.maximum((f.real ** 2 + f.imag ** 2) @ w, 0) / t ** 3)
+
+
+def redrawn(d, days, block: float) -> tuple[np.ndarray, np.ndarray]:
+    """([n_boot x N], [n_boot x N]) mean and standard error of every column of `d` in every redrawn history."""
+    n_boot, n = len(days), d.shape[1]
+    mean, se, rows = np.empty((n_boot, n)), np.empty((n_boot, n)), np.ascontiguousarray(d.T)
+    wide = min(n, 128)
+    many = 256 // wide
+
+    def part(job):
+        i, k = job
+        x = rows[i:i + wide][:, days[k:k + many]]  # [trials x histories x days]
+        mean[k:k + many, i:i + wide], se[k:k + many, i:i + wide] = x.mean(axis=-1).T, mean_se(x, block).T
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(part, [(i, k) for i in range(0, n, wide) for k in range(0, n_boot, many)]))
+    return mean, se
 
 
 def reality_check(returns, benchmark=0.0, *, n_boot: int = 2000, block: float | None = None, seed: int = 0) -> dict:
     """The tests of the module doc on the [T x N] returns of every trial, against `benchmark` (a number or [T] returns).
     Pass every trial that was run, losers too: the p-values are only as honest as that list. `block` is the mean run
-    length in periods; by default the longest that any trial needs (`block_length`), because too long only costs some
-    precision while too short hides dependence and makes luck look rare. All p-values are (k + 1) / (n_boot + 1). Dividing by
-    an estimated error makes the SPA slightly eager on short samples: with 60 simulated noise strategies its 5% test
-    rejected 4-7% of the time over six years of days and 6-10% over 500 days."""
+    length in periods; by default the longest that any trial needs (`block_length`), because too long only makes a real
+    edge harder to see while too short hides dependence and makes luck look rare. All p-values are
+    (k + 1) / (n_boot + 1)."""
     d = np.asarray(returns, dtype=float) - np.asarray(benchmark, dtype=float).reshape(-1, 1)
     if not np.isfinite(d).all():
         raise ValueError("returns and benchmark must be finite")
@@ -90,19 +130,19 @@ def reality_check(returns, benchmark=0.0, *, n_boot: int = 2000, block: float | 
     if block is None:
         block = max(block_length(c) for c in d.T)
     mean = d.mean(axis=0)
-    boot = day_counts(t, block, n_boot, np.random.default_rng(seed)) @ d / t
-    se = boot.std(axis=0)
-    live = se > 1e-12 * np.abs(d).max()  # a trial that never traded has no t-value: it cannot win
+    se = mean_se(d.T, block)
+    boot, boot_se = redrawn(d, drawn_days(t, block, n_boot, np.random.default_rng(seed)), block)
+    least = 1e-12 * np.abs(d).max()  # a trial that never traded has no t-value: it cannot win
 
-    def tvalue(x):
-        return np.maximum(np.divide(x, se, out=np.zeros(x.shape), where=live), 0.0)
+    def tvalue(x, se):
+        return np.maximum(np.divide(x, se, out=np.zeros(x.shape), where=se > least), 0.0)
 
     def p_value(luck, seen):
         return (np.sum(luck >= seen, axis=0) + 1) / (n_boot + 1)
 
-    stat = tvalue(mean)
+    stat = tvalue(mean, se)
     floor = -math.sqrt(2 * math.log(max(math.log(t), 1.0)))
-    luck = {name: tvalue(boot - np.where(hopeless, 0.0, mean)) for name, hopeless in (
+    luck = {name: tvalue(boot - np.where(hopeless, 0.0, mean), boot_se) for name, hopeless in (
         ("spa_p", mean < floor * se), ("spa_lower_p", mean < 0), ("spa_upper_p", False))}
     out = {"reality_check_p": float(p_value((boot - mean).max(axis=1), mean.max())),
            **{name: float(p_value(x.max(axis=1), stat.max())) for name, x in luck.items()}}
