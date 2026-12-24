@@ -33,8 +33,18 @@ def test_the_operators_on_a_few_days():
 
 
 def test_alpha12_fades_a_move_on_rising_volume_and_follows_it_on_falling_volume():
-    x = {"volume": np.array([[10.0, 10, 10], [20, 5, 10]]), "ret": np.array([[0.0, 0, 0], [0.03, 0.03, 0.03]])}
-    assert np.allclose(al.alpha12(x)[1], [-0.03, 0.03, 0])
+    x = {"volume": np.array([[10.0, 10, 10], [20, 5, 10]]), "ret": np.array([[0.0, 0, 0], [0.03, 0.03, 0.03]]),
+         "vol": np.full((2, 3), 0.6)}
+    assert np.allclose(al.alpha12(x)[1], [-0.05, 0.05, 0])
+
+
+def test_alpha12_is_unit_free_so_a_wild_coin_gets_no_extra_weight():
+    # the same move for its volatility: half the dollars in the coin that is twice as wild (it was the same dollars)
+    x = {"volume": np.array([[10.0] * 4, [20, 20, 5, 5]]), "vol": np.array([[0.3, 0.6, 0.3, 0.6]] * 2)}
+    x["ret"] = 0.1 * x["vol"]
+    ok = np.ones((1, 4), bool)
+    w = al.book(lab.xs_zscore(al.alpha12(x)[1:], ok), x["vol"][1:], ok)
+    assert np.allclose(w, [[-1 / 3, -1 / 6, 1 / 3, 1 / 6]])
 
 
 def test_alphas_6_and_101_by_hand():
@@ -89,6 +99,24 @@ def test_past_ic_finds_the_sign_of_a_predictor_with_one_day_of_delay():
     assert np.allclose(al.past_ic(perfect, r2, vol)[:150], got[:150])  # row t knows the return that ended at t, no more
 
 
+def test_past_ic_over_three_days_waits_until_they_are_over():
+    r = np.random.default_rng(1).normal(0, 0.03, (120, 30))
+    vol = np.full(r.shape, 0.5)
+    perfect = np.full(r.shape, NAN)
+    perfect[:-3] = r[1:-2] + r[2:-1] + r[3:]
+    got = al.past_ic(perfect, r, vol, days=3)
+    first = al.MIN_IC_DAYS + 2  # the 60th score is that of row 59, its three days end at row 62
+    assert not got[:first].any() and np.allclose(got[first:], 1)
+    r[100:] *= -1
+    assert np.allclose(al.past_ic(perfect, r, vol, days=3)[:100], got[:100])
+
+
+def test_persistence_is_the_slope_of_a_score_on_yesterdays():
+    s = np.array([[2.0, -2, NAN], [1, -1, 4], [1, -1, 2]])
+    # day 1: (2 + 2) / (4 + 4); day 2 adds 1 + 1 + 8 over 1 + 1 + 16
+    assert np.allclose(al.persistence(s), [NAN, 0.5, 14 / 26], equal_nan=True)
+
+
 def test_books_are_dollar_neutral_gross_one_and_skip_hole_days(full):
     p, x, ctx = full
     hole = int(np.flatnonzero(p.hole)[0])
@@ -108,6 +136,10 @@ def test_table_break_even_leaves_no_profit_and_netting_saves_trades(full):
     k, w = tab["rows"][12], al.trade(p, ctx, 12)
     net = lab.evaluate(p, w, start=300, R=ctx["R"], fee_bps=k["break_even_bps"], slippage_bps=0)["net"]
     assert abs(net.sum()) < 1e-3 < abs(k["break_even_bps"] / 1e4 * k["turnover_per_day"] * len(net))
+    n = len(net)
+    assert np.isclose(k["ic_sharpe"], k["t"] * np.sqrt(lab.YEAR / n), rtol=0.01)  # mean / sd, over a year of days
+    assert np.isclose(0.5 ** (1 / tab["rows"][31]["half_life_days"]), tab["rows"][31]["persistence"])
+    assert tab["rows"][31]["persistence"] > 0.5 > abs(k["persistence"])  # a 10-day average lasts, a day's move does not
     apart, netted = tab["separate"], tab["netted"]  # the same profit from fewer dollars traded
     assert netted["turnover_per_day"] < 0.9 * apart["turnover_per_day"]
     profit = [d["turnover_per_day"] * d["break_even_bps"] for d in (apart, netted)]
