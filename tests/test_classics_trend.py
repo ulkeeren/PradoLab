@@ -124,3 +124,34 @@ def test_a_missing_candle_closes_the_position():
     close = np.r_[np.full(30, 100.0), 103, 104, np.nan, 104][:, None]
     w = trend.turtle(panel(np.nan_to_num(close, nan=104)), {"ohlcv": candles(close, half=1.0)}, 20, 10)[:, 0]
     assert w[30] > 0 and w[32] == 0
+
+
+def test_a_reset_changes_the_size_and_not_the_trailing_stop():
+    close, atr = col(100, 110, 108, 103.9), col(1, 1, 2, 2)
+    w = trend.account(panel(close), close, atr, col(1, 0, 0, 0), 0 * close, 0.002, stop=3, trail=True, resize=2)[:, 0]
+    assert w[0] == pytest.approx(0.2) and np.isnan(w[1])
+    assert w[2] == pytest.approx(0.002 / 2 * 108)  # as if opened today: 0.2% of equity / an ATR of 2
+    assert w[3] == 0  # under 110 - 3 x 2; counted from the reset, the stop would be 108 - 6
+
+
+def test_clenow_core_resets_every_30_days_and_keeps_its_trades():
+    close = np.r_[np.full(120, 100.0), np.linspace(101, 200, 100), np.full(5, 150.0)][:, None]
+    x = {"ohlcv": candles(close, half=1.0)}
+    book, monthly = (np.flatnonzero(~np.isnan(trend.clenow_core(panel(close), x, **k)[:, 0])).tolist()
+                     for k in ({}, {"resize": 30}))
+    assert book == [120, 220] and monthly == [120, 150, 180, 210, 220]
+
+
+def test_clenow_plunger_enters_with_the_trend_on_the_day_the_pullback_passes_three_atr():
+    def run(*after, sign=1):
+        close = 500 + sign * (np.r_[np.arange(100.0, 250), after] - 100)[:, None]  # one step a day, the ATR is 2
+        return trend.clenow_plunger(panel(close), {"ohlcv": candles(close, half=1.0)})[:, 0], close[:, 0]
+
+    assert not np.nan_to_num(run(*[245] * 40)[0]).any()  # 5 from the extreme (250): under 3 ATR
+    for sign in (1, -1):  # 8 from the extreme at an ATR of 2.2
+        w, close = run(*[242] * 40, sign=sign)
+        assert np.flatnonzero(~np.isnan(w)).tolist() == [150] and np.sign(w[150]) == sign
+        assert abs(w[150]) == pytest.approx(0.002 / 2.1 * close[150], rel=0.03)
+    w = run(242, 241, 240, 239, 238, 237, 236, 235, 234, 233, 232, *[231] * 20)[0]
+    out = np.flatnonzero(~np.isnan(w))
+    assert out[0] == 150 and len(out) == 2 and w[out[1]] == 0  # stopped 3 ATR lower, and no new trade while it stays down
