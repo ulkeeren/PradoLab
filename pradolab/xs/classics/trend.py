@@ -1,18 +1,27 @@
 """The systematic trend followers: Carver, Clenow and the Turtles, on daily crypto perps.
 
-Robert Carver, "Systematic Trading" (2015) and "Advanced Futures Trading Strategies" (2023, strategy nine); numbers
-checked in his pysystemtrade and in the book's example code. No entries and exits, only a forecast per coin and day:
+Robert Carver, "Systematic Trading" (2015) and "Advanced Futures Trading Strategies" (2023, strategy nine). The numbers
+are those of his free code (github.com/robcarver17/pysystemtrade) and blog (qoppac.blogspot.com); what was not found
+there is named below. No entries and exits, only a forecast per coin and day:
 - `ewmac`: fast EMA minus slow EMA (slow = 4 x fast) of the price, over the daily volatility in price units, times a
   scalar that makes the average absolute forecast 10, capped at +-20. The speeds are averaged, multiplied by the
   forecast diversification multiplier (an average of imperfectly correlated forecasts is too small) and capped again.
-  `fastest` = 2 takes all six speeds, 16 the three slow ones of the 2015 book's example system.
+  A speed that a young coin lacks is left out and the multiplier stays, as he does it. `fastest` = 2 takes all six
+  speeds, 16 the three slow ones: only the trend half of the 2015 book's example system, the other half is carry
+  (`carver.carver_trend_carry`).
 - `breakout` (his blog, May 2016): 40 x (close - middle of the L-day range) / range, smoothed by an EMA of span L/4,
-  for L = 20..320 (he dropped 10 for its costs), scaled, combined and capped the same way.
+  for L = 20..320 (10 is left out for its costs), scaled, combined and capped the same way. Half of the L days and
+  half of the span are enough to start. The scalars are those of the post; his config of today is 12-15% lower.
 - Position: `target_vol` (20%) / volatility x forecast / 10, averaged over the coins. The volatility is 70% a 32-day
-  EWMA and 30% its own average since the listing (the book: over 10 years). Buffering: no trade while the position is
-  within 10% of an average position (forecast 10) of the target, else trade to the edge of that band.
+  EWMA (his code: 35 days) and 30% its own average since the listing (his code: over 10 years), from 10 returns on.
+  Buffering: no trade while the position is within 10% of an average position (forecast 10) of the target, else trade
+  to the edge of that band.
+- Not found in a free source: the scalar 12.1 of the fastest EWMAC (his 2015 config has 10.6) and the multipliers.
 - Deviations: no instrument diversification multiplier (coins move together; it only scales the book). A year has
   365 days here and about 256 in futures, so every span covers less calendar time.
+- Corrected in TG-71 (older results are of the code before): `breakout` waited for the whole range and span, so young
+  coins leaned to the fast speeds; the EWMA of the volatility started from the first squared return at full weight, so
+  a new coin's volatility was far off for months.
 
 Andreas Clenow:
 - `clenow_core` ("Following the Trend" 2013; rules on followingthetrend.com): buy a close above the last 50 closes if
@@ -38,11 +47,12 @@ Clenow and the Turtles trade fixed quantities, so `account` keeps a small accoun
 before costs) and turns it into weights. A day without an order is a NaN row: the book drifts. They read the traded
 candles, and a coin without a candle that day is closed; Carver's rules need closes only and read the marks.
 """
+from itertools import repeat
+
 import numpy as np
 
 from ...backtest.indicators import rolling_max, rolling_min, shift, sma
 from .. import lab
-from ..strategies import ewma_vol
 
 EWMAC_SCALAR = {2: 12.1, 4: 8.53, 8: 5.95, 16: 4.10, 32: 2.79, 64: 1.91}
 BREAKOUT_SCALAR = {20: 0.791, 40: 0.817, 80: 0.837, 160: 0.841, 320: 0.834}
@@ -75,19 +85,45 @@ def _cols(fn, x, n: int) -> np.ndarray:
 # --- Carver ---------------------------------------------------------------------------------------------------------
 def _vol(ctx) -> np.ndarray:
     """Annualised: 70% a recent EWMA, 30% its own average so far (volatility comes back to its long-run level)."""
-    fast = ewma_vol(ctx["r"], com=15.5)  # the centre of mass of a span of 32
+    fast = np.sqrt(_span(ctx["r"] ** 2, 32, 10) * lab.YEAR)
     return 0.7 * fast + 0.3 * np.nancumsum(fast, axis=0) / np.maximum(np.isfinite(fast).cumsum(axis=0), 1)
 
 
-def _forecast_book(p, ctx, forecasts, buffer: float, target_vol: float) -> np.ndarray:
-    """Scaled forecasts, one [T x N] per speed, to a buffered book (a speed a young coin lacks is left out)."""
-    f = np.clip(forecasts, -CAP, CAP)
-    n = np.isfinite(f).sum(axis=0)
-    f = np.clip(np.nansum(f, axis=0) / np.maximum(n, 1) * FDM[len(f)], -CAP, CAP)
+def _crossover(x, sd, fast: int) -> np.ndarray:
+    return (_span(x, fast) - _span(x, 4 * fast)) / sd
+
+
+def _in_range(close, n: int) -> np.ndarray:
+    """Where the close is in the range of the last n days (+-20 at its ends), smoothed; from half of the days on."""
+    ok = np.isfinite(close)
+    days = np.cumsum(ok, axis=0)
+    days[n:] = days[n:] - days[:-n]
+    before = np.full((n - 1, close.shape[1]), -np.inf)
+    hi, lo = (s * _cols(rolling_max, np.vstack([before, np.where(ok, s * close, -np.inf)]), n)[n - 1:] for s in (1, -1))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        raw = np.where(ok & (days >= n / 2), 40 * (close - (hi + lo) / 2) / (hi - lo), np.nan)
+    smooth = max(n // 4, 1)
+    return np.where(ok, _span(raw, smooth, (smooth + 1) // 2), np.nan)
+
+
+def _combine(forecasts, multiplier: float = 1.0, weights=None) -> np.ndarray:
+    """The average of the capped forecasts, each [T x N], times the multiplier, capped again (one that a young coin
+    lacks is left out; NaN where it has none)."""
+    total = share = 0.0
+    for f, k in zip(forecasts, weights or repeat(1.0)):
+        ok = np.isfinite(f)
+        total = total + np.where(ok, k * np.clip(f, -CAP, CAP), 0.0)
+        share = share + k * ok
+    f = np.divide(total, share, out=np.full(total.shape, np.nan), where=share > 0)
+    return np.clip(f * multiplier, -CAP, CAP)
+
+
+def _forecast_book(p, ctx, f, buffer: float, target_vol: float) -> np.ndarray:
+    """The combined forecast [T x N] to a buffered book."""
     vol = _vol(ctx)
-    ok = p.universe & (n > 0) & (vol > 0)
+    ok = p.universe & np.isfinite(f) & (vol > 0)
     average = np.where(ok, target_vol / np.where(ok, vol, 1) / np.maximum(ok.sum(axis=1, keepdims=True), 1), 0.0)
-    target, band = average * f / 10, buffer * average
+    target, band = average * np.nan_to_num(f) / 10, buffer * average
     held, r, w = np.zeros(f.shape[1]), np.nan_to_num(ctx["r"]), np.full(f.shape, np.nan)
     for t in range(len(w)):
         held = held * (1 + r[t]) / (1 + held @ r[t])
@@ -98,18 +134,13 @@ def _forecast_book(p, ctx, forecasts, buffer: float, target_vol: float) -> np.nd
 
 def ewmac(p, ctx, fastest: int, buffer: float = 0.10, target_vol: float = 0.20) -> np.ndarray:
     sd = p.close * _vol(ctx) / np.sqrt(lab.YEAR)  # daily, in price units
-    return _forecast_book(p, ctx, [k * (_span(p.close, s) - _span(p.close, 4 * s)) / sd
-                                   for s, k in EWMAC_SCALAR.items() if s >= fastest], buffer, target_vol)
+    f = [k * _crossover(p.close, sd, s) for s, k in EWMAC_SCALAR.items() if s >= fastest]
+    return _forecast_book(p, ctx, _combine(f, FDM[len(f)]), buffer, target_vol)
 
 
 def breakout(p, ctx, buffer: float = 0.10, target_vol: float = 0.20) -> np.ndarray:
-    out = []
-    for n, k in BREAKOUT_SCALAR.items():
-        hi, lo = _cols(rolling_max, p.close, n), _cols(rolling_min, p.close, n)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            raw = 40 * (p.close - (hi + lo) / 2) / (hi - lo)
-        out.append(k * np.where(np.isfinite(p.close), _span(raw, n // 4), np.nan))
-    return _forecast_book(p, ctx, out, buffer, target_vol)
+    f = _combine((k * _in_range(p.close, n) for n, k in BREAKOUT_SCALAR.items()), FDM[len(BREAKOUT_SCALAR)])
+    return _forecast_book(p, ctx, f, buffer, target_vol)
 
 
 # --- Clenow and the Turtles -----------------------------------------------------------------------------------------
