@@ -741,8 +741,10 @@ look-ahead by cutting the future off.
 | `regimes` | Hamilton and Baum (HMM), Lo and MacKinlay, Moreira and Muir, Kelly and Thorp | 0.56 (volatility-managed trend; 0.69 without) |
 
 Whether the best of them is luck is tested in `pradolab/backtest/reality.py` (White's Reality Check, Hansen's SPA,
-Romano and Wolf's survivors, Lo's standard error of a Sharpe ratio), which the reports now include:
-- The Turtle rule is not established. Its Deflated Sharpe over the 73 trials is 27% and the SPA p-value 15%; no trial
+Romano and Wolf's survivors, Lo's standard error of a Sharpe ratio), which the reports now include. Until 2026-12-24 the
+SPA measured each trial's error once, as Hansen does, and called luck an edge far too often (a test at 5% did so in 25% to
+67% of histories without any edge); now every redrawn history measures its own, and the numbers below are the new ones:
+- The Turtle rule is not established. Its Deflated Sharpe over the 73 trials is 27% and the SPA p-value 45%; no trial
   survives at 5%. The older Reality Check gives 4.5%, but it compares raw means, so the most volatile trial decides
   it, and this one runs at 116% volatility and lost 86% at its worst. 73 independent trials without any edge would
   show a best Sharpe of about 1.0.
@@ -775,7 +777,7 @@ Romano and Wolf's survivors, Lo's standard error of a Sharpe ratio), which the r
 - Nothing survives. The clock rules may have a small edge before costs, but less than half of what they cost to trade.
 - The straddle's profit comes from the mark price, whose wicks are shorter: on real trades of the same 190 releases it
   makes about 7 bps a trade before costs and loses after them. Price a rule with stops on trades before believing it.
-- With 90 trials the SPA p-value of the best one is 16.5% (no trial survives at 5%). Its Deflated Sharpe falls from 27% to 2%,
+- With 90 trials the SPA p-value of the best one is 46% (no trial survives at 5%). Its Deflated Sharpe falls from 27% to 2%,
   mostly because that formula reads the spread of all Sharpes as luck, and rules that surely lose (down to −4.5) widen
   it. With the spread that pure noise has it would be 60%. Lead with the SPA here; 95% is out of reach either way.
 - Not tested: trading the surprise of a release (no licensed consensus history, TG-57) and unscheduled headlines (the news
@@ -791,7 +793,7 @@ its later days have closed.
   with 30-day trend and Supertrend.
 - Drawing the swing on the day it happened instead of the day it was known (repainting) lifts structure 5 from 0.37 to 0.85.
 - Gaps do get filled: 84.0% of them, against 83.1% on a random walk. After a sweep the price tends to go on, not turn.
-- With 95 trials the SPA p-value of the best rule overall is 17.2%, PBO 36.9%; no trial survives at 5%.
+- With 95 trials the SPA p-value of the best rule overall is 46%, PBO 36.9%; no trial survives at 5%.
 
 ### Strategy catalogue: 69 more trials (TG-66)
 
@@ -862,7 +864,7 @@ python -m pradolab.xs joint DIR [DIR ...] --out ALL                       # coun
 | `release` | the hour after a US release, see the next section | 0.85 | -0.11 |
 
 - **Nothing survives the count.** Over all 261 trials of this lab (classics, catalogue, learned) the best one, `ml_sector`
-  ridge, gets SPA 12.9%, Reality Check 6.8% and a Deflated Sharpe of 7.6%.
+  ridge, gets SPA 51%, Reality Check 6.8% and a Deflated Sharpe of 7.6%.
 - That best one was partly lucky: its book is renewed every five days, and started on another day of the five it makes
   0.35 to 0.87 instead of 1.42; all five together 0.94. Without its 20 best days 0.24.
 - Trees against straight lines: ahead in all 8 pairs of `meta` and `stack`, in 11 of the 19 of `rank`, `hourly` and
@@ -882,9 +884,40 @@ python -m pradolab.xs joint DIR [DIR ...] --out ALL                       # coun
 - Trading the opens of London and New York with a model lost 16% to 23% a year: 1.8 bp per trade before costs of 14.
 - Quantile sizing lost everything in April 2026 when RAVE rose 80-fold: a model that never saw such a move sizes for the
   ones it saw.
-- `pooled` (TG-68) asks whether the positioning result holds beyond BTC and ETH: one model over all L1, L2 and big coins,
-  8 trials, not run yet. Its data must be fetched first (`metrics` above).
+- `pooled` (TG-68) asks whether the positioning result holds beyond BTC and ETH: one model over all L1, L2 and big coins
+  (260, `metrics` above fetches their data), 8 trials. It does not, or not clearly: a linear model gains from it (-0.24 to
+  0.23 for direction), XGBoost loses (1.00 to 0.82), and each Sharpe has an error of 0.4. Ranking the coins every four
+  hours makes 1.1 before costs with XGBoost and loses it all to fees (75% a year).
 - `context` needs `ROOT/outside/` (`outside.py`: DefiLlama, FRED, Wikimedia; personal use, do not republish).
+
+### Every combination at once (`pradolab/xs/learned/combos/`, TG-70)
+
+4,290 XGBoost trials from 3,774 models, all listed before the first run, to ask which kind of input helps rather than which
+model won:
+- `daily` (3,306 trials): every mixture of nine blocks of inputs x two questions (which coins, which direction) x 1, 7 or 28
+  days; then tree depth, number of trees, loss and training window; then other ways to trade the same forecast.
+- `meta` (480): meta-labels for each of 24 rules with each block of inputs, to size its bets or to veto them.
+- `hourly` (504): every mixture of six blocks for the L1, L2 and big coins, 4 to 72 hours ahead.
+
+```bash
+python -m pradolab.xs combos --root E:\tgdata --device cuda --workers 3   # goes on where it stopped; about 6 hours here
+```
+
+- **Nothing survives.** Together with the 269 trials from before (4,559 in all) the best one is still `ml_sector` ridge at 1.42:
+  SPA 43%, Reality Check 23%, Deflated Sharpe 30%, PBO 39%. The best new one makes 1.24 (hourly, below).
+- **Yesterday's winner is not tomorrow's.** The best 5% of the trials in the first half of the years had a Sharpe of 1.19
+  there and 0.21 in the second half, all trials 0.25. An account that every 91 days moved to the best trial so far made 0.08;
+  one that held the best 5% so far 0.41, about the same as holding all of them (0.31, each +/- 0.4).
+- **Which inputs help a daily model:** the votes of the 24 textbook rules, +0.17 +/- 0.04 on the Sharpe over 1,530 pairs of
+  trials with and without them. Volume and past prices may add 0.07 (+/- 0.04); sectors, sessions, risk, the outside world,
+  funding and positioning add nothing that can be told from zero. This was read after nine blocks were tried on one history.
+- The longer horizons do better when ranking coins (0.04 for a day, 0.40 for a week, 0.51 for four weeks on average): fewer
+  trades, lower costs. Forecasting each coin's direction from daily bars makes nothing at a week or longer.
+- Tree depth, number of trees and training on two years instead of all of them hardly matter.
+- **Meta-labeling** lifts the average rule by 0.14 (veto) to 0.18 (size), mostly bad rules that become less bad. Not a clean
+  comparison: those books also close every bet after 7 days and hold nothing before their first model. The best is 0.95.
+- **Hourly:** the direction books average 0.6 at 12 to 72 hours, and the best, 1.24, falls 53% at its worst and pays 35% a
+  year in fees. The ranking books lose at every horizon.
 
 ### Trading a US release (`pradolab/xs/release.py`, `newsbooks.py`, TG-67)
 
@@ -903,7 +936,7 @@ after the release, in basis points per usual miss. A round trip costs about 14.
   a trade before costs; 60 seconds late -1.01 and -0.04. Fading small surprises loses.
 - XGBoost over everything known at the release (`learned/release.py`, 6 trials): 0.85 after 5 seconds, 0.31 after 60. After
   60 seconds it does as well without the number (0.35).
-- Over these 14 trials alone the SPA p-value is 10%: not proof, and all of it assumes a source that answers in 5 seconds.
+- Over these 14 trials alone the SPA p-value is 9%: not proof, and all of it assumes a source that answers in 5 seconds.
 - A long and a short opened a minute before the release, one of them closed at the news (12 variants, not in the lab's
   count): closing the wrong leg by the number earns what entering one side at that moment earns, minus about 14 bp for
   opening the pair (25 seconds late: -12 bp a trade). Resting stops of 10 to 40 bp instead, which need no reading, lose 25
