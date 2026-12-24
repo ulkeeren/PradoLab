@@ -24,7 +24,9 @@
   (high + low + close) / 3 from its 20-day average, in units of 0.015 mean absolute deviations. His use is trend
   following: long while it is above +100, short while it is below -100, else out.
 - `aroon`: Tushar Chande (Stocks & Commodities, September 1995). Up = 100 x (25 - days since the 25-day high) / 25, Down
-  the same for the low. Long once Up is above Down, short once Down is above Up: which extreme is fresher.
+  the same for the low. Long once Up is above Down, short once Down is above Up: which extreme is fresher. That is only
+  the crossover: ChartSchool (the Aroon page of chartschool.stockcharts.com) also asks for Up above 50 with Down below
+  50, and then for Up at 100, before it calls a new trend.
 
 Sizing, gaps, holes and the universe are those of `indicators.py`: every coin a small account at 40% volatility, averaged
 over the coins whose indicator is defined. All but `golden_cross` (mark close) read the traded high, low and close.
