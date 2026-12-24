@@ -1,4 +1,6 @@
 import json
+import os
+import signal
 import subprocess
 import sys
 from urllib.parse import parse_qs, urlsplit
@@ -405,16 +407,17 @@ def test_one_process_per_root_and_no_stale_lock(world, tmp_path, monkeypatch, ca
     w = world()
     w.at(0, 1)
     monkeypatch.setattr(books, "Runner", lambda root: pytest.fail("the second instance must not get here"))
-    code = ("import sys, time; from pradolab.xs.books import lock; f = lock(sys.argv[1]); "
-            "print(f is not None, flush=True); time.sleep(60)")
+    code = ("import os, sys, time; from pradolab.xs.books import lock; f = lock(sys.argv[1]); "
+            "print(f is not None, os.getpid(), flush=True); time.sleep(60)")
     p = subprocess.Popen([sys.executable, "-c", code, str(tmp_path)], stdout=subprocess.PIPE, text=True)
+    got, pid = p.stdout.readline().split()
     try:
-        assert p.stdout.readline().strip() == "True"
+        assert got == "True"
         assert books.run(tmp_path, once=True) == 1
         books.status(tmp_path)
         assert "runner: running" in capsys.readouterr().out
     finally:
-        p.kill()  # as a power cut: no clean-up
+        os.kill(int(pid), signal.SIGTERM)  # as a power cut: no clean-up. In a venv `p` is only the launcher
         p.wait()
     books.status(tmp_path)
     out = capsys.readouterr().out
