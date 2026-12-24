@@ -12,7 +12,8 @@ gives each answer with the time we had it:
     all but FOMC  the two news desks of headlines.py, over Bluesky's public stream (no polling); they also carry the
                   economists' forecast
 
-Each source is asked twice a second over LANES connections that take turns, so an answer that hangs holds up nothing.
+Each source is asked once a second (the BLS blocks programs that ask more often) over LANES connections that take turns,
+so an answer that hangs holds up nothing.
 bea.gov keeps its pages, and its "not found", in a cache for 60 seconds. So a page that is born with the release is
 asked under an address of its own each time (?number), which the cache has never seen. On 2026-12-23 the PCE page was
 written after 7 seconds and we read it after 25; the RSS file, not cached, had GDP after 7, the cached GDP page only
@@ -138,14 +139,14 @@ class Page:
         return (got, _label(body)) if got else None
 
     def times(self):
-        """When to ask, in seconds after the release: twice a second, slower after half a minute and after two."""
+        """When to ask, in seconds after the release: every second, slower after two minutes."""
         if self.at:
             yield from self.at
             return
         t = 0.0
         while True:
             yield t
-            t += 0.5 if t < 30 else 1 if t < 120 else 10
+            t += 1 if t < 120 else 10
 
     def run(self, ts: int, clock, out, stop):
         """The first lane with a new figure ends it for all."""
@@ -154,9 +155,9 @@ class Page:
         def after() -> float:
             return (clock() - ts) / 1000
 
-        def lane():
+        def lane(i):
             page = copy.copy(self)  # with a connection of its own
-            if stop.wait(max(0.0, -READY_S - after())):
+            if stop.wait(max(0.0, i - READY_S - after())):
                 return
             while after() < -TIMEOUT_S:
                 try:
@@ -187,9 +188,9 @@ class Page:
                                      "took_ms": round((time.monotonic() - t0) * 1000)})
                     return
 
-        for _ in range(LANES - 1):
-            threading.Thread(target=lane, daemon=True, name=self.name).start()
-        lane()
+        for i in range(1, LANES):
+            threading.Thread(target=lane, args=(i,), daemon=True, name=self.name).start()
+        lane(0)
 
 
 def _label(body: bytes) -> str:

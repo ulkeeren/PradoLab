@@ -105,7 +105,7 @@ def test_a_page_counts_only_once_it_changed(monkeypatch, one_lane):
     page = asked(monkeypatch, live.Page("bea_income", "https://x.test/a", live.bea_income), answers)
     got = run(page, clock).get_nowait()
     # the same figures as last month, but November's page: read at the 5th question after the release
-    assert (got.pop("took_ms") >= 0, got) == (True, {"source": "bea_income", "seen": 2000.0,
+    assert (got.pop("took_ms") >= 0, got) == (True, {"source": "bea_income", "seen": 4000.0,
                                                     "values": {"pce_mm": 0.3, "core_pce_mm": 0.3}})
     assert not answers
 
@@ -119,13 +119,13 @@ def test_old_figures_never_pass_for_new_ones(monkeypatch, one_lane, caplog):
     assert "unknown, not used" in caplog.text
     # a page born with the release has no old state to mistake: missing before, whatever it says counts
     page = asked(monkeypatch, live.Page("bea_income", "https://x.test/a", live.bea_income, born=True), [b"", b"", old])
-    assert run(page, Clock(-60_000.0)).get_nowait()["seen"] == 500.0
+    assert run(page, Clock(-60_000.0)).get_nowait()["seen"] == 1000.0
 
 
 def test_a_hanging_answer_holds_up_nothing(monkeypatch):
-    monkeypatch.setattr(live, "READY_S", 0.4)
+    monkeypatch.setattr(live, "READY_S", 2.4)
     monkeypatch.setattr(live, "TIMEOUT_S", 0.1)
-    page, ts, lock, n = live.Page("a", "https://x.test/a", lambda b: {"x": 1.0}, born=True), time.time() + 0.5, \
+    page, ts, lock, n = live.Page("a", "https://x.test/a", lambda b: {"x": 1.0}, born=True), time.time() + 2.5, \
         threading.Lock(), [0]
 
     def get():
@@ -135,12 +135,12 @@ def test_a_hanging_answer_holds_up_nothing(monkeypatch):
             n[0] += 1
             first = n[0] == 1
         if first:
-            time.sleep(2)  # hangs; the next lane asks half a second after it
+            time.sleep(2)  # hangs; the next lane asks a second after it
         return b"new"
     monkeypatch.setattr(page, "get", get)
     out = queue.Queue()
     threading.Thread(target=page.run, args=(ts * 1000, lambda: time.time() * 1000, out, threading.Event())).start()
-    assert 400 < out.get(timeout=3)["seen"] - ts * 1000 < 1500
+    assert 900 < out.get(timeout=6)["seen"] - ts * 1000 < 1800
     time.sleep(max(0.0, ts + 2.3 - time.time()))
     assert out.empty() and n[0] < 5  # the late answer does not count again, and nobody goes on asking
 
@@ -161,7 +161,7 @@ def test_turns_missed_while_an_answer_hung_are_not_made_up_for(monkeypatch, one_
 def test_times_slow_down():
     t = live.Page("a", "https://x.test/a", None).times()
     t = [next(t) for _ in range(200)]
-    assert t[:3] == [0.0, 0.5, 1.0] and sum(x <= 600 for x in t) == 199  # a BLS key has 500 questions a day
+    assert t[:3] == [0.0, 1.0, 2.0] and sum(x <= 600 for x in t) == 169  # a BLS key has 500 questions a day
 
 
 def test_get_passes_the_cache_and_refuses_errors(monkeypatch):
