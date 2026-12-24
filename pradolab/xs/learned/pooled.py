@@ -61,8 +61,8 @@ def symbols(root, p) -> list[str]:
 
 
 def market(p, ctx, root):
-    """(panel every STEP hours, volatility, slots, {positioning: [T x K x F] inputs}). `slots` [T x K] are the columns of each
-    row's members, padded with others."""
+    """(panel every STEP hours, volatility, slots, {positioning: [T x K x F] inputs}, all their names). `slots` [T x K]
+    are the columns of each row's members, padded with others. Without positioning: the first inputs of the same array."""
     key = ("pooled", "market")
     if key not in ctx:
         member = members(root, p)
@@ -80,29 +80,29 @@ def market(p, ctx, root):
             f |= {f"btc_{h}": np.repeat(f[f"ret_{h}"][:, [btc]], len(names), axis=1) for h in (4, 24)}
             for name, x in (("day", turn), ("week", turn / 7)):
                 f |= {f"{name}_{g.__name__}": np.repeat(g(x)[:, None], len(names), axis=1) for g in (np.sin, np.cos)}
-            price = np.stack([take(v) for v in f.values()], axis=2)
             hours, more = np.arange(P.day[0], P.day[-1] + 1, HOUR_MS) - DELAY_MS, {}
             for j, s in enumerate(names):  # coin by coin: all of them on the hour would take gigabytes
                 for name, v in hourly.positioning_features(root, hours, [s]):
                     more.setdefault(name, np.empty(P.close.shape, np.float32))[:, j] = v[::STEP, 0]
         have = sum(os.path.exists(metrics.path(root, s)) for s in names)
         print(f"{have} of {len(names)} coins have positioning data", flush=True)
-        both = np.concatenate([price, np.stack([take(v) for v in more.values()], axis=2)], axis=2)
-        ctx[key] = P, sigma, slots, {False: price, True: both}
+        X = np.stack([take(v) for v in (*f.values(), *more.values())], axis=2)
+        ctx[key] = P, sigma, slots, {False: X[:, :, :len(f)], True: X}, [*f, *more]
     return ctx[key]
 
 
-def expected_move(p, ctx, root, model: str, positioning: bool) -> np.ndarray:
-    """[T x N] the move each member is expected to make over the next AHEAD hours, NaN for the others."""
-    P, sigma, slots, X = market(p, ctx, root)
-    ahead = AHEAD // STEP
+def expected_move(p, ctx, root, model: str, positioning: bool = True, hours: int = AHEAD, columns=None) -> np.ndarray:
+    """[T x N] the move each member is expected to make over the next `hours`, NaN for the others. `columns`: a tuple of
+    the inputs to use, by their place in the names of `market`."""
+    P, sigma, slots, X, _ = market(p, ctx, root)
+    X, ahead = X[positioning] if columns is None else np.take(X[True], columns, axis=2), hours // STEP
     ret = core.outcome(P, ahead, funding=False)
     y, mask = (np.take_along_axis(v, slots, 1) for v in (np.where(np.isfinite(ret), ret > 0, np.nan),
                                                          P.universe & (sigma > 0)))
     fit = core.booster({"objective": "binary:logistic"}) if model == "xgb" else hourly.logistic()
     up = np.full(sigma.shape, np.nan)
-    np.put_along_axis(up, slots, hourly.forecast(ctx, ("pooled", model, positioning), P, X[positioning], y, mask, ahead,
-                                                 fit), 1)
+    np.put_along_axis(up, slots, hourly.forecast(ctx, ("pooled", model, positioning, hours, columns), P, X, y, mask,
+                                                 ahead, fit), 1)
     logc = np.log(P.close)
     return (2 * up - 1) * _mean(np.abs(logc - delay(logc, ahead)), MONTH // STEP)
 

@@ -10,7 +10,7 @@ from test_learned_hourly import (CUT, D0, DAYS, EVERY, FIRST, HOUR, MIN, NAMES, 
                                  write)
 
 from pradolab.record import metrics
-from pradolab.xs.learned import core, hourly, pooled
+from pradolab.xs.learned import core, pooled
 from pradolab.xs.panel import DAY_MS, EXCHANGE, read_mark
 
 COST = {"fee_bps": 5, "slippage_bps": 2}
@@ -75,10 +75,9 @@ def test_only_positioning_rows_published_by_the_decision_are_used(tmp_path):
     # at 01:00 the snapshot of 00:55 is out, that of 01:00 is not; nor is the taker row of 00:55, which ends at 01:00
     store_metrics(tmp_path, "BTCUSDT", ts, oi=np.select([ts >= now, ts == now - 5 * MIN], [1e9, 4.0], 2.0),
                   taker_ratio=np.where(ts >= now - 5 * MIN, 1e6, 1.0))
-    P, _, slots, X = pooled.market(p, ctx, str(tmp_path))
-    names = [k for k, _ in hourly.positioning_features(tmp_path, P.day[:200], ["BTCUSDT"])]
+    P, _, slots, X, names = pooled.market(p, ctx, str(tmp_path))
     k = int(np.flatnonzero(P.day == now)[0])
-    more = dict(zip(names, X[True][k, np.flatnonzero(slots[k] == 0)[0], X[False].shape[2]:]))
+    more = dict(zip(names, X[True][k, np.flatnonzero(slots[k] == 0)[0]]))
     assert more["oi_4"] == pytest.approx(np.log(2)) and more["taker_1"] == more["taker_4"] == 0
 
 
@@ -97,7 +96,7 @@ def test_a_forecast_and_a_day_do_not_change_when_the_future_is_cut_off(worlds, m
     monkeypatch.setattr(core, "EVERY", EVERY)
     (p, ctx), (q, known) = worlds
     full, cut = fn(p, ctx, **params), fn(q, known, **params)
-    key = ("hourly", "pooled", params["model"], params["positioning"])
+    key = ("hourly", "pooled", params["model"], params["positioning"], pooled.AHEAD, None)
     a, b = ctx[key][0], known[key][0]
     assert np.isfinite(b[-1]).sum() == 12 and np.nanstd(b) > 0  # all coins, with metrics or without
     assert np.allclose(a[:len(b)], b, rtol=1e-6, atol=1e-9, equal_nan=True)
