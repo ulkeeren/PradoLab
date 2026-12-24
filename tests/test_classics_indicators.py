@@ -39,6 +39,22 @@ def test_kama_is_fast_in_a_trend_and_almost_still_in_noise():
     assert k[3] == pytest.approx(k[2] + (2 / 31) ** 2 * (11 - k[2]))  # up 1, down 1: ER = 0
 
 
+def test_efficiency_ratio_of_kaufmans_own_example():
+    # table 1.1 of "Trading Systems and Methods": about the same path, 595 and 554, but a net move of 35 against 310
+    noisy, clean = np.array([[440.0, 510, 390, 470, 410, 530, 430, 475], [440, 549, 627, 587, 566, 725, 664, 750]])
+    assert ind.efficiency_ratio(noisy, 7)[-1] == 35 / 595 and ind.efficiency_ratio(clean, 7)[-1] == 310 / 554
+    assert np.isnan(ind.efficiency_ratio(noisy, 7)[:-1]).all() and np.isnan(ind.efficiency_ratio(noisy, 8)).all()
+
+
+def test_kama_filter_adds_up_the_moves_since_the_turn(monkeypatch):
+    monkeypatch.setattr(ind, "kama", lambda c, *speeds: c)  # the prices below are the path of KAMA itself
+    c = 1000 + np.r_[10 * (-1.0) ** np.arange(40), -10 + 0.9 * np.arange(1, 11)]
+    # the zigzag ends with a fall of 20; its changes of +-20 make the filter about 0.1 x 19. The low is 990, and
+    # +0.9 and +1.8 are inside the filter, +2.7 is not. One day's change, 0.9, never is in these ten days
+    assert side(panel(c), ind.kaufman_kama)[39:].tolist() == [-1, -1, -1] + [1] * 8
+    assert side(panel(2000 - c), ind.kaufman_kama)[39:].tolist() == [1, 1, 1] + [-1] * 8
+
+
 def test_connors_buys_the_dip_of_an_uptrend_and_sells_the_bounce():
     up = 100 * np.exp(0.01 * np.arange(260) + 0.02 * (-1.0) ** np.arange(260))
     c = np.r_[up, up[-1] * np.array([0.9, 0.8, 0.7, 0.71, 1.02])]
