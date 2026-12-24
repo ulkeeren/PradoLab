@@ -2,6 +2,7 @@
 python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-bps 5] [--slippage-bps 2]
 python -m pradolab.xs classics --root E:\\tgdata [--only trend,sessions,news,fomc,positioning,release] [--out DIR]
 python -m pradolab.xs learned --root E:\\tgdata [--only rank,meta] [--out DIR]
+python -m pradolab.xs metrics --root E:\\tgdata
 python -m pradolab.xs joint RUN_DIR [RUN_DIR ...] --out DIR
 python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
 python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:\\tgdata\\logs\\paper-books.log]
@@ -22,6 +23,7 @@ Runs at Windows' idle CPU and lowest disk priority: the recorder shares both.
 """
 import argparse
 import json
+import logging
 import math
 import os
 import sys
@@ -234,6 +236,7 @@ def main():
         c = sub.add_parser(name, help=f"{what}, with every trial counted")
         add_run_args(c)
         c.add_argument("--only", help=f"modules of pradolab/xs/{where}, comma-separated; only these are counted then")
+    add_panel_args(sub.add_parser("metrics", help="fetch the open interest and long/short ratios learned/pooled.py reads"))
     j = sub.add_parser("joint", help="count the trials of several saved runs together in the overfitting checks")
     j.add_argument("runs", nargs="+", help="folders written by the commands above")
     j.add_argument("--out", required=True)
@@ -248,6 +251,14 @@ def main():
     background()
     if args.cmd == "panel":
         coverage(get_panel(args))
+    elif args.cmd == "metrics":
+        from ..record import metrics
+        from .learned import pooled
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+        coins = pooled.symbols(args.root, get_panel(args))
+        print(f"{len(coins)} coins; a stopped run goes on where it was")
+        # 12 KB a file: 16 small-window connections stay far below the speed limit, the round trips set the pace
+        metrics.run(args.root, coins, workers=16)
     elif args.cmd == "joint":
         joint(args.runs, args.out)
     elif args.cmd == "strategies":

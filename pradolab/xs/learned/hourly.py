@@ -36,6 +36,8 @@ with missing marks; a move across such a hole lands on the first hour after it.
 shortcut: fills are the MARK price, a few basis points from the last trade on liquid perps (xs/panel.py) and more on
 small ones. Price a winner on trades before believing it.
 """
+import os
+
 import numpy as np
 import pyarrow.parquet as pq
 
@@ -116,10 +118,14 @@ def price_features(P, bars, sigma, step: int):
         yield f"funding_{h}", _mean(delay(P.funding, 1), k(h)) * k(h)
 
 
-def positioning_features(root, grid):
-    """(name, [T x 2]) from open interest, long/short and taker ratios of BTC and ETH at the full hours `grid`."""
+def positioning_features(root, grid, symbols=SYMBOLS):
+    """(name, [T x N]) from open interest, long/short and taker ratios of `symbols` at the hourly times `grid`."""
     columns = {c: [] for c in ("oi", *CROWD, "taker_ratio")}
-    for s in SYMBOLS:
+    for s in symbols:
+        if not os.path.exists(metrics.path(root, s)):
+            for c in columns.values():
+                c.append(np.full(len(grid), np.nan))
+            continue
         x = pq.read_table(metrics.path(root, s))
         ts, v = x["ts"].to_numpy(), {c: x[c].to_numpy() for c in columns}
         v = {c: np.log(np.where(a > 0, a, np.nan)) for c, a in v.items()}
@@ -130,7 +136,8 @@ def positioning_features(root, grid):
         ok = np.isfinite(v["taker_ratio"])
         a, b = np.searchsorted(ts, grid - HOUR_MS), np.searchsorted(ts, grid)  # row H itself covers H to H:05: left out
         total, n = (np.r_[0, np.cumsum(y)] for y in (np.where(ok, v["taker_ratio"], 0), ok))
-        columns["taker_ratio"].append((total[b] - total[a]) / (n[b] - n[a]))
+        with np.errstate(invalid="ignore"):
+            columns["taker_ratio"].append((total[b] - total[a]) / (n[b] - n[a]))
     x = {c: np.column_stack(v) for c, v in columns.items()}
     for h in (1, 4, 24, 168):
         yield f"oi_{h}", x["oi"] - delay(x["oi"], h)
@@ -220,9 +227,9 @@ def expected_move(p, ctx, root, hours: int, model: str, positioning: bool = True
 
 # --- the trades ----------------------------------------------------------------------------------------------------
 
-def follow(move) -> np.ndarray:
-    """+1 from a predicted move above COST on, -1 from one below -COST on, 0 before the first."""
-    side = np.where(move > COST, 1.0, np.where(move < -COST, -1.0, np.nan))
+def follow(move, out=False) -> np.ndarray:
+    """+1 from a predicted move above COST on, -1 from one below -COST on, 0 before the first and from where `out` on."""
+    side = np.where(out, 0.0, np.where(move > COST, 1.0, np.where(move < -COST, -1.0, np.nan)))
     return np.nan_to_num(np.column_stack([_ffill(s) for s in side.T]))
 
 

@@ -60,8 +60,9 @@ def update(root, symbols: list[str], gate, fetch=backfill.fetch, list_keys=backf
         dest = path(root, s)
         have = set((pq.read_table(dest, columns=["ts"])["ts"].to_numpy() // futures.MINUTE_MS // 1440).tolist()
                    if os.path.exists(dest) else [])
-        keys = [k for k, _ in list_keys(f"data/futures/um/daily/metrics/{s}/", gate) if k.endswith(".zip")]
-        todo = [k for k in keys if int(np.datetime64(re.search(r"\d{4}-\d\d-\d\d", k)[0]).astype(int)) not in have]
+        keys = {m[0]: m[1] for k, _ in list_keys(f"data/futures/um/daily/metrics/{s}/", gate)  # there is a "-1993.zip"
+                if (m := re.fullmatch(r".*-(\d{4}-\d\d-\d\d)\.zip", k))}
+        todo = [k for k, d in keys.items() if int(np.datetime64(d).astype(int)) not in have]
         log.info("metrics %s: %d of %d days to fetch", s, len(todo), len(keys))
 
         def get(key):
@@ -78,8 +79,8 @@ def update(root, symbols: list[str], gate, fetch=backfill.fetch, list_keys=backf
     return out
 
 
-def run(root, symbols: list[str]) -> dict:
+def run(root, symbols: list[str], workers: int = 4) -> dict:
     background()
     gate = backfill.Gate(root, backfill.Throttle(5 * 125_000), backfill.PauseRule(),
                          backfill.meta_path(root, "backfill.stop"), min_free=50e9)
-    return update(root, symbols, gate)
+    return update(root, symbols, gate, workers=workers)
