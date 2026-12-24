@@ -87,12 +87,15 @@ def pbo(returns, blocks: int = 16) -> float:
         sd = np.sqrt(np.maximum(b / rows - mean ** 2, 0.0))
         return np.where(sd > 0, mean / np.where(sd > 0, sd, 1.0), 0.0)
 
-    ins_1, ins_2 = pick @ s1, pick @ s2
-    ins, oos = sharpe(ins_1, ins_2), sharpe(s1.sum(0) - ins_1, s2.sum(0) - ins_2)
-    won = oos[np.arange(len(halves)), ins.argmax(axis=1)][:, None]
-    rank = (oos < won).sum(axis=1) + ((oos == won).sum(axis=1) + 1) / 2  # 1 = worst .. n = best, ties averaged
-    logit = np.log(rank / (n + 1 - rank))  # logit of the relative rank rank / (n + 1)
-    return float(np.mean(logit <= 0))
+    lost = 0
+    for some in np.array_split(pick, math.ceil(len(pick) * n / 4e6)):  # thousands of trials: not all splits at once
+        ins_1, ins_2 = some @ s1, some @ s2
+        ins, oos = sharpe(ins_1, ins_2), sharpe(s1.sum(0) - ins_1, s2.sum(0) - ins_2)
+        won = oos[np.arange(len(some)), ins.argmax(axis=1)][:, None]
+        rank = (oos < won).sum(axis=1) + ((oos == won).sum(axis=1) + 1) / 2  # 1 = worst .. n = best, ties averaged
+        logit = np.log(rank / (n + 1 - rank))  # logit of the relative rank rank / (n + 1)
+        lost += np.sum(logit <= 0)
+    return float(lost / len(pick))
 
 
 def purged_kfold(t0, t1, k: int = 5, embargo: float = 0) -> list[tuple[np.ndarray, np.ndarray]]:

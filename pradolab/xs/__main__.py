@@ -3,6 +3,7 @@ python -m pradolab.xs strategies --root E:\\tgdata [--since 2021-01-01] [--fee-b
 python -m pradolab.xs classics --root E:\\tgdata [--only trend,sessions,news,fomc,positioning,release] [--out DIR]
 python -m pradolab.xs learned --root E:\\tgdata [--only rank,meta] [--out DIR]
 python -m pradolab.xs metrics --root E:\\tgdata
+python -m pradolab.xs combos --root E:\\tgdata [--only daily,meta,hourly] [--out DIR] [--device cuda]
 python -m pradolab.xs joint RUN_DIR [RUN_DIR ...] --out DIR
 python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
 python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:\\tgdata\\logs\\paper-books.log]
@@ -119,18 +120,22 @@ def label(m: dict) -> str:
     return m["family"] + " " + ",".join(f"{k}={v}" for k, v in m["params"].items())
 
 
-def print_report(rep: dict, bench: dict):
+def print_report(rep: dict, bench: dict, rows: int = 300):
+    shown = rep["trials"]
+    if len(shown) > rows:
+        shown = sorted(shown, key=lambda m: -np.nan_to_num(m["sharpe"]))[:30]
+        print(f"\nthe best {len(shown)} of {len(rep['trials']):,} trials; report.json has all")
     print(f"\n{'trial':<44}" + "".join(f"{h:>10}" for _, h, _ in COLS))
-    for m in rep["trials"] + [{"family": k, "params": {}, **v} for k, v in bench.items()]:
+    for m in shown + [{"family": k, "params": {}, **v} for k, v in bench.items()]:
         print(f"{label(m):<44}" + "".join(f"{_cell(m.get(c), k):>10}" for c, _, k in COLS))
     if any("gross_bps" in m for m in rep["trials"]):
         print(f"\n{'per trade (one coin, in and out)':<44}{'trades/yr':>10}{'win rate':>10}{'gross bp':>10}{'fund. bp':>10}"
               f"{'break-even bp per side':>24}")
-    for m in rep["trials"]:
+    for m in shown:
         if "gross_bps" in m:
             print(f"{label(m):<44}{m['trades_per_year']:>10.0f}{_cell(m['win_rate'], '%'):>10}{m['gross_bps']:>10.1f}"
                   f"{m['funding_bps']:>10.1f}{m['breakeven_bps']:>24.1f}")
-    for m in rep["trials"]:
+    for m in shown:
         if m["ruined"] is not None:
             print(f"lost everything on {np.datetime64(m['ruined'], 'ms').astype('datetime64[D]')}: {label(m)}")
     print(f"\nPBO {_cell(rep['pbo'], '%')} (before costs {_cell(rep['pbo_before_costs'], '%')}); "
@@ -163,7 +168,8 @@ def save(rep: dict, bench: dict, bench_net: dict, out: str, args):
     print(f"\nsaved {out}")
 
 
-def run(args, specs, bench_weights, name: str, candles: bool = False):
+def setup(args, name: str, candles: bool = False):
+    """(panel, first traded row, costs, the context with everything the strategies of `name` read)."""
     p, start = analysis_panel(args)
     cost = {"fee_bps": args.fee_bps, "slippage_bps": args.slippage_bps}
     ctx = lab.context(p)
@@ -177,6 +183,11 @@ def run(args, specs, bench_weights, name: str, candles: bool = False):
             from . import outside
             from .learned import sessions
             ctx["outside"], ctx["sessions"] = outside.load(args.root), sessions.load(args.root, p)
+    return p, start, cost, ctx
+
+
+def run(args, specs, bench_weights, name: str, candles: bool = False):
+    p, start, cost, ctx = setup(args, name, candles)
     rep = lab.run_trials(p, specs, start=start, ctx=ctx, **cost)
     bench, bench_net = {}, {}
     for k, w in bench_weights(p, ctx).items():
@@ -187,6 +198,21 @@ def run(args, specs, bench_weights, name: str, candles: bool = False):
     out = args.out or os.path.join(args.root, "xs", "runs", f"{name}-{args.since}-{args.end}")
     save(rep, bench, bench_net, out, args)
     return out, rep, ctx
+
+
+def combos(args):
+    """Train what is still missing of the mixtures of learned/combos, then judge all of them together."""
+    from .learned import combos as grid
+    p, start, cost, ctx = setup(args, "learned", candles=True)
+    ctx.update(start=start, cost=cost)
+    out = args.out or os.path.join(args.root, "xs", "runs", f"combos-{args.since}-{args.end}")
+    paths = [x for m in args.only.split(",") for x in grid.train(p, ctx, m, out, args.workers, args.device)]
+    trials, net, before = grid.gather(paths)
+    rep = lab.checks(trials, net, before, p.day[start:len(p.day) - 1])
+    print_report(rep, {})
+    save(rep, {}, {}, out, args)
+    with open(os.path.join(out, "combos.json"), "w", encoding="utf-8") as f:
+        json.dump(grid.report(trials, net, rep["day"]), f, indent=1)
 
 
 def joint(folders: list[str], out: str):
@@ -237,6 +263,11 @@ def main():
         add_run_args(c)
         c.add_argument("--only", help=f"modules of pradolab/xs/{where}, comma-separated; only these are counted then")
     add_panel_args(sub.add_parser("metrics", help="fetch the open interest and long/short ratios learned/pooled.py reads"))
+    m = sub.add_parser("combos", help="gradient boosting on every mixture of inputs; a stopped run goes on")
+    add_run_args(m)
+    m.add_argument("--only", default="daily,meta,hourly", help="modules of pradolab/xs/learned/combos, comma-separated")
+    m.add_argument("--workers", type=int, default=3, help="models trained at the same time")
+    m.add_argument("--device", help="cuda trains on the graphics card")
     j = sub.add_parser("joint", help="count the trials of several saved runs together in the overfitting checks")
     j.add_argument("runs", nargs="+", help="folders written by the commands above")
     j.add_argument("--out", required=True)
@@ -259,6 +290,8 @@ def main():
         print(f"{len(coins)} coins; a stopped run goes on where it was")
         # 12 KB a file: 16 small-window connections stay far below the speed limit, the round trips set the pace
         metrics.run(args.root, coins, workers=16)
+    elif args.cmd == "combos":
+        combos(args)
     elif args.cmd == "joint":
         joint(args.runs, args.out)
     elif args.cmd == "strategies":
