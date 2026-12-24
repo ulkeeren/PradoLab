@@ -45,15 +45,19 @@ CAP = 0.10
 DELAY_MS = 5 * MINUTE_MS
 
 
-def members(root, p) -> np.ndarray:
-    """[T x N] the coins a book may hold that day (see the module doc)."""
+def big(root, p) -> np.ndarray:
+    """[T x N] the coins that by that day have been among the TOP largest of a month."""
     with open(os.path.join(root, "meta", "backfill-inventory.json"), encoding="utf-8") as f:
         inventory = json.load(f)
     months = monthly_universe(inventory, {s: g for s, g in zip(p.symbols, p.sector) if s in inventory}, TOP,
                               p.meta["trailing"], p.meta["excluded"])
-    big = np.array([np.isin(p.symbols, months.get(_month(d), [])) for d in p.day])
+    return np.logical_or.accumulate([np.isin(p.symbols, months.get(_month(d), [])) for d in p.day])
+
+
+def members(root, p) -> np.ndarray:
+    """[T x N] the coins a book may hold that day (see the module doc)."""
     sector = np.array(p.sector)
-    return p.universe & (np.logical_or.accumulate(big) | np.isin(sector, ("L1", "L2"))) & (sector != sec.OTHER)
+    return p.universe & (big(root, p) | np.isin(sector, ("L1", "L2"))) & (sector != sec.OTHER)
 
 
 def symbols(root, p) -> list[str]:
