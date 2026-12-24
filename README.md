@@ -912,14 +912,18 @@ measurement, PCE and GDP on 2026-12-23: we read bea.gov after 25 and 32 seconds,
 
 - Its pages (and "not found") are kept for 60 seconds, so for a minute we could be shown the page from before the release.
   The PCE page was in fact written 7 seconds after 08:30, and the RSS file, which is not cached, had GDP after 7 seconds.
-- Since then PCE is asked under a fresh address each time, GDP is read from the RSS file, and every source is asked twice
-  a second over three connections, so one hanging answer holds up nothing. In a rehearsal on the real sites every source
-  was read within a second of the pretended release. So about 8 seconds is the floor for bea.gov if it publishes as it did
-  that day; not seen live yet, and still later than the 5 seconds that paid.
+- Since then PCE is asked under a fresh address each time, GDP is read from the RSS file, and every source is asked once a
+  second over three connections that take turns, so one hanging answer holds up nothing. In a rehearsal on the real sites
+  every source was read within a second of the pretended release. So 7 to 8 seconds is the floor for bea.gov if it
+  publishes as it did that day; not seen live yet, and still later than the 5 seconds that paid.
 - CPI and payrolls, the releases that move the market most, come from the BLS API, which is not cached. Its speed is
-  unknown until the first release of January 2027. Without a key it may be asked 25 times a day, so only at a dozen
-  moments; put a free key (data.bls.gov/registrationEngine) as `BLS_API_KEY=...` in the git-ignored `.env` and it is asked
-  twice a second as well.
+  unknown until we measure the first release of January 2027. Without a key it may be asked 25 times a day, so only at a
+  dozen moments; with a key (data.bls.gov/registrationEngine, 500 a day, renewed every year) as `BLS_API_KEY=...` in the
+  git-ignored `.env` it is asked once a second as well.
+- Paid feeds do not start earlier for these releases: since 2020 the agencies no longer give the figures to news desks in a
+  lock-up beforehand, so everybody waits for the same servers. The one seller with a public log of its own
+  (fxmacrodata.com, 50 USD a month) shows 6 seconds for payrolls on 2026-12-04, 8 for PCE and 19 for GDP on 2026-12-23,
+  and 88 for CPI on 2026-12-10. Faster claims came without a log (looked up on 2026-12-24).
 
 **Paper accounts.** `books run` also trades two accounts of 10,000 USDT, `news_60m` and `news_5m` (the rule above, closed
 after an hour or five minutes): read the source, fetch the order book after the decision, trade as a taker. From the figure
