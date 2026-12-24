@@ -3,18 +3,28 @@
 Reads WHAT a scheduled US release said, in the first seconds (TG-67). `read` asks every source of that kind at once and
 gives each answer with the time we had it:
 
-    PCE, GDP      bea.gov, the release's own page (PCE) and the GDP data page, once a second
-    FOMC          federalreserve.gov, the statement's page, once a second
+    PCE           bea.gov, the release's own page
+    GDP           bea.gov's RSS file, which carries the figure itself
+    FOMC          federalreserve.gov, the statement's page
     CPI, NFP      the BLS public API: bls.gov itself refuses programs. Without a key it answers 25 questions a day from
-                  one address, so it is asked at BLS_AT only. How late it is after 08:30 is not documented.
+                  one address, so it is asked at BLS_AT only; with BLS_API_KEY (environment or .env) a second source
+                  asks as often as the others. How late it is after 08:30 is not documented.
     all but FOMC  the two news desks of headlines.py, over Bluesky's public stream (no polling); they also carry the
                   economists' forecast
 
-Every page is read once before the release: only what CHANGED since then counts, so last month's page is never taken
-for the new one. Times are on the exchange's clock (`offset_ms`): this PC's own is off by about a second. All answers
-are appended to ROOT/macro/readings.jsonl, late ones too: that file is the record of how fast each source really is.
+Each source is asked twice a second over LANES connections that take turns, so an answer that hangs holds up nothing.
+bea.gov keeps its pages, and its "not found", in a cache for 60 seconds. So a page that is born with the release is
+asked under an address of its own each time (?number), which the cache has never seen. On 2026-12-23 the PCE page was
+written after 7 seconds and we read it after 25; the RSS file, not cached, had GDP after 7, the cached GDP page only
+after 32.
+
+Every page is read before the release: only what CHANGED since then counts, so last month's page is never taken for
+the new one, and a source whose old state could not be read stays silent. Times are on the exchange's clock
+(`offset_ms`): this PC's own is off by about a second. All answers are appended to ROOT/macro/readings.jsonl, late ones
+too: that file is the record of how fast each source really is.
 """
 import argparse
+import copy
 import http.client
 import json
 import logging
@@ -26,6 +36,7 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 
+from ..news.config import MissingSecret, Secrets
 from . import headlines, store
 from .sources import FED, UA, _text, parse_fomc_statement, ssl_context
 
@@ -36,10 +47,12 @@ STREAM = "wss://jetstream2.us-east.bsky.network/subscribe?wantedCollections=app.
 BLS = {"CPI": {"CUSR0000SA0": "cpi_mm", "CUSR0000SA0L1E": "core_cpi_mm"},
        "NFP": {"CES0000000001": "payrolls", "LNS14000000": "unemployment"}}
 BLS_AT = (0.5, 2, 4, 7, 11, 16, 25, 40, 60, 90, 180, 600)  # seconds after the release
+LANES = 3
 READY_S = 20  # sources connect and read their old state this long before the release
 IDLE_S = 0.2
 TIMEOUT_S = 3  # in the crowd right after a release bea.gov leaves some requests hanging: ask again
 KINDS = ("CPI", "NFP", "PCE", "GDP", "FOMC")
+GDP_ITEM = r"<title>GDP,? \(\w+ Estimate\)[^<]*"
 _MONTHS = "january february march april may june july august september october november december".split()
 _MOVE = r"(increased|rose|decreased|declined|fell)(?: by)? (\d+\.\d+) percent"
 
@@ -62,7 +75,9 @@ def bea_income(body: bytes) -> dict:
 
 
 def bea_gdp(body: bytes) -> dict:
-    m = re.search(r"Q\d \d{4}(?: \(\w+\))?\s+([+-]?\d+\.\d+) ?%", _text(body.decode("utf-8", "replace")))
+    """The newest GDP item of the RSS file, not "GDP by County" and the like."""
+    m = re.search(GDP_ITEM + r"(?:(?!</item>).)*?<percentChange>\s*([+-]?\d+\.\d+)",
+                  body.decode("utf-8", "replace"), re.S)
     return {"gdp": float(m[1])} if m else {}
 
 
@@ -90,20 +105,21 @@ def bls(kind: str):
 # --- the sources ------------------------------------------------------------------------------------------------------
 
 class Page:
-    """One https page or API call that is asked again and again over a kept connection."""
+    """One https page or API call that is asked again and again over kept connections. `born`: it appears with the
+    release, so before that it is missing."""
 
-    def __init__(self, name: str, url: str, parse, at=None, body: str | None = None):
-        self.name, self.parse, self.at, self.body = name, parse, at, body
+    def __init__(self, name: str, url: str, parse, at=None, body: str | None = None, born: bool = False):
+        self.name, self.parse, self.at, self.body, self.born = name, parse, at, body, born
         self.host, self.path = re.match(r"https://([^/]+)(/.*)", url).groups()
         self.conn = None
 
-    def get(self) -> tuple[bytes, float]:
-        """(the answer, seconds it took); a page that is not there yet is empty."""
-        t0 = time.monotonic()
+    def get(self) -> bytes:
+        """The answer; empty when the page is not there yet."""
         try:
             if self.conn is None:
                 self.conn = http.client.HTTPSConnection(self.host, timeout=TIMEOUT_S, context=ssl_context())
-            self.conn.request("POST" if self.body else "GET", self.path, self.body, {
+            path = f"{self.path}?{time.time_ns()}" if self.born else self.path  # past the site's cache
+            self.conn.request("POST" if self.body else "GET", path, self.body, {
                 "User-Agent": UA, "Accept-Encoding": "identity", "Cache-Control": "no-cache",
                 **({"Content-Type": "application/json"} if self.body else {})})
             r = self.conn.getresponse()
@@ -111,43 +127,75 @@ class Page:
         except Exception:
             self.conn = None  # a dropped connection cannot be used again
             raise
-        return (body if r.status == 200 else b""), time.monotonic() - t0
+        if r.status not in (200, 404):  # an overloaded site says nothing about the page
+            raise http.client.HTTPException(r.status)
+        return body if r.status == 200 else b""
+
+    def state(self):
+        """(figures, the period they are for), or None when the page does not say them."""
+        body = self.get()
+        got = self.parse(body) if body else {}
+        return (got, _label(body)) if got else None
 
     def times(self):
-        """When to ask, in seconds after the release: once before it, then every second, slower after two minutes."""
-        yield -READY_S
+        """When to ask, in seconds after the release: twice a second, slower after half a minute and after two."""
         if self.at:
             yield from self.at
             return
         t = 0.0
         while True:
             yield t
-            t += 1 if t < 120 else 10
+            t += 0.5 if t < 30 else 1 if t < 120 else 10
 
     def run(self, ts: int, clock, out, stop):
-        old = None  # the figures before the release
-        for t in self.times():
-            if stop.wait(max(0.0, (ts - clock()) / 1000 + t)):
+        """The first lane with a new figure ends it for all."""
+        turns, lock, seen = self.times(), threading.Lock(), {}
+
+        def after() -> float:
+            return (clock() - ts) / 1000
+
+        def lane():
+            page = copy.copy(self)  # with a connection of its own
+            if stop.wait(max(0.0, -READY_S - after())):
                 return
-            try:
-                body, took = self.get()
-                got = self.parse(body) if body else {}
-            except Exception as e:
-                log.warning("%s: %s", self.name, type(e).__name__)
-                continue
-            state = (got, _label(body)) if got else None
-            if t < 0:
-                old = state
-            elif state and state != old:
-                out.put({"source": self.name, "values": got, "seen": clock(), "took_ms": round(took * 1000)})
-                return
+            while after() < -TIMEOUT_S:
+                try:
+                    seen.setdefault("old", page.state())
+                    break
+                except Exception as e:
+                    log.warning("%s before the release: %r", self.name, e)
+                    if stop.wait(1):
+                        return
+            if not self.born and not seen.get("old"):
+                return log.warning("%s: what it said before the release is unknown, not used", self.name)
+            while True:
+                with lock:  # turns that nobody was free for are skipped
+                    now = after()
+                    t = next((t for t in turns if t >= now), None)
+                if t is None or stop.wait(max(0.0, t - after())) or "new" in seen:
+                    return
+                t0 = time.monotonic()
+                try:
+                    state = page.state()
+                except Exception as e:
+                    log.warning("%s: %r", self.name, e)
+                    continue
+                if state and state != seen.get("old"):
+                    with lock:
+                        if seen.setdefault("new", page) is page:
+                            out.put({"source": self.name, "values": state[0], "seen": clock(),
+                                     "took_ms": round((time.monotonic() - t0) * 1000)})
+                    return
+
+        for _ in range(LANES - 1):
+            threading.Thread(target=lane, daemon=True, name=self.name).start()
+        lane()
 
 
 def _label(body: bytes) -> str:
-    """What tells one period's page from the next when the figure is the same: the period named in it, or the title."""
+    """What tells one period's page from the next when the figure is the same: its title, or the period named in it."""
     t = body.decode("utf-8", "replace")
-    m = (re.search(r"Q\d \d{4}(?: \(\w+\))?", _text(t)) or re.search(r"<title>[^<]*", t)
-         or re.search(r'"year":"\d+","period":"\w+"', t))
+    m = re.search(GDP_ITEM, t) or re.search(r"<title>[^<]*", t) or re.search(r'"year":"\d+","period":"\w+"', t)
     return m[0] if m else ""
 
 
@@ -187,14 +235,21 @@ def sources(kinds, ts: int) -> list:
     out = []
     if "PCE" in kinds:
         out.append(Page("bea_income", f"https://www.bea.gov/news/{day.year}/personal-income-and-outlays-{month}-{year}",
-                        bea_income))
+                        bea_income, born=True))
     if "GDP" in kinds:
-        out.append(Page("bea_gdp", "https://www.bea.gov/data/gdp/gross-domestic-product", bea_gdp))
+        out.append(Page("bea_rss", "https://apps.bea.gov/rss/rss.xml", bea_gdp))
     if "FOMC" in kinds:
-        out.append(Page("fed", f"{FED}/newsevents/pressreleases/monetary{day:%Y%m%d}a.htm", fed_statement(day)))
+        out.append(Page("fed", f"{FED}/newsevents/pressreleases/monetary{day:%Y%m%d}a.htm", fed_statement(day),
+                        born=True))
     for k in BLS.keys() & set(kinds):
         out.append(Page("bls_api", "https://api.bls.gov/publicAPI/v1/timeseries/data/", bls(k), at=BLS_AT,
                         body=json.dumps({"seriesid": list(BLS[k])})))
+        try:
+            key = Secrets().get("BLS_API_KEY")
+        except MissingSecret:
+            continue
+        out.append(Page("bls_key", "https://api.bls.gov/publicAPI/v2/timeseries/data/", bls(k),
+                        body=json.dumps({"seriesid": list(BLS[k]), "registrationkey": key})))
     return out + ([Desks()] if set(kinds) - {"FOMC"} else [])
 
 

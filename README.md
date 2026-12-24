@@ -910,9 +910,19 @@ after the release, in basis points per usual miss. A round trip costs about 14.
   to 34 bp; at 10 bp both are hit within five minutes in 54% of the releases.
 
 **How fast the sources are** (`pradolab/macro/live.py`; every answer is logged in `ROOT/macro/readings.jsonl`). First live
-measurement, PCE and GDP on 2026-12-23: bea.gov 25 and 32 seconds (it is overloaded in that minute), news desks on Bluesky 35
-seconds to 4 minutes, FRED 13 minutes. That is too late for the table above. CPI and payrolls, the releases that move the
-market most, come from the BLS API; its speed is unknown until the first release of January 2027.
+measurement, PCE and GDP on 2026-12-23: we read bea.gov after 25 and 32 seconds, news desks on Bluesky after 35 seconds to
+4 minutes, FRED after 13 minutes. Too late for the table above, but most of bea.gov's delay was its cache, not its speed:
+
+- Its pages (and "not found") are kept for 60 seconds, so for a minute we could be shown the page from before the release.
+  The PCE page was in fact written 7 seconds after 08:30, and the RSS file, which is not cached, had GDP after 7 seconds.
+- Since then PCE is asked under a fresh address each time, GDP is read from the RSS file, and every source is asked twice
+  a second over three connections, so one hanging answer holds up nothing. In a rehearsal on the real sites every source
+  was read within a second of the pretended release. So about 8 seconds is the floor for bea.gov if it publishes as it did
+  that day; not seen live yet, and still later than the 5 seconds that paid.
+- CPI and payrolls, the releases that move the market most, come from the BLS API, which is not cached. Its speed is
+  unknown until the first release of January 2027. Without a key it may be asked 25 times a day, so only at a dozen
+  moments; put a free key (data.bls.gov/registrationEngine) as `BLS_API_KEY=...` in the git-ignored `.env` and it is asked
+  twice a second as well.
 
 **Paper accounts.** `books run` also trades two accounts of 10,000 USDT, `news_60m` and `news_5m` (the rule above, closed
 after an hour or five minutes): read the source, fetch the order book after the decision, trade as a taker. From the figure
