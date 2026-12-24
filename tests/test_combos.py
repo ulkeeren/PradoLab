@@ -8,12 +8,14 @@ import numpy as np
 import pytest
 from test_classics import context, cut, market
 from test_learned_context import world
+from test_learned_pooled import store_metrics
 
 from pradolab.xs import lab
 from pradolab.xs.learned import combos, core
 from pradolab.xs.learned.combos import daily
 
 boosted = pytest.mark.skipif(importlib.util.find_spec("xgboost") is None, reason="needs requirements-ml.txt")
+REAL_POSITIONING = daily.BLOCKS["positioning"]  # `small` puts another in its place
 COST = {"fee_bps": 5.0, "slippage_bps": 2.0}
 
 
@@ -79,6 +81,18 @@ def test_the_table_does_not_know_the_future(full, ranks):
     assert np.allclose(now, before, rtol=1e-4, atol=1e-5, equal_nan=True)
 
 
+def test_positioning_is_read_five_minutes_before_midnight(tmp_path):
+    p, x = market(560)
+    ts = np.arange(558 * 288 + 1, dtype=np.int64) * 300_000
+    oi = np.full(len(ts), 100.0)
+    oi[558 * 288 - 1], oi[558 * 288:] = 200.0, 1e6  # the row of 23:55, then what is published after midnight
+    store_metrics(tmp_path, "S1USDT", ts, oi=oi)
+    f, _ = REAL_POSITIONING(p, context(p, x) | {"root": tmp_path})
+    assert f["oi_24"][558, 1] == pytest.approx(math.log(2)) and f["oi_24"][557, 1] == pytest.approx(0)
+    assert np.isnan(f["oi_24"][:, [0, *range(2, 12)]]).all()  # no file
+    assert REAL_POSITIONING(p, context(p, x) | {"root": tmp_path / "elsewhere"}) is None
+
+
 @boosted
 @pytest.mark.parametrize("ask,days,training", [
     ("which", 7, {}), ("which", 1, {"loss": "pairs", "depth": 2}), ("direction", 28, {}),
@@ -95,6 +109,18 @@ def test_a_trial_uses_only_the_past(full, ask, days, training):
     assert np.allclose(again, s[:k], rtol=1e-3, atol=1e-4, equal_nan=True)
     w = daily.book(p, ctx, s, ask, days)
     assert np.allclose(daily.book(q, late, again, ask, days), w[:k], atol=1e-3)
+
+
+@boosted
+def test_every_setting_reaches_the_model(full):
+    p, _, ctx = full
+    usual = {"loss": "squared", "depth": 4, "trees": 20, "window": None}
+    for ask, other in daily.ASKS.items():
+        base = daily.forecast(p, ChainMap({}, ctx), "price", ask, 7, **usual)
+        for change in ({"loss": other}, {"depth": 2}, {"trees": 10}, {"window": 100}):
+            s = daily.forecast(p, ChainMap({}, ctx), "price", ask, 7, **usual | change)
+            assert np.nanmax(np.abs(s - base)) > 1e-3, (ask, change)
+            assert np.nanmin(s) < 0 < np.nanmax(s), (ask, change)  # a book needs both sides of 0
 
 
 @boosted
@@ -193,7 +219,7 @@ def test_follow_takes_the_best_of_the_past_only():
     assert got[first] == pytest.approx(net[first, 2] - combos.SWITCH / 2)
     changed = net.copy()
     changed[first - 1:] = rng.normal(0, 0.01, changed[first - 1:].shape)
-    changed[first - 1, 4] = 5.0  # not complete at the decision of `first`
+    changed[first - 1, 2] = -5.0  # not complete at the decision of `first`
     assert (combos.follow(changed)[first + 1:first + 9] == changed[first + 1:first + 9, 2]).all()
     everyone = combos.follow(net, 1.0)
     np.testing.assert_allclose(everyone[first + 1:], net[first + 1:].mean(axis=1))  # never a switch
