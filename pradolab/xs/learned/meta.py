@@ -59,26 +59,31 @@ def volatility(ctx, h: int) -> np.ndarray:
     return ctx["vol", 60.0] * np.sqrt(h / lab.YEAR)
 
 
+def label(p, ctx, book, h: int) -> dict:
+    """[T x N] arrays, one bet of at most `h` days per cell with `on`: the rule's `book` (`held`) and `side`, `age` =
+    rows since it took this side, `rows` = how long the bet stays open, `y` = its profit after costs and funding over
+    the coin's `volatility`."""
+    side, t = np.sign(book), np.arange(len(book))[:, None]
+    turn = np.vstack([np.ones((1, side.shape[1]), bool), side[1:] != side[:-1]])
+    age = t - np.maximum.accumulate(np.where(turn, t, 0))
+    ahead = np.vstack([np.where(turn, t, len(t))[1:], np.full((1, side.shape[1]), len(t))])
+    rows = np.minimum(np.minimum.accumulate(ahead[::-1])[::-1] - t, h)
+    gain = np.full(side.shape, np.nan)
+    for k in range(1, h + 1):
+        gain = np.where(rows == k, core.outcome(p, k), gain)
+    cost = ctx.get("cost") or {"fee_bps": 5.0, "slippage_bps": 2.0}
+    with np.errstate(divide="ignore", invalid="ignore"):
+        y = (side * gain - 2 * sum(cost.values()) / 1e4) / volatility(ctx, h)
+    return {"book": book, "side": side, "age": age, "rows": rows, "h": h, "on": (side != 0) & ~p.hole[:, None],
+            "y": np.where(np.isfinite(y), y, np.nan)}
+
+
 def bets(p, ctx, primary: str) -> dict:
-    """[T x N] arrays, one bet per cell with `on`: the rule's `book` and `side`, `age` = rows since it took this side,
-    `rows` = how long the bet stays open, `y` = its profit after costs and funding over the coin's `volatility`."""
+    """`label` of a rule of PRIMARY."""
     key = ("bets", primary)
     if key not in ctx:
         rule, h = PRIMARY[primary]
-        book = held(p, ctx, rule(p, ctx))
-        side, t = np.sign(book), np.arange(len(book))[:, None]
-        turn = np.vstack([np.ones((1, side.shape[1]), bool), side[1:] != side[:-1]])
-        age = t - np.maximum.accumulate(np.where(turn, t, 0))
-        ahead = np.vstack([np.where(turn, t, len(t))[1:], np.full((1, side.shape[1]), len(t))])
-        rows = np.minimum(np.minimum.accumulate(ahead[::-1])[::-1] - t, h)
-        gain = np.full(side.shape, np.nan)
-        for k in range(1, h + 1):
-            gain = np.where(rows == k, core.outcome(p, k), gain)
-        cost = ctx.get("cost") or {"fee_bps": 5.0, "slippage_bps": 2.0}
-        with np.errstate(divide="ignore", invalid="ignore"):
-            y = (side * gain - 2 * sum(cost.values()) / 1e4) / volatility(ctx, h)
-        ctx[key] = {"book": book, "side": side, "age": age, "rows": rows, "h": h, "on": (side != 0) & ~p.hole[:, None],
-                    "y": np.where(np.isfinite(y), y, np.nan)}
+        ctx[key] = label(p, ctx, held(p, ctx, rule(p, ctx)), h)
     return ctx[key]
 
 
@@ -134,8 +139,8 @@ def chance(p, ctx, primary: str, model) -> np.ndarray:
 MODELS = {"xgb": boosted, "logistic": logistic}
 
 
-def meta(p, ctx, primary: str, model: str, use: str) -> np.ndarray:
-    b, q = bets(p, ctx, primary), chance(p, ctx, primary, MODELS[model])
+def position(p, b, q, use: str) -> np.ndarray:
+    """[T x N] the rule's `book` times the average size of its open bets, given the chance `q` of each."""
     t, coin = np.nonzero(np.isfinite(q))
     size = np.maximum(bet_size(q[t, coin]), 0.0) if use == "size" else (q[t, coin] > 0.5).astype(float)
     # average_active skips bets of size 0; one more on every bet and off the average keeps a refused bet in it
@@ -143,6 +148,10 @@ def meta(p, ctx, primary: str, model: str, use: str) -> np.ndarray:
     w = b["book"] * np.clip(share, 0.0, 1.0)
     w[p.hole] = np.nan
     return w
+
+
+def meta(p, ctx, primary: str, model: str, use: str) -> np.ndarray:
+    return position(p, bets(p, ctx, primary), chance(p, ctx, primary, MODELS[model]), use)
 
 
 GRID = [("meta", {"primary": r, "model": m, "use": "size"}, meta) for r in PRIMARY for m in MODELS] + \
