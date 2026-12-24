@@ -42,15 +42,16 @@
   holds too few trades to choose an entry level from, but enough prices to fit a model, and the model gives as many
   paths as one likes. On the same 20 closest pairs, for the log spread ($1 against $1) less its mean of the formation
   year: fit an AR(1) by regression, and to its shocks a GARCH(1,1) (big days follow big days) by maximum likelihood on
-  a small grid, with the long-run variance set to the year's. Simulate 1,000 paths of six months that go on from the last
-  day of the year and trade each one: open at the level, close at the mean, 7 bps per side and leg. The level with the
-  highest mean profit, among 0.1, 0.25, 0.5, 1, 1.5, 2 and 3 standard deviations of the year, is traded for the six
-  months. The pair stays flat if the spread does not revert (slope not negative, or a half-life over a year) or no level
-  earns its costs. 1, 2 and 3 are the levels Chan mentions [C]; the set goes down to almost 0 (always in a trade)
-  because 0 was the best threshold in his example, and with a higher lowest level that end of the set would decide.
-  Deviations: he trades one currency pair by the hour, holds for one bar when the forecast exceeds K volatilities,
-  refits every month, takes the K that most often has the best Sharpe ratio, and assumes no costs. As in `halflife`, a
-  random walk also looks as if it reverted, so the simulated profit is too rosy.
+  a small grid, with the long-run variance set to the year's. Simulate 1,000 paths of six months that go on from the
+  last day of the year and trade each one: open at the level, close at the mean, 7 bps per side and leg. The level with
+  the highest mean profit, among 0.1, 0.25, 0.5, 1, 1.5, 2 and 3 standard deviations of the year, is traded for the six
+  months. The pair stays flat if the spread fails the Dickey-Fuller test of `adf` (a random walk also looks as if it
+  reverted, and the simulation would believe it), if its half-life is over a year, or if no level earns its costs. 1, 2
+  and 3 are the levels Chan mentions [C]; the set goes down to almost 0 (always in a trade) because 0 was the best
+  threshold in his example, and with a higher lowest level that end of the set would decide. Deviations: he trades one
+  currency pair by the hour, holds for one bar when the forecast exceeds K volatilities, refits every month, takes the
+  K that most often has the best Sharpe ratio, and assumes no costs. The test of the spread is ours too, after his
+  advice to test first [S].
 
 `careful` (TG-71) adds the three guards Chan names to `halflife` and `johansen`. The plain trials have none of them: a
 half-life as long as the whole window counts, and a trade has no time limit and no stop.
@@ -344,9 +345,10 @@ def simulated_items(p, ctx, n_pairs: int = 20) -> list:
         x = rel[:, i] - rel[:, j]
         year = x[:FORMATION]
         x = x - year.mean(axis=0)
-        half = reversion(year, FORMATION - 1)[0][-1]
+        half, tstat = (a[-1] for a in reversion(year, FORMATION - 1))
         with np.errstate(divide="ignore", invalid="ignore"):
-            profit = simulated_profit(x[:FORMATION], 1 - np.log(2) / np.where(half <= FORMATION, half, np.nan))
+            fits = (half <= FORMATION) & (tstat < DF5)
+            profit = simulated_profit(x[:FORMATION], 1 - np.log(2) / np.where(fits, half, np.nan))
             z = np.where(uni[t:end, i] & uni[t:end, j], x[FORMATION:] / year.std(axis=0, ddof=1), 0.0)  # 0 closes
         for k in np.flatnonzero(profit.max(axis=1) > 0):  # NaN without a fit
             s = pair_positions(z[:, k], np.ones(len(z), bool), LEVELS[profit[k].argmax()], 0.0, np.inf)
