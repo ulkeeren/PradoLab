@@ -735,37 +735,62 @@ Results, 2021-01-01 to 2026-12-14 (2,173 days, top 50 crypto perps a month):
   revert.
 - PBO over all trials is 29%.
 
-### Textbook strategies (`pradolab/xs/classics/`, TG-59)
+### Textbook strategies (`pradolab/xs/classics/`, TG-59, TG-71)
 
-`python -m pradolab.xs classics --root E:\tgdata [--only trend,indicators]` runs 51 more trials after well-known authors,
-one module per theme, together with the 22 above, so the checks count all 73. Parameters are the published ones, fixed
-before the first run; each module's docstring names its sources and every deviation. The first run downloads daily
-candles (`pradolab/xs/ohlcv.py`, about 8 minutes, then cached). `tests/test_classics.py` checks every trial for
-look-ahead by cutting the future off.
+`python -m pradolab.xs classics --root E:\tgdata [--only trend,indicators]` runs 73 trials after well-known authors, one
+module per theme: 51 from TG-59, which were checked together with the 22 above, and 22 that TG-71 took from the authors'
+own free texts. Parameters are the published ones, fixed before the first run; each module's docstring names its sources
+and every deviation. The first run downloads daily candles (`pradolab/xs/ohlcv.py`, about 8 minutes, then cached).
+`tests/test_classics.py` checks every trial for look-ahead by cutting the future off.
 
 | Module | Authors | Best Sharpe after costs |
 |---|---|---|
-| `trend` | Carver (EWMAC, breakout), Clenow, the Turtles | 1.12 (Turtle 55/20, one unit), 0.73 (Clenow), 0.34 (Carver) |
-| `indicators` | Wilder, Connors, Bollinger, Kaufman, Appel, Faber | 0.25 (KAMA) |
+| `trend` | Carver (EWMAC, breakout), Clenow, the Turtles | 1.12 (Turtle 55/20, one unit), 0.73 (Clenow), 0.30 (Carver) |
+| `carver` | Carver's current system: ten rules, a speed limit, less trend in wild markets | 0.27 (the whole system) |
+| `indicators` | Wilder, Connors, Bollinger, Kaufman, Appel, Faber | 0.27 (KAMA) |
+| `noise` | Kaufman: trend rules for the less noisy coins, exits on volatility and on losses | 0.30 (volatility exit) |
 | `factors` | carry, betting against beta, idiosyncratic volatility, MAX, Amihud, value and momentum | 0.20 (one-year carry) |
-| `alphas` | Kakushadze's formulaic alphas, combined as Grinold and Kahn | −0.49 |
-| `meanrev` | Khandani and Lo, Chan (half-life, Kalman, Johansen), Gatev pairs | −0.17 (Kalman) |
+| `alphas` | Kakushadze's formulaic alphas, combined as Grinold and Kahn | −0.59 |
+| `blend` | nine slow signals in one book: Grinold and Kahn, Garleanu and Pedersen | 1.15 (weighted by IC and correlation) |
+| `meanrev` | Khandani and Lo, Chan (half-life, Kalman, Johansen, simulated thresholds), Gatev pairs | −0.17 (Kalman) |
 | `regimes` | Hamilton and Baum (HMM), Lo and MacKinlay, Moreira and Muir, Kelly and Thorp | 0.56 (volatility-managed trend; 0.69 without) |
 
 Whether the best of them is luck is tested in `pradolab/backtest/reality.py` (White's Reality Check, Hansen's SPA,
 Romano and Wolf's survivors, Lo's standard error of a Sharpe ratio), which the reports now include. Until 2026-12-24 the
 SPA measured each trial's error once, as Hansen does, and called luck an edge far too often (a test at 5% did so in 25% to
 67% of histories without any edge); now every redrawn history measures its own, and the numbers below are the new ones:
-- The Turtle rule is not established. Its Deflated Sharpe over the 73 trials is 27% and the SPA p-value 45%; no trial
-  survives at 5%. The older Reality Check gives 4.5%, but it compares raw means, so the most volatile trial decides
-  it, and this one runs at 116% volatility and lost 86% at its worst. 73 independent trials without any edge would
-  show a best Sharpe of about 1.0.
+- The Turtle rule is not established. Its Deflated Sharpe over the first 73 trials is 27% (10% over the 4,598 of TG-71)
+  and the SPA p-value 45%; no trial survives at 5%. The older Reality Check gives 4.5%, but it compares raw means, so the
+  most volatile trial decides it, and this one runs at 116% volatility and lost 86% at its worst. 73 independent trials
+  without any edge would show a best Sharpe of about 1.0.
 - The 30-day trend strategy's Deflated Sharpe falls from 21% to 5% now that 73 trials are counted. PBO is 36%.
-- Many rules are one bet: ADX and KAMA correlate 0.84 and 0.75 with 30-day trend, RSI(14) and Bollinger reversion
+- Many rules are one bet: ADX and KAMA correlate 0.84 and 0.74 with 30-day trend, RSI(14) and Bollinger reversion
   about −0.8. The 73 trials amount to about 17 independent ones.
 - Five trials lost everything on a single short: RAVE rose 84-fold in 17 days in April 2026, MYX 12-fold in three days
   in September 2025. `lab.evaluate` ends an account there; an exchange would have liquidated it earlier.
 - The flat 2 bps slippage flatters every rule that traded RAVE on those days, the Turtles above all.
+
+**Against the authors' own texts (TG-71).** The rules above were compared with what the authors or their publishers put
+online for free ([Kaufman](https://media.wiley.com/product_data/excerpt/50/11196053/1119605350-40.pdf),
+[Carver](https://github.com/robcarver17/pysystemtrade),
+[Clenow](https://www.followingthetrend.com/the-trading-system/trading-system-rules/), [Chan](https://epchan.blogspot.com),
+[Grinold and Kahn](https://rpc.cfainstitute.org/-/media/documents/book/rf-publication/2018/future-of-investment-management-kahn.pdf)).
+17 trials changed and 22 are new; the old results stay counted.
+- **Corrected:** Carver's breakout and volatility start as early as in his code (breakout 0.34 to 0.30, EWMAC unchanged).
+  KAMA's filter counts the move since its last turn, not one day's (0.25 to 0.27). Alpha #12 was sized by volatility twice
+  (−0.49 to −0.82, and the two sums of all seven with it). Nine mixes of rules moved by 0.01 at most.
+- **The best new one is `blend`,** 1.15 after costs: nine slow signals weighted by their past IC and by how much they
+  repeat each other (0.83 by IC alone). It correlates 0.26 with 30-day trend, falls 23% at its worst, trades 95 times its
+  capital a year and keeps 0.93 without its five best days. Going only part of the way each day trades a third less at the
+  same Sharpe (1.14). Not established: its Deflated Sharpe is 19% within its own run and 11% over all trials.
+- **Carver's current system** makes 0.27 and is mostly his EWMAC again (correlation 0.96). The best of its six new rules
+  makes 0.25. Relative momentum is net long on 99% of the days and long-run reversion is never: mostly bets on the market.
+- **Exits and guards** changed little or did harm where there is a rule to compare with. Monthly resizing takes Clenow
+  from 0.73 to 0.61; Chan's time limit and stop give −0.64 instead of −0.68 (half-life) and −0.80 instead of −0.69 (Johansen).
+- Clenow's pullback entry makes 0.13, Chan's thresholds from simulated spreads −0.19. A Kalman filter fitted to each pair
+  gains before costs (0.36 to 0.56) and not after (−0.20).
+- Not found for free: Kaufman's own words for KAMA's entry, the scalar of Carver's fastest EWMAC and his multipliers, and
+  whether Clenow's channel is of closes or of highs.
 
 ### Popular indicators, session opens and news (TG-61)
 
@@ -915,8 +940,9 @@ model won:
 python -m pradolab.xs combos --root E:\tgdata --device cuda --workers 3   # goes on where it stopped; about 6 hours here
 ```
 
-- **Nothing survives.** Together with the 269 trials from before (4,559 in all) the best one is still `ml_sector` ridge at 1.42:
-  SPA 43%, Reality Check 23%, Deflated Sharpe 30%, PBO 39%. The best new one makes 1.24 (hourly, below).
+- **Nothing survives.** Together with the 269 trials from before and the 39 of TG-71 (4,598 in all) the best one is still
+  `ml_sector` ridge at 1.42: SPA 43%, Reality Check 23%, Deflated Sharpe 30%, PBO 38%. The best combination makes 1.24
+  (hourly, below).
 - **Yesterday's winner is not tomorrow's.** The best 5% of the trials in the first half of the years had a Sharpe of 1.19
   there and 0.21 in the second half, all trials 0.25. An account that every 91 days moved to the best trial so far made 0.08;
   one that held the best 5% so far 0.41, about the same as holding all of them (0.31, each +/- 0.4).
@@ -930,6 +956,8 @@ python -m pradolab.xs combos --root E:\tgdata --device cuda --workers 3   # goes
   comparison: those books also close every bet after 7 days and hold nothing before their first model. The best is 0.95.
 - **Hourly:** the direction books average 0.6 at 12 to 72 hours, and the best, 1.24, falls 53% at its worst and pays 35% a
   year in fees. The ranking books lose at every horizon.
+- These models and `learned/stack.py` learned from the votes `ewmac` and `kaufman_kama` had before TG-71 corrected them;
+  they were not retrained.
 
 ### Trading a US release (`pradolab/xs/release.py`, `newsbooks.py`, TG-67)
 

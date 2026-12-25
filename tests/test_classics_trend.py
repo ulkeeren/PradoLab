@@ -32,6 +32,31 @@ def test_ema_weights_what_it_has_seen_and_skips_gaps():
     assert e[2] == e[1] and e[3] == pytest.approx((4 * 1 + 2 * 0.5 + 1 * 0.25) / 1.75)
 
 
+def test_a_new_coin_has_a_weighted_average_volatility_from_its_tenth_return_on():
+    r = np.r_[np.nan, 0.5, np.tile([0.01, -0.01], 30)]  # a wild first day
+    age = np.arange(61)[::-1]  # of the 61 returns
+    weight = (1 - 2 / 33) ** age
+    fast = [np.sqrt(365 * (weight[-n:] @ r[1:n + 1] ** 2) / weight[-n:].sum()) for n in range(10, 62)]
+    vol = trend._vol({"r": r[:, None]})[:, 0]
+    assert np.isnan(vol[9]) and vol[10] == pytest.approx(fast[0])
+    assert vol[-1] == pytest.approx(0.7 * fast[-1] + 0.3 * np.mean(fast))
+
+
+def test_a_new_coin_breaks_out_once_it_has_half_the_range_and_half_the_smoothing():
+    f = trend._in_range(col(*np.r_[[np.nan] * 5, np.arange(100, 130)]), 20)[:, 0]
+    assert np.isnan(f[:16]).all()  # 5 days before the listing, 10 of the 20 prices, 3 of the 5 smoothed values
+    assert f[16:] == pytest.approx(20)  # the close is the top of the range
+    p = panel(col(*range(100, 130)))
+    assert np.flatnonzero(trend.breakout(p, lab.context(p))[:, 0])[0] == 11  # the first book, on the twelfth close
+
+
+def test_forecasts_are_averaged_by_weight_and_a_missing_one_leaves_the_multiplier_alone():
+    f = [col(4), col(50), col(np.nan)]  # 50 counts as 20
+    assert trend._combine(f)[0, 0] == 12 and trend._combine(f, 1.5)[0, 0] == 18 and trend._combine(f, 2)[0, 0] == 20
+    assert trend._combine(f, 1.0, (0.3, 0.1, 0.6))[0, 0] == pytest.approx((0.3 * 4 + 0.1 * 20) / 0.4)
+    assert np.isnan(trend._combine(f[2:])[0, 0])
+
+
 def test_ewmac_follows_the_trend_and_never_exceeds_the_capped_size():
     rng = np.random.default_rng(1)
     up = np.exp(np.cumsum(rng.normal(0.01, 0.02, 400)))
@@ -124,3 +149,34 @@ def test_a_missing_candle_closes_the_position():
     close = np.r_[np.full(30, 100.0), 103, 104, np.nan, 104][:, None]
     w = trend.turtle(panel(np.nan_to_num(close, nan=104)), {"ohlcv": candles(close, half=1.0)}, 20, 10)[:, 0]
     assert w[30] > 0 and w[32] == 0
+
+
+def test_a_reset_changes_the_size_and_not_the_trailing_stop():
+    close, atr = col(100, 110, 108, 103.9), col(1, 1, 2, 2)
+    w = trend.account(panel(close), close, atr, col(1, 0, 0, 0), 0 * close, 0.002, stop=3, trail=True, resize=2)[:, 0]
+    assert w[0] == pytest.approx(0.2) and np.isnan(w[1])
+    assert w[2] == pytest.approx(0.002 / 2 * 108)  # as if opened today: 0.2% of equity / an ATR of 2
+    assert w[3] == 0  # under 110 - 3 x 2; counted from the reset, the stop would be 108 - 6
+
+
+def test_clenow_core_resets_every_30_days_and_keeps_its_trades():
+    close = np.r_[np.full(120, 100.0), np.linspace(101, 200, 100), np.full(5, 150.0)][:, None]
+    x = {"ohlcv": candles(close, half=1.0)}
+    book, monthly = (np.flatnonzero(~np.isnan(trend.clenow_core(panel(close), x, **k)[:, 0])).tolist()
+                     for k in ({}, {"resize": 30}))
+    assert book == [120, 220] and monthly == [120, 150, 180, 210, 220]
+
+
+def test_clenow_plunger_enters_with_the_trend_on_the_day_the_pullback_passes_three_atr():
+    def run(*after, sign=1):
+        close = 500 + sign * (np.r_[np.arange(100.0, 250), after] - 100)[:, None]  # one step a day, the ATR is 2
+        return trend.clenow_plunger(panel(close), {"ohlcv": candles(close, half=1.0)})[:, 0], close[:, 0]
+
+    assert not np.nan_to_num(run(*[245] * 40)[0]).any()  # 5 from the extreme (250): under 3 ATR
+    for sign in (1, -1):  # 8 from the extreme at an ATR of 2.2
+        w, close = run(*[242] * 40, sign=sign)
+        assert np.flatnonzero(~np.isnan(w)).tolist() == [150] and np.sign(w[150]) == sign
+        assert abs(w[150]) == pytest.approx(0.002 / 2.1 * close[150], rel=0.03)
+    w = run(242, 241, 240, 239, 238, 237, 236, 235, 234, 233, 232, *[231] * 20)[0]
+    out = np.flatnonzero(~np.isnan(w))
+    assert out[0] == 150 and len(out) == 2 and w[out[1]] == 0  # stopped 3 ATR lower, and no new trade while it stays down

@@ -570,8 +570,17 @@ def test_archive_errors_do_not_stop_the_service(tmp_path):
     svc2 = Service({"source": []}, str(tmp_path))
     svc2.archive.flush = boom
     svc2.store.save_health = lambda rows: boom()
-    with pytest.raises(TimeoutError):  # shutdown steps are guarded one by one; the store still closes
-        asyncio.run(asyncio.wait_for(svc2.run(port=0), 0.5))
+
+    async def stopped_once_up():
+        run = asyncio.create_task(svc2.run(port=0))
+
+        async def stop():
+            run.cancel()
+        svc2.monitor = stop  # runs when the service is up; a fixed time was too short on a busy PC
+        await run
+
+    with pytest.raises(asyncio.CancelledError):  # shutdown steps are guarded one by one; the store still closes
+        asyncio.run(stopped_once_up())
     import sqlite3
     with pytest.raises(sqlite3.ProgrammingError):
         svc2.store.db.execute("SELECT 1")

@@ -28,6 +28,14 @@ def test_joint_counts_the_trials_of_all_runs_once(tmp_path, capsys):
     assert dsr("all") < dsr("a")  # more trials: a higher bar
 
 
+def test_joint_counts_a_corrected_rule_beside_its_older_run(tmp_path):
+    a, b = _run(tmp_path / "old", ["trend"], 1), _run(tmp_path / "new", ["trend"], 2)
+    cli.joint([str(tmp_path / x) for x in ("old", "new", "new")], str(tmp_path / "all"))
+    z = np.load(tmp_path / "all" / "returns.npz")
+    assert z["trials"].tolist() == ["trend k=0", "trend k=0,run=new"]
+    np.testing.assert_array_equal(z["net"], np.hstack([a, b]))
+
+
 @pytest.mark.parametrize("other", [{"fee_bps": 4.0}, {"days": 399}])
 def test_joint_refuses_runs_that_do_not_compare(tmp_path, other):
     _run(tmp_path / "a", ["trend"], 1)

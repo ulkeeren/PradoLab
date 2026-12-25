@@ -216,7 +216,8 @@ def combos(args):
 
 
 def joint(folders: list[str], out: str):
-    """The overfitting checks over the trials of several saved runs together; a trial that is in two counts once."""
+    """The overfitting checks over the trials of several saved runs together; a trial that is in two counts once,
+    unless its returns differ: then the rule was changed in between, and both versions were tried."""
     trials, columns, day = {}, {}, None
     for folder in folders:
         with open(os.path.join(folder, "report.json"), encoding="utf-8") as f:
@@ -228,6 +229,8 @@ def joint(folders: list[str], out: str):
         if not np.array_equal(day, z["day"]) or same != first:
             raise SystemExit(f"{folder} covers other days or costs: {same}, not {first}")
         for m, net, before in zip(doc["trials"], z["net"].T, z["before_costs"].T):
+            if label(m) in trials and not np.allclose(columns[label(m)][0], net, atol=1e-7):
+                m = {**m, "params": {**m["params"], "run": os.path.basename(os.path.normpath(folder))}}
             if label(m) not in trials:
                 trials[label(m)], columns[label(m)] = m, (net, before)
     net, before = (np.column_stack(c) for c in zip(*columns.values()))
