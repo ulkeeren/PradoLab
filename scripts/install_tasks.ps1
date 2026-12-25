@@ -1,13 +1,14 @@
-# Registers the two Windows scheduled tasks for the recorder (and with -Paper a third one), as the current user.
+# Registers the two Windows scheduled tasks for the recorder (and with -Paper and -Book one more each), as the current user.
 #   PradoLab Recorder: supervisor at logon (30 s delay), unlimited runtime, never two copies
 #   PradoLab Compact : hourly WAL -> Parquet compaction; verified WALs older than 48 h are deleted
 #   PradoLab Paper   : (-Paper) the paper books (pradolab.xs books run), started like the recorder, never two copies
-# Usage: powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1 [-Root E:\tgdata] [-Go] [-AtBoot] [-Paper]
+#   PradoLab Book    : (-Book) the order books of 20 perps (pradolab.record.book), started like the recorder
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\install_tasks.ps1 [-Root E:\tgdata] [-Go] [-AtBoot] [-Paper] [-Book]
 #   -Go: the supervisor runs the Go listener (gofeed\tgfeed.exe, build it first: cd gofeed; go build -o tgfeed.exe .)
 #   -AtBoot: start at boot and run whether or not anyone signs in (S4U: no password stored, no network shares),
 #     so a Windows Update restart that waits at the sign-in screen no longer stops the recording (2026-12-10: 18 h
 #     lost). Needs an elevated (admin) PowerShell. The project folder must be on this PC, not OneDrive cloud-only.
-param([string]$Root = 'E:\tgdata', [switch]$Go, [switch]$AtBoot, [switch]$Paper)
+param([string]$Root = 'E:\tgdata', [switch]$Go, [switch]$AtBoot, [switch]$Paper, [switch]$Book)
 $ErrorActionPreference = 'Stop'
 $proj = Split-Path -Parent $PSScriptRoot
 $pyw  = Join-Path (Split-Path -Parent (Get-Command python).Source) 'pythonw.exe'
@@ -34,12 +35,16 @@ $t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10) -RepetitionIn
 $s2 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
 Register-ScheduledTask -TaskName 'PradoLab Compact' -Action $a2 -Trigger $t2 -Settings $s2 -Principal $principal -Description "Hourly WAL -> Parquet compaction ($Root)" -Force | Out-Null
 
+# Default priority (7, below normal) for the rest: the recorder goes first.
+$s3 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew `
+      -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 if ($Paper) {
-    # Default priority (7, below normal): the recorder goes first.
     $a3 = New-ScheduledTaskAction -Execute $pyw -Argument "-m pradolab.xs books run --root $Root --log-file $Root\logs\paper-books.log" -WorkingDirectory $proj
-    $s3 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew `
-          -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -TaskName 'PradoLab Paper' -Action $a3 -Trigger $t1 -Settings $s3 -Principal $principal -Description "Paper books: daily trend and mean-reversion strategies ($Root)" -Force | Out-Null
+}
+if ($Book) {
+    $a4 = New-ScheduledTaskAction -Execute $pyw -Argument "-m pradolab.record.book --root $Root --log-file $Root\logs\book.log" -WorkingDirectory $proj
+    Register-ScheduledTask -TaskName 'PradoLab Book' -Action $a4 -Trigger $t1 -Settings $s3 -Principal $principal -Description "Order books of 20 perps, 20 levels twice a second ($Root)" -Force | Out-Null
 }
 
 Get-ScheduledTask -TaskName 'PradoLab *' | Format-Table TaskName, State -AutoSize

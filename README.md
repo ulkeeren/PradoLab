@@ -302,6 +302,18 @@ What `qc` found for the top 20 symbols over Oct 6-Nov 30 2026: the recorder miss
 374 M) in short gaps on 36 days, plus 47 hours with no live data at all (Oct 7, Nov 11, Nov 21, Nov 25 ...). It has
 no trade Binance lacks, and prices, times and sides match everywhere. Full report: `meta/backfill-qc.json`.
 
+### Order books (`pradolab/record/book.py`, TG-75)
+
+```
+python -m pradolab.record.book --root E:\tgdata   # runs until stopped; as a service: scripts\install_tasks.ps1 -Book
+```
+
+The best 20 bids and asks of 20 perps (the busiest of 2026-12-25, gold and the Nasdaq 100 among them), twice a second, since
+2026-12-25: real slippage, spread and depth, which trades alone do not show. It is a program and a connection of its own
+beside the trade recorder, writes a Parquet file every five minutes under `<root>/book/` and stops writing when less than
+20 GB is free. Ten minutes of listening gave about 0.25 GB a day; every change of the best bid and ask would be 1.7 GB and
+every change of every level 3.1 GB a day.
+
 ### Open interest and long/short ratios (`pradolab/record/metrics.py`, TG-62)
 
 ```powershell
