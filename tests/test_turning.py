@@ -10,19 +10,23 @@ DAY = 86_400_000
 
 
 def world(t=2600, seed=1):
-    """A stock market, a currency (weekdays) and a coin (every day), with phases that last about a year."""
+    """A stock market, a bond, a currency (weekdays) and a coin (every day), with phases that last about a year."""
     rng = np.random.default_rng(seed)
-    sign = np.where((np.arange(t)[:, None] + 130 * np.arange(3)) // 340 % 2 == 0, 1.0, -1.0)
-    r = 0.0009 * sign + rng.standard_t(5, (t, 3)) * np.array([0.007, 0.004, 0.025]) * np.where(sign < 0, 1.4, 1.0)
-    r[np.arange(t) % 7 >= 5, :2] = np.nan
+    sign = np.where((np.arange(t)[:, None] + 130 * np.arange(4)) // 340 % 2 == 0, 1.0, -1.0)
+    r = 0.0009 * sign + rng.standard_t(5, (t, 4)) * np.array([0.007, 0.003, 0.004, 0.025]) * np.where(sign < 0, 1.4, 1.0)
+    r[np.arange(t) % 7 >= 5, :3] = np.nan
     r[0] = np.nan
     price = np.cumprod(1 + np.nan_to_num(r), axis=0)
-    return SimpleNamespace(name=np.array(["US stocks", "EUR", "BTCUSDT"]), kind=np.array(["stocks", "currencies", "coins"]),
-                           day=np.arange(t) * DAY + 12_000 * DAY, r=r, price=price)
+    walk = np.cumsum(rng.normal(0, 0.05, (t, 2)), axis=0)
+    curve = np.column_stack([4 + walk[:, 0], walk[:, 1], np.full(t, -1.0), np.zeros(t), np.full(t, 1.5), np.ones(t)])
+    curve[np.arange(t) % 7 >= 5] = np.nan
+    return SimpleNamespace(name=np.array(["US stocks", "5-year bond", "EUR", "BTCUSDT"]),
+                           kind=np.array(["stocks", "bonds", "currencies", "coins"]),
+                           day=np.arange(t) * DAY + 12_000 * DAY, r=r, price=price, curve=curve)
 
 
 def upto(m, k):
-    return SimpleNamespace(name=m.name, kind=m.kind, day=m.day[:k], r=m.r[:k], price=m.price[:k])
+    return SimpleNamespace(name=m.name, kind=m.kind, day=m.day[:k], r=m.r[:k], price=m.price[:k], curve=m.curve[:k])
 
 
 @pytest.mark.parametrize("name", turning.methods())

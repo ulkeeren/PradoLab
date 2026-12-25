@@ -51,8 +51,9 @@ def root(tmp_path):
     zipped(raw / mk.INDUSTRIES, "i.csv", INDUSTRIES.replace("\n", "\r\n"))
     names = [f"SVENY{n:02d}" for n in range(1, 31)]
     flat, up = ",".join(["4.0"] * 30), ",".join(["4.0"] + ["4.1"] * 29)
-    (raw / mk.CURVE).write_text(f"A note\n\nDate,BETA0,{','.join(names)}\n2024-01-02,1,{flat}\n2024-01-03,1,{up}\n"
-                                f"2024-01-04,NA,{','.join(['NA'] * 30)}\n2024-01-08,1,{up}\n")
+    rows = [("2024-01-02", flat), ("2024-01-03", up), ("2024-01-04", ",".join(["NA"] * 30)), ("2024-01-08", up)]
+    (raw / mk.CURVE).write_text(f"A note\n\nDate,BETA0,BETA1,BETA2,BETA3,{','.join(names)},TAU1,TAU2\n"
+                                + "".join(f"{d},4,0,0,0,{y},1.5,-999.99\n" for d, y in rows))
     series = []
     for name, (code, start) in mk.FLOATING.items():
         obs = [("1970-01-01", "99", "A"), ("2024-01-02", "2.0", "A"), ("2024-01-03", "-9999", "ND"), ("2024-01-04", "2.5", "A")]
@@ -130,7 +131,7 @@ def test_thresholds_follow_the_volatility():
     """Half the stocks' volatility halves them, four times the volatility stops at 40% and 30%."""
     x = np.random.default_rng(0).normal(0, 0.01, 500)
     m = mk.Markets(np.array(["US stocks", "Health", "calm", "wild"]), np.array(["stocks", "stocks", "bonds", "gold"]),
-                   np.arange(500), np.c_[x, 3 * x, x / 2, 4 * x], np.ones((500, 4)))
+                   np.arange(500), np.c_[x, 3 * x, x / 2, 4 * x], np.ones((500, 4)), np.ones((500, 6)))
     up, down = mk.phases_of(m)
     assert up == pytest.approx([0.20, 0.20, 0.10, 0.40]) and down == pytest.approx([0.15, 0.15, 0.075, 0.30])
 
@@ -157,7 +158,8 @@ def test_known_facts_in_the_real_files():
 
 def test_coins_join_on_their_own_days():
     d0 = int(np.datetime64("2020-01-10", "ms").astype(np.int64))
-    m = mk._panel([("US stocks", "stocks", d0 + mk.DAY_MS * np.array([0, 3, 4]), np.array([np.nan, 0.01, -0.02]))])
+    m = mk._panel([("US stocks", "stocks", d0 + mk.DAY_MS * np.array([0, 3, 4]), np.array([np.nan, 0.01, -0.02]))],
+                  d0 + mk.DAY_MS * np.array([3, 5]), np.array([[4.0] * 6, [5.0] * 6]))  # the second day has no return: left out
     day = d0 + mk.DAY_MS * np.arange(40)
     close = np.full((40, 3), np.nan)
     close[:, 0], close[2:, 1], close[25:, 2] = np.arange(100, 140), np.arange(50, 88), 1.0  # the last one is listed too late
@@ -165,6 +167,15 @@ def test_coins_join_on_their_own_days():
     funding[4, 0] = 0.001  # paid by who held from midnight 4 to midnight 5
     got = mk.with_coins(m, SimpleNamespace(symbols=["AUSDT", "BUSDT", "CUSDT"], day=day, close=close, funding=funding))
     assert got.name.tolist() == ["US stocks", "AUSDT", "BUSDT"] and got.kind.tolist() == ["stocks", "coins", "coins"]
+    assert np.flatnonzero(np.isfinite(got.curve[:, 0])).tolist() == [3] and got.curve[3, 5] == 4
     assert len(got.day) == 40 and np.flatnonzero(np.isfinite(got.r[:, 0])).tolist() == [3, 4]
     assert got.r[5, 1] == pytest.approx(105 / 104 - 1 - 0.001) and got.r[4, 1] == pytest.approx(104 / 103 - 1)
     assert np.isnan(got.r[2, 2]) and got.r[3, 2] == pytest.approx(1 / 50) and got.price[4, 0] == pytest.approx(1.01 * 0.98)
+
+
+def test_the_curve_gives_back_the_published_yields(root):
+    m = mk.load(str(root))
+    got = mk.zero(m.curve, 2)
+    assert np.isfinite(got).sum() == 3 and got[np.isfinite(got)] == pytest.approx(0.04)  # flat, and no second hump
+    real = np.array([[0.00327110750461439, 4.71643676030438, -484.418336096841, 495.64724713203, 14.1194192224101, 14.3215290361515]])
+    assert mk.zero(real, 1) == pytest.approx(0.047105, abs=1e-6) and mk.zero(real, 30) > mk.zero(real, 2)

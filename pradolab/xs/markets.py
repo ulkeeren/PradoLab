@@ -8,6 +8,7 @@ then (the bond and stock files themselves come out days to weeks later and are r
 Within a row the clocks differ: currencies at noon in New York, stocks and bonds in the afternoon, gold at the midnight itself,
 so part of what looks like one market leading another by a day is the clock.
 - `r[t, j]`: return since the market's previous open day, in excess of financing; NaN while closed and outside its life.
+- `curve[t]`: the Treasury curve of the day, `zero(curve, 2)` its two-year yield.
 - `price[t, j]`: product of (1 + r) so far, about what 1 in a futures contract became; unchanged on closed days, NaN outside
   its life.
 
@@ -45,7 +46,7 @@ import numpy as np
 from ..record.store import atomic_write
 from .panel import DAY_MS
 
-VERSION = 1  # raise it when the numbers change: the cache is made anew
+VERSION = 2  # raise it when the numbers change: the cache is made anew
 YEAR_MS = 365.25 * DAY_MS
 FACTORS, INDUSTRIES = "F-F_Research_Data_Factors_daily_CSV.zip", "5_Industry_Portfolios_daily_CSV.zip"
 CURVE, RATES = "feds200628.csv", "H10.zip"
@@ -66,6 +67,15 @@ class Markets:
     day: np.ndarray  # [T] int64 ms, the UTC midnight that ends the date
     r: np.ndarray  # [T x M]
     price: np.ndarray  # [T x M]
+    curve: np.ndarray  # [T x 6] beta0-3 (percent) and tau1-2 (years) of the Fed's Treasury curve, for `zero`; NaN on other days
+
+
+def zero(curve, years) -> np.ndarray:
+    """[T] the continuously compounded zero yield (a fraction) of `years` on each row's curve (Svensson 1994)."""
+    b0, b1, b2, b3, t1, t2 = curve.T
+    hump = lambda x: (1 - np.exp(-x)) / x  # noqa: E731
+    a, b = years / t1, years / t2
+    return (b0 + b1 * hump(a) + b2 * (hump(a) - np.exp(-a)) + b3 * (hump(b) - np.exp(-b))) / 100
 
 
 def _ends(dates) -> np.ndarray:
@@ -91,16 +101,18 @@ def _french(path: str) -> tuple[np.ndarray, dict]:
     return _ends(dates), dict(zip(head, np.where(v <= -99, np.nan, v / 100).T))
 
 
-def _curve(path: str) -> tuple[np.ndarray, np.ndarray]:
-    """(day, [n x 30] zero yields of 1 to 30 years as fractions) of the days with a curve."""
+def _curve(path: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(day, [n x 30] zero yields of 1 to 30 years as fractions, [n x 6] parameters) of the days with a curve."""
     with open(path, encoding="utf-8", newline="") as f:
         rows = csv.reader(f)
         head = next(x for x in rows if x and x[0] == "Date")
-        at = [head.index(f"SVENY{n:02d}") for n in range(1, 31)]
-        got = [(x[0], [np.nan if x[i] in ("NA", "") else float(x[i]) / 100 for i in at]) for x in rows if x]
-    y = np.array([v for _, v in got])
-    some = np.isfinite(y[:, 0])
-    return _ends([d for d, _ in got])[some], y[some]
+        at = [head.index(k) for k in [f"SVENY{n:02d}" for n in range(1, 31)] + [f"BETA{i}" for i in range(4)] + ["TAU1", "TAU2"]]
+        got = [(x[0], [np.nan if x[i] in ("NA", "") else float(x[i]) for i in at]) for x in rows if x]
+    v = np.array([v for _, v in got])
+    some = np.isfinite(v[:, 0])
+    y, curve = v[some, :30] / 100, v[some, 30:]
+    curve[~(curve[:, 5] > 0), 5] = 1.0  # the older days have no second hump: beta3 is 0 and tau2 means nothing
+    return _ends([d for d, _ in got])[some], y, curve
 
 
 def _rates(path: str) -> dict:
@@ -143,7 +155,7 @@ def build(raw: str) -> Markets:
         raise FileNotFoundError(f"no PAXGUSDT-1d-*.zip in {raw}")
     days, factors = _french(os.path.join(raw, FACTORS))
     ind_day, industries = _french(os.path.join(raw, INDUSTRIES))
-    curve_day, y = _curve(os.path.join(raw, CURVE))
+    curve_day, y, curve = _curve(os.path.join(raw, CURVE))
     paid = np.concatenate([[0], np.cumsum(factors["RF"])])
 
     def cash(a, b):
@@ -170,10 +182,10 @@ def build(raw: str) -> Markets:
     d, c = _gold(gold)
     series.append(("Gold", "gold", d, change(d, c) - np.r_[np.nan, cash(d[:-1], d[1:])]))
 
-    return _panel(series)
+    return _panel(series, curve_day, curve)
 
 
-def _panel(series) -> Markets:
+def _panel(series, curve_day, curve) -> Markets:
     """Markets of (name, kind, open days, returns), each on its own days."""
     day = np.unique(np.concatenate([d for _, _, d, _ in series]))
     r, price = np.full((2, len(day), len(series)), np.nan)
@@ -181,7 +193,10 @@ def _panel(series) -> Markets:
         at = np.searchsorted(day, d)
         r[at, j] = x
         price[at[0]:at[-1] + 1, j] = np.cumprod(1 + np.nan_to_num(r[at[0]:at[-1] + 1, j]))
-    return Markets(np.array([s[0] for s in series]), np.array([s[1] for s in series]), day, r, price)
+    curves = np.full((len(day), 6), np.nan)
+    some = np.isin(curve_day, day)
+    curves[np.searchsorted(day, curve_day[some])] = curve[some]
+    return Markets(np.array([s[0] for s in series]), np.array([s[1] for s in series]), day, r, price, curves)
 
 
 def load(root: str) -> Markets:
@@ -210,7 +225,7 @@ def with_coins(m: Markets, p) -> Markets:
             paid = np.r_[0.0, np.cumsum(p.funding[:, j])]
             c = p.close[at, j]
             series.append((name, "coins", p.day[at], np.r_[np.nan, c[1:] / c[:-1] - 1 - (paid[at[1:]] - paid[at[:-1]])]))
-    return _panel(series)
+    return _panel(series, m.day, m.curve)
 
 
 def phases_of(m: Markets) -> tuple[np.ndarray, np.ndarray]:
