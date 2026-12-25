@@ -87,15 +87,17 @@ BLOCKS = {**{k: _own(v) for k, v in OWN.items()}, "sectors": context.sectors, "s
           "world": world, "rules": rules, "positioning": positioning}
 
 
-def table(p, ctx, ranks: bool) -> tuple[np.ndarray, dict[str, list[int]]]:
+def table(p, ctx, ranks: bool, skip=()) -> tuple[np.ndarray, dict[str, list[int]]]:
     """([T x K x F] float32 on the slots of context.slots, {block: its columns}): coin features as ranks of the day and
-    the market's numbers also times the beta rank, or (`ranks` False) everything in natural units."""
-    key = ("combos", "table", ranks)
+    the market's numbers also times the beta rank, or (`ranks` False) everything in natural units. Without the blocks `skip`."""
+    key = ("combos", "table", ranks, *skip)
     if key not in ctx:
         col, _ = context.slots(p)
         beta = xs_rank(core.coin_features(p, ctx)["beta"], p.universe) - 0.5
         X, at = [], {}
         for name, block in BLOCKS.items():
+            if name in skip:
+                continue
             coin, market = block(p, ctx) or ({}, {})
             if not coin and not market:
                 log.warning("no data for the block %s: its trials equal the ones without it", name)
@@ -166,16 +168,19 @@ def book(p, ctx, score, ask: str, days: int, coins: str = "all", form: str = "fi
     return np.nan_to_num(_mean(w, days, 1))  # the last `days` daily books
 
 
-def trial(p, ctx, inputs: str, ask: str, days: int, coins: str = "all", form: str = "fifths", **training) -> dict:
-    """`lab.evaluate` of the book, with the forecast's daily rank correlation `ic` and its t-value (one day in `days`
+def judged(p, ctx, s, ask: str, days: int, coins: str = "all", form: str = "fifths") -> dict:
+    """`lab.evaluate` of the forecast's book, with its daily rank correlation `ic` and its t-value (one day in `days`
     counts: the outcomes overlap)."""
-    s = forecast(p, ctx, inputs, ask, days, **training)
     r = lab.evaluate(p, book(p, ctx, s, ask, days, coins, form), start=ctx["start"], R=ctx["R"], **ctx["cost"])
     ic = context.daily_ic(np.take_along_axis(s, context.slots(p)[0], 1), target(p, ctx, ask, days))[ctx["start"]:]
     ic = ic[np.isfinite(ic)]
     if len(ic) > 1 and ic.std() > 0:
         r["metrics"] |= {"ic": float(ic.mean()), "ic_t": float(ic.mean() / ic.std(ddof=1) * math.sqrt(len(ic) / days))}
     return r
+
+
+def trial(p, ctx, inputs: str, ask: str, days: int, coins: str = "all", form: str = "fifths", **training) -> dict:
+    return judged(p, ctx, forecast(p, ctx, inputs, ask, days, **training), ask, days, coins, form)
 
 
 def prepare(p, ctx):
