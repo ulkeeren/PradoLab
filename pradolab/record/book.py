@@ -15,6 +15,7 @@ Read a day with `pyarrow.parquet.read_table(".../date=2026-12-26", filters=[("sy
 """
 import argparse
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -26,7 +27,6 @@ from logging.handlers import RotatingFileHandler
 from urllib.parse import urlsplit
 
 import numpy as np
-import orjson
 import pyarrow as pa
 import pyarrow.parquet as pq
 from websockets.asyncio.client import connect
@@ -50,7 +50,7 @@ KEEP = 12  # parts held in memory while the disk refuses them
 
 def snapshot(message) -> tuple:
     """(symbol, ts, [price, qty] of the bids, of the asks), best first, from one raw message."""
-    d = orjson.loads(message)["data"]
+    d = json.loads(message)["data"]
     return d["s"], d["T"], np.array(d["b"], dtype=float).reshape(-1, 2), np.array(d["a"], dtype=float).reshape(-1, 2)
 
 
