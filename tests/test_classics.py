@@ -51,6 +51,8 @@ def full():
 
 @pytest.mark.parametrize("family,params,fn", [pytest.param(*t, id=f"{t[0]}-{i}") for i, t in enumerate(classics.grid())])
 def test_a_classic_uses_only_the_past_and_returns_a_tradable_book(full, family, params, fn):
+    if "nowcast" in params.values():
+        pytest.importorskip("xgboost", reason="needs requirements-ml.txt")
     p, x, ctx = full
     w = fn(p, ctx, **params)
     assert w.shape == p.close.shape and not np.isinf(w).any()
