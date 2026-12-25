@@ -5,6 +5,7 @@ python -m pradolab.xs learned --root E:\\tgdata [--only rank,meta] [--out DIR]
 python -m pradolab.xs metrics --root E:\\tgdata
 python -m pradolab.xs combos --root E:\\tgdata [--only daily,meta,hourly] [--out DIR] [--device cuda]
 python -m pradolab.xs joint RUN_DIR [RUN_DIR ...] --out DIR
+python -m pradolab.xs phases RUN_DIR --root E:\\tgdata --out DIR
 python -m pradolab.xs alloc --root E:\\tgdata [--since 2021-01-01]
 python -m pradolab.xs books run|status --root E:\\tgdata [--once] [--log-file E:\\tgdata\\logs\\paper-books.log]
 
@@ -17,7 +18,8 @@ the 1-minute clock and news strategies (intraday.GRIDS: sessions, news), the Fed
 of those trials, so the overfitting checks count them all; `--only` runs some modules alone. `learned` adds the gradient
 boosting strategies (learned/) to all of those; it needs the environment of requirements-ml.txt and, for its context
 trials, the files of outside.py. All of it in one process takes hours and most of 16 GB: run the modules apart with
-`--only` and let `joint` count their saved trials together. `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds each
+`--only` and let `joint` count their saved trials together. `phases` splits a saved run by market regime and tests accounts
+that switch by it (phase_report.py). `alloc` does the same for the long-only allocation rules (alloc.GRID) and adds each
 rule's mean weight and risk share per sector. `books` trades three of the strategies and the releases on paper accounts,
 live (pradolab/xs/books.py). Coins the map does not list are left out of the analysis universe (no sector).
 Runs at Windows' idle CPU and lowest disk priority: the recorder shares both.
@@ -239,6 +241,28 @@ def joint(folders: list[str], out: str):
     save(rep, {}, {}, out, argparse.Namespace(runs=folders, **first))
 
 
+def by_phase(args):
+    """What the trials of a saved run made in each market regime, and the accounts that switch between them by regime."""
+    from . import phase_report
+    with open(os.path.join(args.run, "report.json"), encoding="utf-8") as f:
+        doc = json.load(f)
+    for k in ("since", "end", "top", "fee_bps", "slippage_bps"):
+        setattr(args, k, doc["args"][k])
+    p, start = analysis_panel(args)
+    z = np.load(os.path.join(args.run, "returns.npz"))
+    if not np.array_equal(z["day"], p.day[start:len(p.day) - 1]):
+        raise SystemExit(f"{args.run} covers other days than the panel")
+    ctx = lab.context(p)
+    ctx["ohlcv"] = ohlcv.load(args.root, p, progress=_progress)
+    doc, trials, net, before, arrays = phase_report.report(p, ctx, start, doc["trials"], z["net"], z["before_costs"], label)
+    rep = lab.checks(trials, net, before, z["day"])
+    print_report(rep, {})
+    save(rep, {}, {}, args.out, args)
+    with open(os.path.join(args.out, "phases.json"), "w", encoding="utf-8") as f:
+        json.dump(doc, f, indent=1)
+    np.savez_compressed(os.path.join(args.out, "splits.npz"), trials=z["trials"], **arrays)
+
+
 def alloc_sectors(out: str, rep: dict, ctx: dict):
     """Print and save every allocation rule's mean weight and risk share per sector."""
     from .alloc import sector_summary
@@ -274,6 +298,12 @@ def main():
     j = sub.add_parser("joint", help="count the trials of several saved runs together in the overfitting checks")
     j.add_argument("runs", nargs="+", help="folders written by the commands above")
     j.add_argument("--out", required=True)
+    r = sub.add_parser("phases", help="what a saved run's trials made in bullish, neutral and bearish markets")
+    r.add_argument("run", help="folder written by a command above, best the one of `joint`")
+    r.add_argument("--root", required=True)
+    r.add_argument("--start", default="2020-01-01", help="first day of the panel")
+    r.add_argument("--rebuild", action="store_true", help="build the panel anew")
+    r.add_argument("--out", required=True)
     b = sub.add_parser("books", help="paper accounts that trade the trend and mean-reversion strategies every day")
     b.add_argument("action", choices=("run", "status"))
     b.add_argument("--root", required=True)
@@ -297,6 +327,8 @@ def main():
         combos(args)
     elif args.cmd == "joint":
         joint(args.runs, args.out)
+    elif args.cmd == "phases":
+        by_phase(args)
     elif args.cmd == "strategies":
         from .strategies import GRID, benchmarks
         run(args, GRID, benchmarks, "strategies")
