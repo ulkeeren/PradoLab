@@ -67,6 +67,8 @@ result goes through the same overfitting checks, so what it reports can be trust
 - **Momentum and reversal, 2021–2026** (top 50 crypto perps a month, daily, costs and funding included): only
   time-series momentum survived costs (Sharpe 0.69, 12% a year at 18% volatility), and even it is not evidence
   after 22 trials (Deflated Sharpe 22%). Reversal is eaten by fees; residual mean reversion loses before costs.
+- **Market regimes, 2021–2026:** separate models for bullish, neutral and bearish markets are no better than one model for
+  all. Knowing the regime without delay would add up to 1.0 to the Sharpe; every detector sees it weeks late.
 - **Sector risk parity, 2021–2026:** spreads the risk over about 8 sectors (HRP and 1/N about 4–5). Minimum
   variance and NCO had the lowest volatility by holding mostly BTC-like coins and BNB; HRP had the highest.
 - **Next:**
@@ -958,6 +960,47 @@ python -m pradolab.xs combos --root E:\tgdata --device cuda --workers 3   # goes
   year in fees. The ranking books lose at every horizon.
 - These models and `learned/stack.py` learned from the votes `ewmac` and `kaufman_kama` had before TG-71 corrected them;
   they were not retrained.
+
+### Bullish, neutral, bearish: does knowing the regime pay? (`pradolab/xs/phases.py`, TG-74)
+
+Eleven detectors say every day, from what was known at that close, which regime the market is in: a 60-day return, Weinstein's
+stages (three or four of them, also per coin), the same with market breadth, bull and bear markets after Lunde and Timmermann,
+two statistical jump models, an XGBoost nowcast, and two that say calm or wild (volatility; the price impact of a dollar,
+Kyle's lambda). `phases.hindsight` dates the regimes afterwards: it describes and measures, no trade may use it. All 599 trials
+below were listed before the first run.
+
+```bash
+python -m pradolab.xs classics --root E:\tgdata --only phased                          # 27 rules, another book per regime
+python -m pradolab.xs combos --root E:\tgdata --only regimes --device cuda --out RUN    # 552 models, 75 minutes here
+python -m pradolab.xs combos --root E:\tgdata --only controls --device cuda --out CTRL  # 432 controls, not trials
+python -m pradolab.xs.learned.combos.regimes RUN CTRL                                   # the comparison
+python -m pradolab.xs phases RUN_DIR --root E:\tgdata --out DIR                         # any saved run split by regime
+```
+
+- **A model per regime is no better than one model for all.** Change of the yearly Sharpe against one model that knows of no
+  regime, averaged over 12 cases (two sets of inputs x which coin or which direction x 1, 7 or 28 days):
+
+  | how the regime is used | 11 real detectors | regime known without delay | the same, 13 days late |
+  |---|---|---|---|
+  | as one more input | +0.01 +/- 0.03 | +0.96 +/- 0.18 | +0.23 +/- 0.10 |
+  | a model of its own for each | -0.09 +/- 0.09 | +0.79 +/- 0.24 | +0.26 +/- 0.19 |
+  | all days, other regimes at half weight | -0.00 +/- 0.04 | +0.35 +/- 0.07 | +0.09 +/- 0.05 |
+  | one model, then a correction per regime | +0.01 +/- 0.04 | +0.69 +/- 0.15 | +0.19 +/- 0.10 |
+
+  The last two columns are not tradable. They say that regimes matter a lot and that seeing them in time is the hard part.
+- **Splitting the data has a price.** On two of the cases the same models were trained on 42 random regimes: a model for each cost
+  0.32 of the Sharpe, on the seven real detectors 0.24. No detector was above 95% of the random regimes, in any of the four ways.
+- **Detectors are late.** They agree with the dates set afterwards on 35% to 59% of the days and see a turn 13 to 80 days after it
+  (median; a phase that ends unnoticed counts as endless).
+- **Rules:** the best of the 27 makes 0.83 (SPA 50% among them). A 30-day trend that goes only long in bullish and only short in bearish
+  markets makes 0.44 to 0.74 with the seven detectors, the same trend without a regime 0.69. A book that shorted the coins with the
+  highest funding in neutral markets lost everything in April 2026: RAVE rose 66 times in a week.
+- **Switching among the saved trials:** 20 accounts that hold the best trial so far of each regime; 13 of them do worse than the same account
+  without a regime, the best 0.87 against 0.40 (p 0.09, the best of 20).
+- **Trend rules earn in bullish markets** (30-day trend 1.22 +/- 0.32, 0.03 +/- 0.63 in bearish ones), but there have been only 9 bearish
+  phases by that detector, and phases, not days, are the sample.
+- **All 5,197 trials together** (the 4,598 before and these 599): the best is still `ml_sector` ridge at 1.42. SPA 50%, Reality Check
+  23%, Deflated Sharpe 31%, PBO 42%. The best regime model makes 1.15 (Deflated Sharpe 13%). Nothing is established.
 
 ### Trading a US release (`pradolab/xs/release.py`, `newsbooks.py`, TG-67)
 
