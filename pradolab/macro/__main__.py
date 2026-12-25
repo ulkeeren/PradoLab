@@ -1,7 +1,7 @@
 """python -m pradolab.macro {update,upcoming,study} --root E:\\tgdata
 
   update    fetch the calendar from the official sources (sources.py) into ROOT/macro/ (a new snapshot only when
-            something changed). US data needs FRED_API_KEY in the environment or in --env-file (default .env).
+            something changed). No source needs a key.
   upcoming  the next events with UTC and Istanbul time, and the Fed probabilities the market prices.
   study     the crypto event study (study.py) -> ROOT/macro/study/study-<exchange>.json
 """
@@ -9,46 +9,41 @@ import argparse
 import sys
 import time
 
-from pradolab.news.config import MissingSecret, Secrets
-
 from . import sources, store
 
 
-def update(root, env_file=".env", only=None, log=print) -> dict:
+# which stored rows belong to a source
+OWNS = {"fomc": "fomc-", "ecb": "ecb-", "boj": "boj-", "tcmb": "tcmb-", "bea": ("us-gdp", "us-pce", "us-core_pce"),
+        "bls": ("us-cpi", "us-core_cpi", "us-payrolls", "us-unemployment")}
+
+
+def update(root, only=None, log=print) -> dict:
     http = sources.Http(log=log)
-    known = {r["id"]: r for r in store.load(root)}
+    # FRED's terms forbid storing its data: rows an older version took from there are not carried over (TG-73)
+    known = {r["id"]: r for r in store.load(root) if "FRED" not in r["source"]}
     parts = {
         "fomc": lambda: sources.fomc(http, known, log=log),
         "ecb": lambda: sources.ecb(http, log=log),
         "boj": lambda: sources.boj(http, known, log=log),
         "tcmb": lambda: sources.tcmb(http, known, log=log),
-        "us": lambda: sources.us_data(http, key, log=log),
+        "bea": lambda: sources.bea(http, known, log=log),
+        "bls": lambda: sources.bls(http, known, log=log),
     }
-    secrets = Secrets(env_file)
-    try:
-        key = secrets.get("FRED_API_KEY")
-    except MissingSecret:
-        key = None
     rows, failed = [], []
     for name, fetch in parts.items():
         if only and name not in only:
-            continue
-        if name == "us" and not key:
-            log("us: skipped, no FRED_API_KEY (README: Macro calendar)")
-            failed.append(name)
             continue
         try:
             got = fetch()
             rows += got
             log(f"{name}: {len(got)} events")
         except Exception as e:  # one source down must not lose the others: keep its rows from the last snapshot
-            log(secrets.redact(f"{name}: FAILED {type(e).__name__}: {e}"))
+            log(f"{name}: FAILED {type(e).__name__}: {e}")
             failed.append(name)
-    # a source that failed or was skipped keeps its previous rows
+    # a source that failed or was not asked keeps its previous rows
     have = {r["id"] for r in rows}
-    prefix = {"fomc": "fomc-", "ecb": "ecb-", "boj": "boj-", "tcmb": "tcmb-", "us": "us-"}
     for name in failed + [n for n in parts if only and n not in only]:
-        rows += [r for r in known.values() if r["id"].startswith(prefix[name]) and r["id"] not in have]
+        rows += [r for r in known.values() if r["id"].startswith(OWNS[name]) and r["id"] not in have]
     out = {"events": store.save(root, "events", store.finish(rows), store.EVENTS)}
     if not only or "fed" in only:
         try:
@@ -92,8 +87,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("command", choices=["update", "upcoming", "study"])
     p.add_argument("--root", required=True)
-    p.add_argument("--env-file", default=".env", help="where FRED_API_KEY may be (KEY=VALUE lines); never logged")
-    p.add_argument("--only", help="update: comma list of fomc,ecb,boj,tcmb,us,fed")
+    p.add_argument("--only", help="update: comma list of fomc,ecb,boj,tcmb,bea,bls,fed")
     p.add_argument("--days", type=int, default=30, help="upcoming: how far ahead")
     p.add_argument("--exchange", default="binance_futures_hist", help="study: trades to use")
     p.add_argument("--start", default="2023-09-01",
@@ -101,7 +95,7 @@ def main():
     p.add_argument("--end", help="study: last date")
     a = p.parse_args()
     if a.command == "update":
-        update(a.root, a.env_file, set(a.only.split(",")) if a.only else None)
+        update(a.root, set(a.only.split(",")) if a.only else None)
     elif a.command == "upcoming":
         upcoming(a.root, a.days)
     else:

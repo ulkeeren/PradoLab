@@ -9,15 +9,25 @@ error.
 |---|---|---|---|
 | `stablecoins` | dollars of stablecoins outstanding | DefiLlama, free API without a key | day D + 2 |
 | `tvl` | total value locked on a coin's chain, USD | DefiLlama | D + 2 |
-| `macro` | yields, VIX, dollar, Nasdaq, oil, fed funds | FRED (free API key) | D + 2, the dollar index D + 8 |
+| `macro` | `us2y`, `us10y`, `real10y`: par yields of Treasuries, the last inflation-protected | U.S. Treasury | D + 2 |
+| | `fedfunds`: effective federal funds rate | Federal Reserve Bank of New York | D + 2 |
+| | `dollar`: nominal broad dollar index | Federal Reserve Board, release H.10 | D + 8 |
 | `views` | page views of a coin's Wikipedia article | Wikimedia REST API, CC0 | D + 2 |
 | `releases` | [(UTC ms, kind)] of FOMC, CPI, payrolls | our calendar, `pradolab/macro` | the date only, in advance |
 
 - DefiLlama's terms (defillama.com/terms, read 2026-12-23) allow personal, non-commercial use of the public API and
-  forbid republishing the data: keep it out of the repository and off any page. VIX and Nasdaq levels on FRED belong to
-  Cboe and Nasdaq.
+  forbid republishing the data: keep it out of the repository and off any page.
+- Terms of the `macro` sources, read on 2026-12-25. Federal Reserve Board (federalreserve.gov/disclaimer.htm): public
+  domain, cite the Board. New York Fed (newyorkfed.org/privacy/termsofuse): may be read by programs, stored and used,
+  with "(c) Federal Reserve Bank of New York. Content from the New York Fed subject to the Terms of Use at
+  newyorkfed.org."
+  Treasury (home.treasury.gov): publishes these XML files for programs and states no condition on their use.
+- The yields and the fed funds rate are the ones of the Board's release H.15, taken where H.15 takes them: the Board
+  closes its own download pages between March and July 2027 and sends programs to FRED, whose terms forbid storing the
+  data, building software on it and machine learning. For the same reason there is no VIX or Nasdaq (they belong to Cboe
+  and Nasdaq) and no oil price (eia.gov answers programs without a key with 403) any more.
 - Not point in time. DefiLlama revises its history (a protocol added today gets its past filled in), so `stablecoins`
-  and `tvl` say what is known today about day D. Yields, VIX and page views are final; the dollar index is revised a little.
+  and `tvl` say what is known today about day D. Yields and page views are final; the dollar index is revised a little.
 - `CHAINS` and `ARTICLES` were chosen in December 2026: a coin that nobody remembers has no article here. An article
   that was renamed keeps its readers: the views of all its titles are added up.
 - Our calendar holds the date a release came out. One that was moved (the shutdown of autumn 2025) is known here
@@ -26,6 +36,7 @@ error.
 import gzip
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -35,7 +46,6 @@ from urllib.parse import quote
 import numpy as np
 
 from ..macro import store
-from ..macro.sources import fred_url
 from .panel import DAY_MS
 
 UA = "PradoLab-research/0.1"
@@ -43,9 +53,13 @@ GAP_S = 3.0  # Wikimedia answers 429 to a faster client
 FIRST = "2019-06-01"
 NAMES = ("stablecoins", "tvl", "macro", "views")
 NEWS = ("FOMC", "CPI", "NFP")
-FRED = ("DGS2", "DGS10", "T10YIE", "VIXCLS", "DTWEXBGS", "NASDAQCOM", "DCOILWTICO", "DFF")
+MACRO = ("us2y", "us10y", "real10y", "fedfunds", "dollar")
+TREASURY = ("https://home.treasury.gov/resource-center/data-chart-center/interest-rates/pages/xml"
+            "?data=daily_treasury_{}yield_curve&field_tdr_date_value={}")  # one file a year
+H10 = "https://www.federalreserve.gov/releases/h10/summary/jrxwtfb_nb.htm"  # all days since 2006
+EFFR = "https://markets.newyorkfed.org/api/rates/unsecured/effr/search.json?startDate={}&endDate={}&type=rate"
 DEFAULT_LAG = 2  # days from the date of a value to the midnight it may be used
-LAG = {"DTWEXBGS": 8}  # published weekly
+LAG = {"dollar": 8}  # published weekly
 MAX_AGE = 14  # days a last value is carried: a long weekend, not a series that ended
 
 # DefiLlama's chain -> the coins it belongs to (ids as in the sector map), layer 1 and 2 only.
@@ -82,15 +96,15 @@ ARTICLES = {
     "PUMP": ["Pump.fun"]}
 
 
-def get(url: str, retries: int = 4):
-    """Parsed JSON, None for a page that does not exist. One request per GAP_S; waits as told on 429."""
+def get(url: str, parse=json.loads, retries: int = 4):
+    """The parsed answer, None for a page that does not exist. One request per GAP_S; waits as told on 429."""
     for attempt in range(retries):
         time.sleep(GAP_S)
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
             with urllib.request.urlopen(req, timeout=30) as r:
                 raw = r.read()
-            return json.loads(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
+            return parse(gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw)
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 return None
@@ -107,7 +121,37 @@ def _date(seconds) -> str:
     return datetime.fromtimestamp(int(seconds), timezone.utc).strftime("%Y-%m-%d")
 
 
-def fetch(name: str, last: str, get=get, fred_key: str | None = None) -> dict[str, dict[str, float]]:
+def treasury(xml: str, field: str) -> dict[str, float]:
+    """{date: yield} of one maturity ("BC_2YEAR") from a yearly file of the Treasury."""
+    out = {}
+    for entry in xml.split("</entry>"):
+        day, value = (re.search(rf"<d:{f}\b[^>]*>([^<]+)", entry) for f in ("NEW_DATE", field))
+        if day and value:
+            out[day[1][:10]] = float(value[1])
+    return out
+
+
+def h10(html: str) -> dict[str, float]:
+    """{date: value} of an H.10 history page; its holidays ("ND") are left out."""
+    return {datetime.strptime(d, "%d-%b-%y").strftime("%Y-%m-%d"): float(v)
+            for d, v in re.findall(r"<th[^>]*>\s*(\d+-[A-Z]{3}-\d\d)\s*</th>\s*<td[^>]*>\s*([\d.]+)\s*</td>", html)}
+
+
+def _macro(last: str, get) -> dict[str, dict[str, float]]:
+    out = {s: {} for s in MACRO}
+    for year in range(int(FIRST[:4]), int(last[:4]) + 1):
+        for curve, fields in (("", {"us2y": "BC_2YEAR", "us10y": "BC_10YEAR"}), ("real_", {"real10y": "TC_10YEAR"})):
+            xml = get(TREASURY.format(curve, year), bytes.decode)
+            for s, field in fields.items():
+                out[s] |= treasury(xml, field)
+    out["fedfunds"] = {r["effectiveDate"]: r["percentRate"] for r in get(EFFR.format(FIRST, last))["refRates"]}
+    out["dollar"] = h10(get(H10, bytes.decode))
+    if empty := [s for s, x in out.items() if not x]:
+        raise ValueError(f"no values for {empty}: a source has changed its format")
+    return out
+
+
+def fetch(name: str, last: str, get=get) -> dict[str, dict[str, float]]:
     """{series: {date: value}} of one source up to the day `last` ("YYYY-MM-DD")."""
     if name == "stablecoins":
         rows = get("https://stablecoins.llama.fi/stablecoincharts/all")
@@ -116,9 +160,7 @@ def fetch(name: str, last: str, get=get, fred_key: str | None = None) -> dict[st
         found = {c: get(f"https://api.llama.fi/v2/historicalChainTvl/{quote(c)}") for c in CHAINS}
         out = {c: {_date(r["date"]): r["tvl"] for r in rows} for c, rows in found.items() if rows}
     elif name == "macro":
-        found = {s: get(fred_url("series/observations", fred_key, series_id=s, observation_start=FIRST)) for s in FRED}
-        out = {s: {o["date"]: float(o["value"]) for o in d["observations"] if o["value"] != "."}
-               for s, d in found.items()}
+        out = _macro(last, get)
     else:
         base = "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/en.wikipedia/all-access/user"
         out = {}
@@ -130,13 +172,13 @@ def fetch(name: str, last: str, get=get, fred_key: str | None = None) -> dict[st
     return {s: {d: v for d, v in x.items() if FIRST <= d <= last} for s, x in out.items()}
 
 
-def update(root, last: str, names=NAMES, get=get, fred_key: str | None = None):
+def update(root, last: str, names=NAMES, get=get):
     """Download the sources in `names` up to the day `last` and replace their files."""
     os.makedirs(os.path.join(root, "outside"), exist_ok=True)
     for name in names:
         path = os.path.join(root, "outside", f"{name}.json")
         with open(path + ".tmp", "w", encoding="utf-8") as f:
-            json.dump(fetch(name, last, get, fred_key), f)
+            json.dump(fetch(name, last, get), f)
         os.replace(path + ".tmp", path)
 
 

@@ -10,22 +10,37 @@ Every parser returns event rows (dicts with the columns of `store.COLUMNS`). Tim
 |      | 13:45 CET until 2022-07-20, 14:15 CET since             | press conference 14:30, then 14:45 CET    |
 | BOJ  | boj.or.jp statements (meeting end time) and schedule    | call-rate target from the statement       |
 | TCMB | tcmb.gov.tr yearly PPK page, 14:00 Istanbul             | one-week repo rate from the press release |
-| US   | FRED/ALFRED (needs FRED_API_KEY): release dates, 08:30  | first release (what the market saw) and   |
-|      | ET; CPI, core CPI, CPI y/y, payrolls, unemployment,     | today's revised value                     |
-|      | PCE, core PCE, GDP                                      |                                           |
+| US   | GDP, PCE, core PCE: bea.gov's list of news releases     | the figure in each release's own text     |
+|      | and its schedule (release_dates.json)                   |                                           |
+|      | CPI, core CPI, CPI y/y, payrolls, unemployment: the     | first release: the BLS API while a period |
+|      | days in `BLS_DAYS`, 08:30 ET                            | is the newest, before that `philly`       |
+
+Terms of the US sources, read on their own sites on 2026-12-25 (FRED, used until then, forbids storing its data,
+building software on it and machine learning: nothing here may ask it again):
+- bea.gov (help/faq/147): "may be used or reproduced without specific permission"; name the Bureau of Economic Analysis.
+- BLS public API (bls.gov/developers/termsOfService.htm, as search engines quote it: bls.gov answers programs with 403,
+  so its schedule and its old releases are not read either): 25 questions a day without a key; name the BLS and the day
+  the data were read, and say that "BLS.gov cannot vouch for the data or analyses derived from these data after the
+  data have been retrieved from BLS.gov".
+- Federal Reserve Bank of Philadelphia, Real-Time Data Set for Macroeconomists (about-us/privacy-notice):
+  "informational, educational, and research purposes only".
+- `BLS_DAYS`: the White House's yearly Schedule of Release Dates for Principal Federal Economic Indicators.
 
 Market-priced Fed expectation: the Atlanta Fed Market Probability Tracker (SOFR futures options, CME data used with
 CME's permission): "Probability of a Rate Hike or Cut by" each of the next four quarterly SOFR periods, i.e. of a
 25 bp cut or hike from the current target range by then. Personal research use only; never republish its numbers.
 """
+import io
 import json
 import re
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from datetime import date, datetime, timedelta, timezone
 from html import unescape
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from pradolab.news.adapters import _MONTHS, _full_month, _us_eastern_offset, ssl_context, tr_date_ms
 
@@ -41,7 +56,8 @@ class Http:
         self.last: dict[str, float] = {}
         self.ctx = ssl_context()  # system store + certifi: the ECB chains to a root Windows lacks
 
-    def get(self, url: str) -> bytes:
+    def get(self, url: str, data: bytes | None = None) -> bytes:
+        """The answer to a GET, or to a POST of the JSON `data`."""
         host = urlsplit(url).hostname
         for attempt in range(3):
             wait = self.last.get(host, 0) + self.gap_s - time.monotonic()
@@ -49,7 +65,9 @@ class Http:
                 time.sleep(wait)
             self.last[host] = time.monotonic()
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept-Encoding": "identity"})
+                req = urllib.request.Request(url, data, {
+                    "User-Agent": UA, "Accept-Encoding": "identity",
+                    **({"Content-Type": "application/json"} if data else {})})
                 with urllib.request.urlopen(req, timeout=self.timeout, context=self.ctx) as r:
                     body = r.read(self.max_bytes + 1)
                 if len(body) > self.max_bytes:
@@ -89,6 +107,12 @@ def cet_ms(y, mo, d, hh, mm) -> int:
 def ist_text(ms: int) -> str:
     """Istanbul local time (UTC+3 all year since September 2016)."""
     return datetime.fromtimestamp(ms / 1000, timezone(timedelta(hours=3))).strftime("%Y-%m-%d %H:%M")
+
+
+def _et_day(ms: int) -> date:
+    """The date in New York."""
+    utc = datetime.fromtimestamp(ms / 1000, timezone.utc).replace(tzinfo=None)
+    return (utc + timedelta(hours=_us_eastern_offset(utc - timedelta(hours=5)))).date()
 
 
 def utc_text(ms: int) -> str:
@@ -427,121 +451,271 @@ def tcmb(http: Http, known: dict, years=range(2020, 2100), log=print) -> list[di
     return out
 
 
-# ---- US data through FRED / ALFRED -----------------------------------------------------------------------------------
+# ---- US data -------------------------------------------------------------------------------------------------------
 
-FRED_API = "https://api.stlouisfed.org/fred/"
-# release id -> kind; every one is published at 08:30 US Eastern
-RELEASES = {10: "CPI", 50: "NFP", 53: "GDP", 54: "PCE"}
-# metric: (kind, series, how, lag, unit, title)
+# metric: (kind, series of the BLS API, how, lag, unit, title); BEA's figures are read from the release's text
 METRICS = {
-    "cpi_mm": ("CPI", "CPIAUCSL", "pct", 1, "% m/m", "CPI m/m"),
-    "core_cpi_mm": ("CPI", "CPILFESL", "pct", 1, "% m/m", "Core CPI m/m"),
-    "cpi_yy": ("CPI", "CPIAUCNS", "pct", 12, "% y/y", "CPI y/y"),
-    "payrolls": ("NFP", "PAYEMS", "diff", 1, "k", "Nonfarm payrolls"),
-    "unemployment": ("NFP", "UNRATE", "level", 0, "%", "Unemployment rate"),
-    "pce_mm": ("PCE", "PCEPI", "pct", 1, "% m/m", "PCE price index m/m"),
-    "core_pce_mm": ("PCE", "PCEPILFE", "pct", 1, "% m/m", "Core PCE m/m"),
-    "gdp": ("GDP", "A191RL1Q225SBEA", "level", 0, "% q/q ann.", "Real GDP"),
+    "cpi_mm": ("CPI", "CUSR0000SA0", "pct", 1, "% m/m", "CPI m/m"),
+    "core_cpi_mm": ("CPI", "CUSR0000SA0L1E", "pct", 1, "% m/m", "Core CPI m/m"),
+    "cpi_yy": ("CPI", "CUUR0000SA0", "pct", 12, "% y/y", "CPI y/y"),
+    "payrolls": ("NFP", "CES0000000001", "diff", 1, "k", "Nonfarm payrolls"),
+    "unemployment": ("NFP", "LNS14000000", "level", 0, "%", "Unemployment rate"),
+    "pce_mm": ("PCE", "", "", 0, "% m/m", "PCE price index m/m"),
+    "core_pce_mm": ("PCE", "", "", 0, "% m/m", "Core PCE m/m"),
+    "gdp": ("GDP", "", "", 0, "% q/q ann.", "Real GDP"),
 }
-# A release date is an announcement only if this series got a new vintage that day. The release calendars also list
-# days that move no market: CPI's seasonal-factor revision in February (only the adjusted series change), the payroll
-# benchmark notice, BEA side tables. GDP is tested on the real level, because an unchanged growth estimate (2.1% then
-# 2.1%) leaves the growth series without a new vintage.
-EVENT_SERIES = {"CPI": "CPIAUCNS", "NFP": "PAYEMS", "PCE": "PCEPI", "GDP": "GDPC1"}
+US_START = date(2020, 1, 1)
 
 
-def fred_url(path: str, key: str, **params) -> str:
-    return FRED_API + path + "?" + urlencode({**params, "api_key": key, "file_type": "json"})
+def _of(kind: str) -> list[str]:
+    return [m for m, spec in METRICS.items() if spec[0] == kind]
 
 
-def parse_release_dates(body: bytes) -> list[date]:
-    return sorted({date.fromisoformat(x["date"]) for x in json.loads(body)["release_dates"]})
+def _us_id(metric: str, day: date) -> str:
+    return f"us-{metric}-{day:%Y%m%d}"
 
 
-def parse_vintages(body: bytes) -> list[tuple[date, date, date, float]]:
-    """ALFRED observations over all vintages -> [(realtime_start, realtime_end, observation date, value)]."""
+def _us_row(metric: str, day: date, ts: int, period: str, **values) -> dict:
+    """`period` ("Nov 2026", "Q3 2026") is in the title only once the release is out."""
+    kind, *_, unit, title = METRICS[metric]
+    return row(_us_id(metric, day), kind, "US", title + (f" ({period})" if period else ""), ts, unit=unit, **values)
+
+
+# BEA: GDP and PCE
+
+BEA = "https://www.bea.gov"
+BEA_CURRENT = BEA + "/news/current-releases"  # the newest release of each kind; the archive has it only once it is old
+BEA_ARCHIVE = BEA + "/news/archive?field_related_product_target_id={product}&created_1=All&title={title}&page={page}"
+BEA_DATES = "https://apps.bea.gov/API/signup/release_dates.json"  # last year's, this year's and the coming ones
+# kind: (its name in BEA_DATES, the archive's filter)
+BEA_KINDS = {"GDP": ("Gross Domestic Product", {"product": 451, "title": ""}),
+             "PCE": ("Personal Income and Outlays", {"product": "All", "title": "personal%20income%20and%20outlays"})}
+_QUARTER = re.compile(r"\b(first|second|third|fourth|1st|2nd|3rd|4th) quarter (?:and year )?(\d{4})", re.I)
+_MOVE = r"(increased|rose|decreased|declined|fell)(?: by)? (\d+\.\d+) percent"
+_NONE = r"((?:increased|decreased)(?: by)? less than 0\.1 percent|unchanged|no change)"
+
+
+def parse_bea_list(html: str) -> list[tuple[int, str, str]]:
+    """A page of the news release archive, or of the current releases -> [(release time UTC ms, url, title)]."""
     out = []
-    for o in json.loads(body)["observations"]:
-        if o["value"] in (".", ""):
-            continue
-        out.append((date.fromisoformat(o["realtime_start"]), date.fromisoformat(o["realtime_end"]),
-                    date.fromisoformat(o["date"]), float(o["value"])))
+    item = r'<a href="(/news/\d{4}/[^"]+)"[^>]*>([^<]*)</a>\s*</td>.*?<time datetime="([^"]+)"'
+    for url, title, t in re.findall(item, html, re.S):
+        ms = int(datetime.fromisoformat(t).timestamp() * 1000)
+        out.append((ms - ms % (HOUR // 2), BEA + url, _text(title)))  # one page is stamped 08:31
     return out
 
 
-def _period_back(d: date, n: int, quarterly: bool) -> date:
-    m = d.year * 12 + d.month - 1 - n * (3 if quarterly else 1)
+def bea_period(kind: str, title: str) -> str | None:
+    """The period a release of `kind` is about; None for the title of anything else (GDP by county, data updates)."""
+    if kind == "PCE":
+        m = re.match(r"Personal Income and Outlays[,:] (?:\w+ and )?(\w+) (\d{4})", title)
+        return f"{m[1][:3]} {m[2]}" if m and m[1].lower() in _MONTHS else None
+    m = _QUARTER.search(title)
+    if not (m and re.match(r"(GDP|Gross Domestic Product)\b", title) and re.search(r"estimate\)", title, re.I)):
+        return None
+    word = m[1].lower()
+    return f"Q{word[0] if word[0].isdigit() else ('first', 'second', 'third', 'fourth').index(word) + 1} {m[2]}"
+
+
+def _signed(word: str, number: str) -> float:
+    return float(number) * (1 if word in ("increased", "rose") else -1)
+
+
+def bea_income(body: bytes) -> dict:
+    """The page of a Personal Income and Outlays release -> {"pce_mm", "core_pce_mm"}, what it says of them."""
+    t = _text(body.decode("utf-8", "replace"))
+    out = {}
+    for series, start in (("pce_mm", r"(?:From the preceding month, the|\. The) PCE price index"),
+                          ("core_pce_mm", r"(?:Excluding food and energy, the PCE price index"
+                                          r"|PCE price index excluding food and energy)")):
+        s = re.search(start + r"([^.]{0,60}?)(?:" + _MOVE + "|" + _NONE + ")", t)
+        if s:
+            out[series] = 0.0 if s[4] else _signed(s[2], s[3])
+    return out
+
+
+def bea_growth(body: bytes) -> dict:
+    """The page of a GDP release -> {"gdp"}: real growth, % at an annual rate."""
+    m = re.search(r"Real gross domestic product \(GDP ?\) (increased|decreased) at an annual rate of (\d+\.\d+) "
+                  "percent", _text(body.decode("utf-8", "replace")))
+    return {"gdp": _signed(m[1], m[2])} if m else {}
+
+
+def bea(http: Http, known: dict, start=US_START, log=print) -> list[dict]:
+    dates = json.loads(http.get(BEA_DATES))
+    current = parse_bea_list(http.get(BEA_CURRENT).decode("utf-8", "replace"))
+    first_ms, out = et_ms(start.year, start.month, start.day, 0, 0), []
+    for kind, (name, query) in BEA_KINDS.items():
+        def old(ts):
+            rows = [known.get(_us_id(m, _et_day(ts)), {}) for m in _of(kind)]
+            return rows if all(r.get("actual") is not None for r in rows) else None
+
+        # what is stored, with the period in its title; then the lists, back to a page that brings nothing new
+        found = {r["ts"]: (r["url"], r["title"].split("(")[1][:-1]) for r in known.values()
+                 if r["id"].startswith(f"us-{_of(kind)[0]}-") and "(" in r["title"]}
+        stored, listed, page = set(found), current, 0
+        while listed:
+            mine = {ts: (url, p) for ts, url, title in listed if (p := bea_period(kind, title)) and ts >= first_ms}
+            found |= mine
+            if page and (min(ts for ts, *_ in listed) < first_ms or mine and stored >= mine.keys()):
+                break
+            listed = parse_bea_list(http.get(BEA_ARCHIVE.format(page=page, **query)).decode("utf-8", "replace"))
+            page += 1
+        if not found:
+            raise ValueError(f"no {kind} release in the lists of bea.gov")
+        last = {}
+        for ts, (url, period) in sorted(found.items()):
+            if rows := old(ts):
+                got = {m: r["actual"] for m, r in zip(_of(kind), rows)}
+            else:
+                got = (bea_growth if kind == "GDP" else bea_income)(http.get(url))
+                log(f"bea {kind} {period}: {got}")
+            for m in _of(kind):
+                out.append(_us_row(m, _et_day(ts), ts, period, previous=last.get(m), actual=got.get(m), url=url,
+                                   source="bea.gov"))
+            last |= got
+        for t in sorted(set(dates[name]["release_dates"])):
+            ts = int(datetime.fromisoformat(t).timestamp() * 1000)
+            if ts > max(found):
+                out += [_us_row(m, _et_day(ts), ts, "", previous=last.get(m), url=BEA + "/news/schedule",
+                                source="bea.gov") for m in _of(kind)]
+    return out
+
+
+# BLS: CPI and the employment report
+
+BLS_API = "https://api.bls.gov/publicAPI/v1/timeseries/data/"
+# The day of the month of each release, January to December, all at 08:30 New York; "-": none came out. As scheduled by
+# the White House, and as it happened where the government's shutdowns moved it (from October 2025 to February 2026: CPI
+# by the Cleveland Fed's nowcast file, payrolls by the BLS's notice).
+# shortcut: typed in by hand, the next schedule comes out in the autumn; a release that moves has to be moved here too.
+BLS_DAYS = {
+    "CPI": {2020: "14 13 11 10 12 10 14 12 11 13 12 10", 2021: "13 10 10 13 12 10 13 11 14 13 10 10",
+            2022: "12 10 10 12 11 10 13 10 13 13 10 13", 2023: "12 14 14 12 10 13 12 10 13 12 14 12",
+            2024: "11 13 12 10 15 12 11 14 11 10 13 11", 2025: "15 12 12 10 13 11 15 12 11 24 -  18",
+            2026: "13 13 11 10 12 10 14 12 11 14 10 10", 2027: "13 11 10 13 12 10 14 11 14 14 10 10"},
+    "NFP": {2020: "10 7  6  3  8  5  2  7  4  2  6  4", 2021: "8  5  5  2  7  4  2  6  3  8  5  3",
+            2022: "7  4  4  1  6  3  8  5  2  7  4  2", 2023: "6  3  10 7  5  2  7  4  1  6  3  8",
+            2024: "5  2  8  5  3  7  5  2  6  4  1  6", 2025: "10 7  7  4  2  6  3  1  5  -  20 16",
+            2026: "9  11 6  3  8  5  2  7  4  2  6  4", 2027: "8  5  5  2  7  4  2  6  3  8  5  3"}}
+BLS_PERIOD = {date(2025, 11, 20): date(2025, 9, 1)}  # every other release is about the month before it
+PHILLY = ("https://www.philadelphiafed.org/-/media/FRBP/Assets/Surveys-And-Data/real-time-data/data-files/xlsx/"
+          "{}.xlsx")
+
+
+def bls_days(kind: str) -> list[tuple[date, date]]:
+    """[(release day, first of the month it is about)]"""
+    out = []
+    for year, days in BLS_DAYS[kind].items():
+        for month, d in enumerate(days.split(), 1):
+            if d != "-":
+                day = date(year, month, int(d))
+                out.append((day, BLS_PERIOD.get(day) or _months_back(day, 1)))
+    return out
+
+
+def _months_back(d: date, n: int) -> date:
+    m = d.year * 12 + d.month - 1 - n
     return date(m // 12, m % 12 + 1, 1)
 
 
-def _metric(vint: dict, d: date, how: str, lag: int, quarterly: bool) -> float | None:
-    v = vint.get(d)
-    if v is None:
-        return None
-    if how == "level":
-        return round(v, 3)
-    p = vint.get(_period_back(d, lag, quarterly))
-    if p is None:
-        return None
-    return round(v - p, 1) if how == "diff" else round((v / p - 1) * 100, 1)  # 1 decimal, as published
+def parse_bls(body: bytes) -> dict[str, dict[date, float]]:
+    """An answer of the BLS API -> {series: {month: value today}}; "-" is a month that was never collected."""
+    d = json.loads(body)
+    if d["status"] != "REQUEST_SUCCEEDED":
+        raise ValueError(f"BLS API: {d['status']} {d.get('message')}")
+    return {s["seriesID"]: {date(int(x["year"]), int(x["period"][1:]), 1): float(x["value"]) for x in s["data"]
+                            if x["value"] != "-"} for s in d["Results"]["series"]}
 
 
-def us_metric_rows(metric: str, releases: list[date], vintages: list[tuple], event_days: set | None = None,
-                   today: date | None = None) -> list[dict]:
-    """One row per release day: actual = the newest period as published that day (first release); previous = the
-    same period's earlier estimate if it had one (GDP second and third estimates), else the period before as revised
-    that day; revised = the same period today. event_days: the days the kind's EVENT_SERIES got a vintage (default:
-    this series' own); past release days outside it are no announcement and are dropped."""
-    kind, series, how, lag, unit, title = METRICS[metric]
-    quarterly = metric == "gdp"
-    snap = lambda day: {o: v for rs, re_, o, v in vintages if rs <= day <= re_}
-    latest = snap(date(9999, 12, 31))
-    days = {rs for rs, _, _, _ in vintages} if event_days is None else event_days
-    settled = (today or date.today()) - timedelta(days=3)  # FRED posts a vintage the same day; allow a little slack
-    out = []
-    for i, r in enumerate(releases):
-        if r not in days and r < settled:
-            continue
-        ts = et_ms(r.year, r.month, r.day, 8, 30)
-        actual = previous = revised = None
-        newest = None
-        vr = snap(r)
-        if vr and r in days:  # the release is out
-            newest = max(vr)
-            actual = _metric(vr, newest, how, lag, quarterly)
-            before = snap(r - timedelta(days=1))
-            previous = (_metric(before, newest, how, lag, quarterly) if newest in before
-                        else _metric(vr, _period_back(newest, 1, quarterly), how, lag, quarterly))
-            revised = _metric(latest, newest, how, lag, quarterly)
-        t = title
-        if newest is not None:
-            t += f" ({newest:%b %Y})" if not quarterly else f" (Q{(newest.month - 1) // 3 + 1} {newest.year})"
-        out.append(row(f"us-{metric}-{r:%Y%m%d}", kind, "US", t, ts, previous=previous, actual=actual,
-                       revised=revised, unit=unit, url=f"https://fred.stlouisfed.org/series/{series}",
-                       source="FRED/ALFRED"))
+def _metric(level: dict, d: date, how: str, lag: int) -> float | None:
+    v, p = level.get(d), level.get(_months_back(d, lag))
+    if v is None or p is None:
+        return None
+    return {"level": v, "diff": round(v - p, 1), "pct": round((v / p - 1) * 100, 1)}[how]  # 1 decimal, as published
+
+
+def parse_xlsx(body: bytes) -> list[dict[str, str]]:
+    """The last sheet of a workbook -> one {column letters: text} per row."""
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with zipfile.ZipFile(io.BytesIO(body)) as z:
+        shared = ["".join(t.text or "" for t in s.iter(ns + "t"))
+                  for s in ET.fromstring(z.read("xl/sharedStrings.xml"))]
+        sheet = max(n for n in z.namelist() if re.fullmatch(r"xl/worksheets/sheet\d\.xml", n))
+        rows = ET.fromstring(z.read(sheet)).iter(ns + "row")
+    return [{re.match("[A-Z]+", c.get("r"))[0]: shared[int(v)] if c.get("t") == "s" else v
+             for c in r.iter(ns + "c") if (v := c.findtext(ns + "v")) is not None} for r in rows]
+
+
+def _monthly(rows: list[dict], column) -> dict[date, float]:
+    """{month: number} from the rows that start with "2026:11"; `column(month)`: the letters of the one to read."""
+    out = {}
+    for r in rows:
+        if m := re.fullmatch(r"(\d{4}):(\d\d)", r.get("A", "")):
+            d = date(int(m[1]), int(m[2]), 1)
+            if re.fullmatch(r"-?[\d.]+", v := r.get(column(d), "")):
+                out[d] = float(v)
     return out
 
 
-def us_data(http: Http, key: str, start=date(2020, 1, 1), log=print) -> list[dict]:
-    dates = {}
-    for rid, kind in RELEASES.items():
-        body = http.get(fred_url("release/dates", key, release_id=rid, realtime_start=start.isoformat(),
-                                 realtime_end="9999-12-31", include_release_dates_with_no_data="true",
-                                 sort_order="asc", limit=10000))
-        dates[kind] = [d for d in parse_release_dates(body) if d >= start]
-    events = {}
-    for kind, series in EVENT_SERIES.items():
-        body = http.get(fred_url("series/vintagedates", key, series_id=series,
-                                 realtime_start=(start - timedelta(days=60)).isoformat(), limit=10000))
-        events[kind] = {date.fromisoformat(d) for d in json.loads(body)["vintage_dates"]}
+def philly_first(body: bytes, annual: bool) -> dict[date, float]:
+    """A "first, second and third release" workbook -> {month: first release}. The price files hold growth at an annual
+    rate: `annual` turns it back into the month's, with the one decimal that is published."""
+    first = _monthly(parse_xlsx(body), lambda d: "B")
+    return {d: round(((1 + v / 100) ** (1 / 12) - 1) * 100, 1) for d, v in first.items()} if annual else first
+
+
+def philly_unemployment(body: bytes) -> dict[date, float]:
+    """The unemployment rate as first published, from the workbook of its history as it stood in the middle of each
+    February, May, August and November. A rate is revised only each January, so the first of these that knows a month
+    has its first value, except for November: January comes before February."""
+    rows = parse_xlsx(body)
+    column = {name: c for c, name in rows[0].items()}
+
+    def vintage(d):
+        q = (d.month + 1) // 3 + 1  # December: 5, the next year's first
+        return None if d.month == 11 else column.get(f"RUC{(d.year + (q == 5)) % 100:02d}Q{1 if q == 5 else q}")
+
+    return _monthly(rows[1:], vintage)
+
+
+def bls(http: Http, known: dict, start=US_START, now_ms=None, log=print) -> list[dict]:
+    now = now_ms or int(time.time() * 1000)
+    year = _et_day(now).year
+    metrics = [m for k in BLS_DAYS for m in _of(k)]
+    level = parse_bls(http.get(BLS_API, json.dumps({  # at most ten years at a time
+        "seriesid": [METRICS[m][1] for m in metrics], "startyear": str(year - 9), "endyear": str(year)}).encode()))
+    first = {"cpi_mm": philly_first(http.get(PHILLY.format("pcpi_first_second_third")), True),
+             "core_cpi_mm": philly_first(http.get(PHILLY.format("pcpix_first_second_third")), True),
+             "payrolls": philly_first(http.get(PHILLY.format("employ_level_first_second_third")), False),
+             "unemployment": philly_unemployment(http.get(PHILLY.format("rucQvMd")))}
     out = []
-    for metric, (kind, series, how, lag, unit, title) in METRICS.items():
-        body = http.get(fred_url("series/observations", key, series_id=series,
-                                 realtime_start=(start - timedelta(days=60)).isoformat(), realtime_end="9999-12-31",
-                                 observation_start=(start - timedelta(days=800)).isoformat(), limit=100000))
-        rows = us_metric_rows(metric, dates[kind], parse_vintages(body), events[kind])
-        log(f"fred {metric}: {len(rows)} releases, {sum(r['actual'] is not None for r in rows)} with values")
-        out += rows
+    for metric in metrics:
+        kind, series, how, lag, *_ = METRICS[metric]
+        lv, last = level[series], None
+        newest = max(lv)
+        for day, month in bls_days(kind):
+            ts = et_ms(day.year, day.month, day.day)
+            if day < start:
+                continue
+            released = ts <= now and month <= newest
+            if not released and ts < now - 3 * 24 * HOUR:
+                log(f"bls {kind} {day}: {month:%b %Y} is not out, left out (moved? then correct BLS_DAYS)")
+                continue
+            actual = None
+            if released:  # what was stored first, then the first release on record, then what is new right now
+                actual = known.get(_us_id(metric, day), {}).get("actual")
+                if actual is None:
+                    actual = first.get(metric, {}).get(month)
+                if actual is None and (month == newest or metric == "cpi_yy"):  # this index is never revised
+                    actual = _metric(lv, month, how, lag)
+            out.append(_us_row(metric, day, ts, f"{month:%b %Y}" if released else "", previous=last, actual=actual,
+                               revised=_metric(lv, month, how, lag) if released else None,
+                               url=f"https://data.bls.gov/timeseries/{series}", source="BLS; Philadelphia Fed"))
+            last = actual if released else last
+    ahead = min(bls_days(k)[-1][0] for k in BLS_DAYS)
+    if et_ms(ahead.year, ahead.month, ahead.day) < now + 60 * 24 * HOUR:
+        log(f"bls: BLS_DAYS ends on {ahead}, add the White House's next schedule")
     return out
 
 

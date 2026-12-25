@@ -27,7 +27,7 @@ EVENTS = pa.schema([
     ("press_ts", pa.int64()),      # press conference, UTC epoch ms
     ("previous", pa.float64()), ("expected", pa.float64()), ("actual", pa.float64()),
     ("surprise", pa.float64()),    # actual - expected
-    ("revised", pa.float64()),     # US data: the same period's value today (actual is the first release)
+    ("revised", pa.float64()),     # CPI, payrolls, unemployment: the same period's value today (actual: first release)
     ("unit", pa.string()), ("expected_src", pa.string()), ("url", pa.string()), ("source", pa.string()),
 ])
 FED_PROBS = pa.schema([("date", pa.string()), ("period_start", pa.string()), ("p_cut", pa.float64()),

@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 
 from ..news.config import MissingSecret, Secrets
 from . import headlines, store
-from .sources import FED, UA, _text, parse_fomc_statement, ssl_context
+from .sources import FED, UA, bea_income, parse_fomc_statement, ssl_context
 
 log = logging.getLogger("pradolab.release")
 
@@ -55,25 +55,10 @@ TIMEOUT_S = 3  # in the crowd right after a release bea.gov leaves some requests
 KINDS = ("CPI", "NFP", "PCE", "GDP", "FOMC")
 GDP_ITEM = r"<title>GDP,? \(\w+ Estimate\)[^<]*"
 _MONTHS = "january february march april may june july august september october november december".split()
-_MOVE = r"(increased|rose|decreased|declined|fell)(?: by)? (\d+\.\d+) percent"
-
-
-def _signed(m) -> float:
-    return float(m[2]) * (1 if m[1] in ("increased", "rose") else -1)
 
 
 # --- what each page says: bytes -> {series: figure}, {} when it does not say it ---------------------------------------
-
-def bea_income(body: bytes) -> dict:
-    t = _text(body.decode("utf-8", "replace"))
-    out = {}
-    for series, start in (("pce_mm", r"From the preceding month, the PCE price index"),
-                          ("core_pce_mm", r"Excluding food and energy, the PCE price index")):
-        s = re.search(start + r"([^.]{0,60}?)(?:" + _MOVE + r"|(?:was |remained )?(?:virtually )?(unchanged))", t)
-        if s:
-            out[series] = 0.0 if s[4] else _signed((None, s[2], s[3]))
-    return out
-
+# (`bea_income`, the Personal Income and Outlays page, is in sources.py: the calendar reads the same page later)
 
 def bea_gdp(body: bytes) -> dict:
     """The newest GDP item of the RSS file, not "GDP by County" and the like."""

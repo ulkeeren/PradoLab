@@ -11,9 +11,9 @@ when its data are missing: the trial then equals the one without the block, and 
   nothing. The map was drawn in December 2026: which story a coin would belong to was not always known at the time.
 - `money`, `ctx["outside"]["stablecoins"]` and `["tvl"]`: growth of the dollar stablecoins over 7 and 30 days; for layer
   1 and 2 coins the growth of the dollars locked on their chain, and the same less the coin's own return (the inflow).
-- `macro`, `ctx["outside"]["macro"]` and `["releases"]`: interest rates, expected inflation, VIX, dollar, Nasdaq, oil
-  and the days to the next and since the last FOMC, CPI and payrolls (at most 30). Only the date of a release is used,
-  never its result.
+- `macro`, `ctx["outside"]["macro"]` and `["releases"]`: interest rates, expected inflation, dollar and the days to the
+  next and since the last FOMC, CPI and payrolls (at most 30). Only the date of a release is used, never its result.
+  Runs from before 2026-12-25 also had VIX, Nasdaq and oil (outside.py says why they are gone).
 - `attention`, `ctx["outside"]["views"]`: page views of the coin's Wikipedia article, last day and last week against the
   last 30 days; for the market those of Bitcoin, Ethereum and Cryptocurrency.
 - `sessions`, `ctx["sessions"]`: return and volatility in Asian, London and New York hours (sessions.py).
@@ -103,14 +103,13 @@ def money(p, ctx):
 
 def macro(p, ctx):
     x = ctx.get("outside", {})
-    if "macro" not in x or "releases" not in x:
+    if set(x.get("macro", ())) != set(outside.MACRO) or "releases" not in x:  # a file from before TG-73 is not used
         return None
     v = {s: outside.aligned(d, p.day, outside.LAG.get(s, outside.DEFAULT_LAG)) for s, d in x["macro"].items()}
-    f = {"us2y_30": v["DGS2"] - delay(v["DGS2"], 30), "curve": v["DGS10"] - v["DGS2"],
-         "us10y_30": v["DGS10"] - delay(v["DGS10"], 30), "inflation_30": v["T10YIE"] - delay(v["T10YIE"], 30),
-         "fedfunds_90": v["DFF"] - delay(v["DFF"], 90), "vix": v["VIXCLS"], "vix_7": _grow(v["VIXCLS"], 7),
-         "dollar_30": _grow(v["DTWEXBGS"], 30), "nasdaq_7": _grow(v["NASDAQCOM"], 7),
-         "nasdaq_30": _grow(v["NASDAQCOM"], 30), "oil_30": _grow(v["DCOILWTICO"], 30)}
+    inflation = v["us10y"] - v["real10y"]  # what the bond market expects over ten years
+    f = {"us2y_30": v["us2y"] - delay(v["us2y"], 30), "curve": v["us10y"] - v["us2y"],
+         "us10y_30": v["us10y"] - delay(v["us10y"], 30), "inflation_30": inflation - delay(inflation, 30),
+         "fedfunds_90": v["fedfunds"] - delay(v["fedfunds"], 90), "dollar_30": _grow(v["dollar"], 30)}
     for kind in outside.NEWS:
         ts = np.array([-1e18] + [t for t, k in x["releases"] if k == kind and (k != "FOMC" or _scheduled(t))] + [1e18])
         i = np.searchsorted(ts, p.day, "right")

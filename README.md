@@ -888,7 +888,10 @@ python -m pradolab.xs joint DIR [DIR ...] --out ALL                       # coun
   (260, `metrics` above fetches their data), 8 trials. It does not, or not clearly: a linear model gains from it (-0.24 to
   0.23 for direction), XGBoost loses (1.00 to 0.82), and each Sharpe has an error of 0.4. Ranking the coins every four
   hours makes 1.1 before costs with XGBoost and loses it all to fees (75% a year).
-- `context` needs `ROOT/outside/` (`outside.py`: DefiLlama, FRED, Wikimedia; personal use, do not republish).
+- `context` needs `ROOT/outside/` (`outside.py`: DefiLlama, U.S. Treasury, New York Fed, Federal Reserve Board, Wikimedia;
+  personal use, do not republish). The runs above, and those of `combos` below, had FRED's series in the block `macro`, VIX,
+  Nasdaq and oil among them. FRED's terms do not allow that; these numbers have not been run again without it (TG-73).
+  Run `combos` again with another `--out`: its old files count as finished, whatever data they were trained on.
 
 ### Every combination at once (`pradolab/xs/learned/combos/`, TG-70)
 
@@ -1094,13 +1097,23 @@ ROOT/macro/fed_probs/fed_probs-<stamp>.parquet             date, period_start, p
 | ECB | decision archive per year and the Governing Council calendar; 13:45 CET until 2022-07-20, 14:15 CET since (press conference 14:30, then 14:45) | deposit facility rate from the ECB Data Portal | reuse with the source acknowledged |
 | BoJ | statements per year (time = end of the meeting on decision day, the statement follows within minutes, so marked approximate `~`) and the meeting schedule | call-rate target from the statement | non-commercial copies, credit the Bank of Japan |
 | TCMB PPK | yearly PPK page, 14:00 Istanbul | one-week repo rate from the decision press release | quoting with the source; commercial use needs permission |
-| US CPI, PCE, payrolls, GDP | FRED release dates (past and scheduled), 08:30 ET | first release from ALFRED vintages (what the market saw), `revised` = today's value; CPI/core m/m, CPI y/y, payrolls, unemployment, PCE/core m/m, real GDP | FRED API terms; needs a free key |
+| US GDP, PCE | bea.gov: list of news releases (day and time, 10:00 a.m. ET now and then) and `release_dates.json` for the coming ones | the figure in each release's own text: real GDP, PCE/core m/m | free to use, name the Bureau of Economic Analysis |
+| US CPI, payrolls | `BLS_DAYS` in `sources.py`: the White House's yearly schedule, corrected where the shutdown of 2025 moved a release; 08:30 ET | first release: CPI/core m/m and payrolls from the Philadelphia Fed's Real-Time Data Set, unemployment from its quarterly snapshots, the newest month from the BLS API; `revised` = today's value | BLS: public domain; Philadelphia Fed: information, education and research only |
 
-The US part needs `FRED_API_KEY`. Create the key yourself at fredaccount.stlouisfed.org (API Keys) and put
-`FRED_API_KEY=...` in the git-ignored `.env` of the folder you run from (or pass `--env-file`). The key is read like
-the news service's secrets and never logged. Without a key, `update` skips the US rows and keeps the other sources.
-FRED's terms forbid scripted downloads from the website itself, and bls.gov answers scripts with 403, so the API is
-the only route.
+No key is needed. Nothing is read from FRED: its terms (fred.stlouisfed.org/legal, read 2026-12-25) forbid storing the data,
+building software on it and machine learning, for personal use too. bls.gov answers scripts with 403, so its own schedule
+and its old releases are out of reach; only its API is asked. BLS.gov cannot vouch for the data or analyses derived from
+these data after the data have been retrieved from BLS.gov.
+
+What that leaves empty:
+- the unemployment rate first published for each November (the quarterly snapshots cannot tell it from the revision of
+  January), until an update sees such a release while it is the newest;
+- payrolls and unemployment first published for September 2025, in the shutdown: the Philadelphia Fed has no figure;
+- `revised` for GDP and PCE;
+- `previous` is what the release before it said, not that figure as revised on the day.
+
+By hand: once a year, in the autumn, the White House's next schedule goes into `BLS_DAYS` (`update` warns 60 days before the
+list ends), and a CPI or payroll release that is moved has to be moved there too (`update` says when one did not come).
 
 **Expectations.**
 - Fed: what the market prices comes from the Atlanta Fed Market Probability Tracker: the "probability of a 25 bp cut
@@ -1141,16 +1154,11 @@ chance.
 Untracked releases (jobless claims, PPI, retail sales) can sit in the control days, which makes the measured effects
 slightly smaller, not larger.
 
-Release days come from each release's FRED calendar, which also lists days that announce nothing: CPI's February
-seasonal-factor revision, the payroll benchmark notice and BEA side tables. A past day counts only if the release's
-own series got a new vintage that day (CPI: CPIAUCNS, payrolls: PAYEMS, PCE: PCEPI, GDP: the real GDP level GDPC1,
-so that an unchanged growth estimate still counts). October 2025 was never collected (the shutdown), so November
-2025's CPI m/m and October 2026's CPI y/y stay empty. FRED adds the coming year's BLS and BEA dates only once the
-agencies publish them, so in December the January CPI and payroll dates can be missing.
+October 2025 was never collected (the shutdown), so November 2025's CPI m/m and October 2026's CPI y/y stay empty.
 
-**Results** (Binance USD-M history, September 2023 to December 2026, 247 announcements; the full explanation with
-charts is the "Makro açıklamalar ve kripto" page). In the first 5 minutes BTC volatility against the same minutes on
-quiet days, median per event:
+**Results** (Binance USD-M history, September 2023 to December 2026, 247 announcements, the US ones with days from FRED's
+calendar, not run again since; the full explanation with charts is the "Makro açıklamalar ve kripto" page). In the
+first 5 minutes BTC volatility against the same minutes on quiet days, median per event:
 - CPI 4.1x, payrolls 3.8x, FOMC 3.3x. Every CPI and FOMC announcement and 38 of 39 payroll releases moved more than
   their controls. Top-100 USD volume is 6-9x. ETH and SOL react about as much. Volatility drops below 1.5x after
   about 15-20 minutes. At FOMC a second bump comes with the press conference at +30 minutes, and volatility stays

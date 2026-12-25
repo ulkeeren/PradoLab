@@ -27,7 +27,7 @@ def world(t, known=None, seed=5):
     releases += [(cx.intraday.to_utc(d * DAY, "newyork", (14, 0)), "FOMC") for d in range(20, t + 40, 45)]
     out = {"stablecoins": {"USD": series()}, "tvl": {"Ethereum": series()},
            "views": {title: series() for title in ("Bitcoin", "Ethereum", "Cryptocurrency")},
-           "macro": {s: series(outside.LAG.get(s, 2)) for s in outside.FRED}}
+           "macro": {s: series(outside.LAG.get(s, 2)) for s in outside.MACRO}}
     sessions = {k: np.random.default_rng(9).normal(0.01, 0.003, (3, t, 12)).astype(np.float32) for k in ("ret", "vol")}
     return {"outside": out | {"releases": sorted(releases)}, "sessions": sessions}
 
@@ -91,6 +91,9 @@ def test_growth_and_release_days_by_hand(full):
     assert m["to_CPI"][600] == pytest.approx((after - p.day[600]) / DAY)
     assert m["since_CPI"][600] == pytest.approx((p.day[600] - before) / DAY)
     assert m["to_FOMC"].max() == 30 and m["to_FOMC"].min() >= 0
+    x = {s: [ctx["outside"]["macro"][s][date(i)] for i in (598, 568)] for s in ("us2y", "us10y", "real10y")}
+    assert m["curve"][600] == pytest.approx(x["us10y"][0] - x["us2y"][0])
+    assert m["inflation_30"][600] == pytest.approx(x["us10y"][0] - x["real10y"][0] - x["us10y"][1] + x["real10y"][1])
 
 
 def test_an_emergency_fed_cut_is_not_a_scheduled_release():
@@ -104,6 +107,8 @@ def test_without_outside_data_a_block_is_left_out(full):
     bare = context(p, x)
     assert cx.table(p, bare, "money") is None and cx.table(p, bare, "sessions") is None
     assert np.array_equal(cx.book(p, bare, "line", "macro"), cx.book(p, bare, "line", "none"))
+    fred = ctx["outside"] | {"macro": {"DGS2": {}, "DGS10": {}, "VIXCLS": {}}}  # a file stored before TG-73
+    assert cx.macro(p, ctx | {"outside": fred}) is None
     assert not np.array_equal(cx.book(p, ctx, "line", "macro"), cx.book(p, ctx, "line", "none"))
     assert len(cx.inputs(p, ctx, "all")[1]) == sum(len(cx.table(p, ctx, n)[1]) for n in ("core", *cx.BLOCKS))
 
