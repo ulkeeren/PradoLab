@@ -132,15 +132,15 @@ def turns(x, c, up: float, down: float) -> dict:
     return got
 
 
-def run(m, methods: dict[str, Method], limits, log=lambda s: None) -> tuple[list[dict], np.ndarray]:
+def run(m, methods: dict[str, Method], limits, wanted: dict | None = None) -> tuple[list[dict], np.ndarray]:
     """(a row for each method, [W x K] weekly returns of all markets together). `limits(m)` gives the (up, down) that date the
-    phases of each market. The yardstick and a constant long position come first."""
+    phases of each market; `wanted` holds the `exposures` of methods that were worked out before. The yardstick and a constant long position come first."""
     methods = {"trend12": Method(trend12, "Moskowitz, Ooi & Pedersen 2012"), "hold": Method(lambda c, r: np.ones(len(c)))} | methods
     up, down = limits(m)
     base = exposures(m, methods["trend12"])
     rows, book = [], []
     for name, method in methods.items():
-        x = exposures(m, method)
+        x = (wanted or {}).get(name) or exposures(m, method)
         if method.sizes:
             x = [a * b for a, b in zip(x, base)]
         seen, flips, years = {"sign": [], "caught": [], "delay": []}, 0, 0.0
@@ -159,7 +159,6 @@ def run(m, methods: dict[str, Method], limits, log=lambda s: None) -> tuple[list
                      "missed": float(np.mean(np.isinf(seen["delay"]))), "flips": flips / years,
                      "sharpe": sharpe(all_), "kinds": {k: sharpe(v) for k, v in kinds.items()}})
         book.append((all_, kinds))
-        log(name)
     return judge(rows, book), np.column_stack([b[0] for b in book])
 
 

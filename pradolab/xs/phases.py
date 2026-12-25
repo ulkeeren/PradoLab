@@ -215,23 +215,25 @@ def fit_jumps(X, penalty: float, k: int = 3, starts: int = 10, seed: int = 0, ol
     return best
 
 
-def jumps(c, penalty: float) -> np.ndarray:
-    """[T] -1, 0 or 1 from the closes of one coin, the states in the order of their mean return up to the last fit."""
+def jumps(c, penalty: float, window: int | None = None) -> np.ndarray:
+    """[T] -1, 0 or 1 from the closes of one coin, the states in the order of their mean return up to the last fit. `window`:
+    fit on the last so many days only; by default on all of them."""
     out, rows = np.full(len(c), np.nan), np.flatnonzero(np.isfinite(c))[1:]
     with np.errstate(invalid="ignore"):
         r = np.log(c[rows]) - np.log(c[np.flatnonzero(np.isfinite(c))[:-1]])
     F, old = jump_features(r), None
     warm = 60  # days until the slowest average means something
     for start in range(FIRST, len(r), REFIT):
-        past = F[warm:start]
+        first = warm if window is None else max(warm, start - window)
+        past = F[first:start]
         mean, sd = past.mean(axis=0), past.std(axis=0)
-        X = np.clip((F[warm:start + REFIT] - mean) / sd, -3, 3)
-        n = start - warm
+        X = np.clip((F[first:start + REFIT] - mean) / sd, -3, 3)
+        n = start - first
         centres = fit_jumps(X[:n], penalty, old=None if old is None else (old - mean) / sd)
         old = centres * sd + mean
         v = _forward(_loss(X, centres), penalty)
         path = _best_path(v[:n], penalty)
-        earned = [r[warm:start][path == k].mean() if (path == k).any() else 0.0 for k in range(3)]
+        earned = [r[first:start][path == k].mean() if (path == k).any() else 0.0 for k in range(3)]
         name = np.argsort(np.argsort(earned)) - 1.0
         out[rows[start:start + REFIT]] = name[np.argmin(v[n:], axis=1)]
     return out
