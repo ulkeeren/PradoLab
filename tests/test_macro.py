@@ -1,7 +1,8 @@
-"""Macro calendar (TG-54): parsers on trimmed real pages, ALFRED vintage logic, versioned store, event study."""
+"""Macro calendar (TG-54): parsers on trimmed real pages, first releases, versioned store, event study."""
 import io
 import json
 import os
+import zipfile
 from datetime import date
 
 import numpy as np
@@ -128,54 +129,183 @@ def test_tcmb():
     assert s.utc_text(s._utc_ms(2026, 12, 10, 14, 0, 3)) == "2026-12-10 11:00"
 
 
-# ---- FRED / ALFRED -------------------------------------------------------------------------------------------------
+# ---- US data: BEA and BLS --------------------------------------------------------------------------------------------
 
-def test_fred_vintages_first_release_previous_revised():
-    rel = [date(2026, 2, 11), date(2026, 3, 11), date(2026, 4, 10)]
-    vint = [  # (realtime_start, realtime_end, observation, value)
-        (date(2026, 1, 1), date(2026, 2, 10), date(2025, 11, 1), 100.0),
-        (date(2026, 1, 1), date(2026, 3, 10), date(2025, 12, 1), 100.2),
-        (date(2026, 2, 11), date(2026, 3, 10), date(2026, 1, 1), 100.5),   # January, first print: +0.3%
-        (date(2026, 3, 11), date(9999, 12, 31), date(2026, 1, 1), 100.6),  # January revised to +0.4%
-        (date(2026, 2, 11), date(9999, 12, 31), date(2025, 11, 1), 100.0),
-        (date(2026, 3, 11), date(9999, 12, 31), date(2025, 12, 1), 100.2),
-        (date(2026, 3, 11), date(9999, 12, 31), date(2026, 2, 1), 100.8),  # February: +0.2% on the revised Jan
-    ]
-    rows = s.us_metric_rows("cpi_mm", rel, vint, today=date(2026, 4, 9))
-    jan, feb, apr = rows
-    assert (jan["actual"], jan["previous"], jan["revised"]) == (0.3, 0.2, 0.4)
-    assert (feb["actual"], feb["previous"]) == (0.2, 0.4)  # previous: January as revised that day
-    assert apr["actual"] is None and s.utc_text(apr["ts"]) == "2026-04-10 12:30"  # scheduled, not out yet
-    assert "Jan 2026" in jan["title"] and jan["kind"] == "CPI"
+def listing(*rows):
+    return "<table>" + "".join(
+        f'<tr class="release-row"><td headers="a" class="b"><a href="/news/{u}" hreflang="en">{n}</a>        </td>'
+        f'<td headers="c"><time datetime="{t}">some day</time>\n</td></tr>' for u, n, t in rows) + "</table>"
 
 
-def test_fred_gdp_second_estimate_previous_is_advance():
-    rel = [date(2026, 1, 29), date(2026, 2, 26)]
-    vint = [(date(2025, 12, 1), date(9999, 12, 31), date(2025, 7, 1), 2.0),
-            (date(2026, 1, 29), date(2026, 2, 25), date(2025, 10, 1), 1.4),
-            (date(2026, 2, 26), date(9999, 12, 31), date(2025, 10, 1), 1.9)]
-    adv, sec = s.us_metric_rows("gdp", rel, vint)
-    assert (adv["actual"], adv["previous"]) == (1.4, 2.0) and "Q4 2025" in adv["title"]
-    assert (sec["actual"], sec["previous"], sec["revised"]) == (1.9, 1.4, 1.9)
-    # third estimate unchanged at 1.9: no new growth vintage, but the level series moved that day -> still an event;
-    # a BEA side-table day (neither moved) is dropped, a coming day is kept
-    rel += [date(2026, 3, 26), date(2026, 4, 2), date(2026, 4, 30)]
-    rows = s.us_metric_rows("gdp", rel, vint, event_days={date(2026, 1, 29), date(2026, 2, 26), date(2026, 3, 26)},
-                            today=date(2026, 4, 20))
-    assert [r["id"][-8:] for r in rows] == ["20260129", "20260226", "20260326", "20260430"]
-    assert (rows[2]["actual"], rows[2]["previous"]) == (1.9, 1.9) and rows[3]["actual"] is None
+GDP2 = ("2026/gdp-second-3q", "GDP (Second Estimate) and Corporate Profits, 3rd Quarter 2026",
+        "2026-11-25T08:31:00-05:00")
+GDP1 = ("2026/gdp-advance-3q", "GDP (Advance Estimate), 3rd Quarter 2026", "2026-10-29T08:30:00-04:00")
+GDP0 = ("2026/gdp-third-2q", "GDP (Third Estimate), Industries, 2nd Quarter 2026; State PCE, 2025",
+        "2026-09-30T08:30:00-04:00")
+OLD = ("2019/gdp", "Gross Domestic Product, Third quarter 2019 (third estimate)", "2019-12-20T08:30:00-05:00")
+PCE1 = ("2026/pio-november", "Personal Income and Outlays, November 2026", "2026-12-23T08:30:00-05:00")
+PCE0 = ("2026/pio-october", "Personal Income and Outlays, October 2026", "2026-11-25T10:00:00-05:00")
+SIDE = ("2026/county", "GDP by County and Personal Income by County, 2025", "2026-12-02T08:30:00-05:00")
+growth = "<p>Real gross domestic product (GDP{}) {} percent in the third quarter, before that 9.9</p>"
+income = ("<p>From the same month one year ago, the PCE price index increased 2.9 percent. From the preceding month, "
+          "the PCE price index for November {}. Excluding food and energy, the PCE price index {}.</p>")
+PAGES = {GDP2[0]: growth.format(" ", "increased at an annual rate of 3.1"),
+         GDP1[0]: growth.format("", "increased at an annual rate of 3.4"),
+         GDP0[0]: growth.format("", "decreased at an annual rate of 0.2"),
+         PCE1[0]: income.format("increased 0.2 percent", "was unchanged"),
+         PCE0[0]: income.format("decreased 0.1 percent", "increased less than 0.1 percent")}
+DATES = {"Gross Domestic Product": {"release_dates": ["2026-10-29T12:30:00+00:00", "2027-01-28T13:30:00+00:00"]},
+         "Personal Income and Outlays": {"release_dates": ["2026-12-23T13:30:00+00:00", "2027-01-28T13:30:00+00:00"]}}
 
 
-def test_fred_json_parsers():
-    rd = json.dumps({"release_dates": [{"release_id": 10, "date": "2026-01-13"}, {"release_id": 10,
-                                                                                  "date": "2026-02-11"}]})
-    assert s.parse_release_dates(rd.encode()) == [date(2026, 1, 13), date(2026, 2, 11)]
-    ob = json.dumps({"observations": [{"realtime_start": "2026-01-13", "realtime_end": "9999-12-31",
-                                       "date": "2025-12-01", "value": "1.5"},
-                                      {"realtime_start": "2026-01-13", "realtime_end": "9999-12-31",
-                                       "date": "2026-01-01", "value": "."}]})
-    assert s.parse_vintages(ob.encode()) == [(date(2026, 1, 13), date(9999, 12, 31), date(2025, 12, 1), 1.5)]
-    assert "api_key=K" in s.fred_url("release/dates", "K", release_id=10)
+class Bea:
+    def __init__(self):
+        self.asked = []
+
+    def get(self, url, data=None):
+        self.asked.append(url)
+        assert "stlouisfed" not in url
+        if url == s.BEA_DATES:
+            return json.dumps(DATES).encode()
+        if url == s.BEA_CURRENT:
+            return listing(PCE1, SIDE).encode()
+        if "/archive" in url:
+            pages = [[GDP2, GDP1], [GDP0, OLD]] if "=451&" in url else [[PCE0, OLD]]
+            return listing(*pages[int(url.split("page=")[1])]).encode()
+        return PAGES[url.split("/news/")[1]].encode()
+
+
+def test_bea_reads_each_release_once_and_adds_the_schedule():
+    http = Bea()
+    rows = {r["id"]: r for r in s.bea(http, {}, log=lambda *_: None)}
+    gdp = [r for r in rows.values() if r["kind"] == "GDP"]
+    assert [(r["title"], r["previous"], r["actual"]) for r in gdp] == [
+        ("Real GDP (Q2 2026)", None, -0.2), ("Real GDP (Q3 2026)", -0.2, 3.4), ("Real GDP (Q3 2026)", 3.4, 3.1),
+        ("Real GDP", 3.1, None)]  # an earlier estimate counts as the previous figure; the next one is not out
+    assert s.utc_text(rows["us-gdp-20261125"]["ts"]) == "2026-11-25 13:30"  # the page is stamped 08:31
+    assert s.utc_text(rows["us-pce_mm-20261125"]["ts"]) == "2026-11-25 15:00"  # BEA does move to 10:00
+    assert [rows[f"us-{m}-20261125"]["actual"] for m in ("pce_mm", "core_pce_mm")] == [-0.1, 0.0]
+    assert [rows[f"us-{m}-20261223"]["actual"] for m in ("pce_mm", "core_pce_mm")] == [0.2, 0.0]
+    assert rows["us-core_pce_mm-20270128"]["actual"] is None and len(rows) == 4 + 2 * 3
+
+    again = Bea()
+    assert s.bea(again, rows, log=lambda *_: None) == list(rows.values())
+    assert len(again.asked) == 4  # schedule, current releases, one archive page per kind: no release a second time
+
+
+def test_bea_titles():
+    p = s.bea_period
+    assert p("GDP", "Gross Domestic Product, Fourth Quarter and Year 2019 (Advance Estimate)") == "Q4 2019"
+    assert p("GDP", "Gross Domestic Product, 3rd Quarter 2025 (Initial Estimate) and Corporate Profits") == "Q3 2025"
+    assert p("GDP", "GDP by Industry, 3rd Quarter 2018") is None and p("GDP", SIDE[1]) is None
+    assert p("PCE", "Personal Income and Outlays: May 2020") == "May 2020"
+    assert p("PCE", "Personal Income and Outlays, October and November 2025") == "Nov 2025"
+    assert p("PCE", "Personal Income and Outlays, Data Update, September 2025") is None
+
+
+@pytest.mark.parametrize("page, headline, core", [
+    (b"The PCE price index increased 0.1 percent. Excluding food and energy, the PCE price index also increased 0.2 "
+     b"percent.", 0.1, 0.2),
+    (b"The PCE price index had no change. Excluding food and energy, the PCE price index had no change.", 0, 0),
+    (b"The PCE price index was unchanged from September. The PCE price index excluding food and energy was also "
+     b"unchanged (table 9).", 0, 0)])
+def test_bea_pages_of_2020(page, headline, core):
+    page = b"<p>Real PCE increased 0.4 percent. " + page + b"</p>"
+    assert s.bea_income(page) == {"pce_mm": headline, "core_pce_mm": core}
+
+
+def workbook(rows):
+    """{cell: text} per row -> an xlsx as the Philadelphia Fed writes it: words shared, numbers in place."""
+    words = [v for r in rows for v in r.values() if not v.lstrip("-").replace(".", "").isdigit()]
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    cells = lambda i, r: "".join(  # noqa: E731
+        f'<c r="{c}{i}" t="s"><v>{words.index(v)}</v></c>' if v in words else f'<c r="{c}{i}"><v>{v}</v></c>'
+        for c, v in r.items())
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("xl/sharedStrings.xml", f"<sst {ns}>" + "".join(f"<si><t>{w}</t></si>" for w in words) + "</sst>")
+        z.writestr("xl/worksheets/sheet1.xml", f"<worksheet {ns}><sheetData/></worksheet>")
+        z.writestr("xl/worksheets/sheet2.xml", f"<worksheet {ns}><sheetData>" + "".join(
+            f'<row r="{i}">{cells(i, r)}</row>' for i, r in enumerate(rows, 1)) + "</sheetData></worksheet>")
+    return out.getvalue()
+
+
+def test_philadelphia_fed_workbooks():
+    head = [{"A": "Consumer Price Index"}, {"A": "Date", "B": "First", "C": "Second"}]
+    body = workbook(head + [{"A": "2026:09", "B": "8.0663", "C": "7.1"}, {"A": "2025:10", "B": "#N/A", "C": "1.0"},
+                            {"A": "2026:06", "B": "-4.9536"}])
+    assert s.philly_first(body, annual=True) == {date(2026, 9, 1): 0.6, date(2026, 6, 1): -0.4}
+    assert s.philly_first(body, annual=False)[date(2026, 9, 1)] == 8.0663
+    rate = workbook([{"A": "DATE", "B": "RUC25Q4", "C": "RUC26Q1", "D": "RUC26Q2"},
+                     {"A": "2025:09", "B": "#N/A", "C": "4.4"},  # out late: only seen after January's revision
+                     {"A": "2025:10", "B": "4.3", "C": "4.5"}, {"A": "2025:11", "C": "4.6"},
+                     {"A": "2025:12", "C": "4.2", "D": "4.1"}, {"A": "2026:01", "C": "4.0"},
+                     {"A": "2026:04", "D": "3.9"}])
+    assert s.philly_unemployment(rate) == {date(2025, 10, 1): 4.3, date(2025, 12, 1): 4.2, date(2026, 1, 1): 4.0,
+                                           date(2026, 4, 1): 3.9}
+
+
+def test_bls_days():
+    for kind in s.BLS_DAYS:
+        days = s.bls_days(kind)
+        assert all(len(x.split()) == 12 for x in s.BLS_DAYS[kind].values())
+        assert days == sorted(days) and all(d.weekday() < 5 for d, _ in days)
+        assert len({m for _, m in days}) == len(days)  # no month twice
+    assert (date(2025, 11, 20), date(2025, 9, 1)) in s.bls_days("NFP")
+    assert (date(2025, 12, 18), date(2025, 11, 1)) in s.bls_days("CPI")
+
+
+class Bls:
+    """The API with 1% inflation a month until `newest`, and first releases for October 2026 only."""
+
+    def __init__(self, newest):
+        self.newest, self.asked = newest, []
+
+    def get(self, url, data=None):
+        self.asked.append(url)
+        if url == s.BLS_API:
+            q = json.loads(data)
+            months = [(y, m) for y in range(int(q["startyear"]), int(q["endyear"]) + 1) for m in range(1, 13)
+                      if (y, m) <= self.newest]
+            level = lambda i: f"{100 * 1.01 ** i:.6f}"  # noqa: E731
+            return json.dumps({"status": "REQUEST_SUCCEEDED", "message": [], "Results": {"series": [
+                {"seriesID": x, "data": [{"year": str(y), "period": f"M{m:02d}",
+                                          "value": "-" if (y, m) == (2025, 10) else level(i)}
+                                         for i, (y, m) in enumerate(months)][::-1]} for x in q["seriesid"]]}}).encode()
+        if "rucQvMd" in url:
+            return workbook([{"A": "DATE", "B": "RUC26Q4"}, {"A": "2026:10", "B": "4.1"}])
+        return workbook([{"A": "Date", "B": "First"}, {"A": "2026:10", "B": "165.0" if "employ" in url else "4.2853"}])
+
+
+def test_bls_first_releases():
+    now = s.et_ms(2026, 12, 25)
+    rows = {r["id"]: r for r in s.bls(Bls((2026, 11)), {}, now_ms=now, log=lambda *_: None)}
+    oct_, nov, dec = (rows[f"us-cpi_mm-{d}"] for d in ("20261110", "20261210", "20270113"))
+    assert (oct_["actual"], oct_["revised"]) == (0.4, 1.0)  # as first published, and today
+    assert (nov["title"], nov["previous"], nov["actual"]) == ("CPI m/m (Nov 2026)", 0.4, 1.0)  # newest: from the API
+    assert (dec["title"], dec["previous"], dec["actual"]) == ("CPI m/m", 1.0, None)
+    assert s.utc_text(dec["ts"]) == "2027-01-13 13:30"
+    assert rows["us-payrolls-20261106"]["actual"] == 165.0 and rows["us-unemployment-20261106"]["actual"] == 4.1
+    assert rows["us-cpi_mm-20260911"]["actual"] is None  # no first release on record: empty, not today's value
+    assert rows["us-cpi_yy-20260911"]["actual"] == 12.7  # this index is never revised
+    assert rows["us-cpi_yy-20261110"]["actual"] is None  # a year earlier was never collected
+    # what an update stored as the first release stays, whatever the API says a month later
+    later = s.bls(Bls((2026, 12)), rows | {nov["id"]: nov | {"actual": 0.5}}, now_ms=s.et_ms(2027, 1, 14),
+                  log=lambda *_: None)
+    assert {r["id"]: r["actual"] for r in later}[nov["id"]] == 0.5
+
+
+def test_bls_release_that_did_not_come():
+    said = []
+    def at(day): return {r["id"]: r for r in s.bls(Bls((2026, 11)), {}, now_ms=day, log=said.append)}  # noqa: E704
+    assert at(s.et_ms(2027, 1, 14))["us-cpi_mm-20270113"]["actual"] is None  # a day late: still in the calendar
+    said.clear()
+    assert "us-cpi_mm-20270113" not in at(s.et_ms(2027, 1, 20)) and any("Dec 2026 is not out" in x for x in said)
+    said.clear()
+    at(s.et_ms(2027, 11, 20))
+    assert any("BLS_DAYS ends" in x for x in said)
+    with pytest.raises(ValueError, match="threshold"):
+        s.parse_bls(b'{"status": "REQUEST_NOT_PROCESSED", "message": ["daily threshold reached"], "Results": {}}')
 
 
 def test_mpt():
@@ -210,7 +340,11 @@ def test_store_versions(tmp_path):
 def test_update_keeps_failed_source_rows(tmp_path, monkeypatch):
     root = str(tmp_path)
     store.save(root, "events", store.finish([s.row("ecb-20260101", "ECB", "EA", "old", 1_767_000_000_000),
-                                             s.row("fomc-20260101", "FOMC", "US", "old", 1_767_000_000_000)]),
+                                             s.row("fomc-20260101", "FOMC", "US", "old", 1_767_000_000_000),
+                                             s.row("us-gdp-20260101", "GDP", "US", "old", 1_767_000_000_000,
+                                                   source="bea.gov"),
+                                             s.row("us-cpi_mm-20260101", "CPI", "US", "old", 1_767_000_000_000,
+                                                   source="FRED/ALFRED")]),
                store.EVENTS)
     monkeypatch.setattr(s, "fomc", lambda http, known, log: [s.row("fomc-20260101", "FOMC", "US", "new",
                                                                    1_767_000_000_000)])
@@ -218,10 +352,11 @@ def test_update_keeps_failed_source_rows(tmp_path, monkeypatch):
     for name in ("boj", "tcmb"):
         monkeypatch.setattr(s, name, lambda http, known, log: [])
     monkeypatch.setattr(s, "fed_probs", lambda http: [])
-    monkeypatch.delenv("FRED_API_KEY", raising=False)
-    cli.update(root, env_file=str(tmp_path / "none.env"), log=lambda *_: None)
+    for name in ("bea", "bls"):
+        monkeypatch.setattr(s, name, lambda http, known, log: 1 / 0)
+    cli.update(root, log=lambda *_: None)
     got = {r["id"]: r["title"] for r in store.load(root)}
-    assert got == {"ecb-20260101": "old", "fomc-20260101": "new"}
+    assert got == {"ecb-20260101": "old", "fomc-20260101": "new", "us-gdp-20260101": "old"}  # FRED's rows are gone
 
 
 def test_upcoming_prints_both_clocks(tmp_path):
