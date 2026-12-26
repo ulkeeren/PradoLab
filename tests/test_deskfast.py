@@ -232,7 +232,7 @@ def test_one_saved_model_answers_as_the_walk_forward_does(tmp_path, model):
     got = D.Models(tmp_path).serve("s", D0 + rows * DAY_MS, D0 + 550 * DAY_MS)(X[rows], y[rows], mask[rows], 0, fit)
     assert np.isnan(got[:10]).all() and np.isfinite(got[10:]).any() and np.array_equal(got[10:], want[550:], equal_nan=True)
     exact = D.Models(tmp_path / "exact")  # the data end with the last row the model learns from
-    exact.train("s", D0, DAY_MS, D0 + now * DAY_MS)(X[:547], y[:547], mask[:547], 0, fit)
+    assert exact.train("s", D0, DAY_MS, D0 + now * DAY_MS)(X[:547], y[:547], mask[:547], 0, fit).shape == (547, 6)
     again = exact.serve("s", D0 + rows * DAY_MS, D0 + 550 * DAY_MS)(X[rows], y[rows], mask[rows], 0, fit)
     assert np.array_equal(again, got, equal_nan=True)
 

@@ -256,11 +256,11 @@ class Models:
                 kept.append(fit(*data))
                 return kept[-1]
             if not os.path.exists(path):
+                data = [a[:start + 1] for a in (X, y, mask)]
                 if len(y) == start:  # the data end where the model begins: it needs no row of its own time, `walk` does
-                    X, y, mask = (np.concatenate([a, np.full((1, *a.shape[1:]), v, a.dtype)])
-                                  for a, v in ((X, 0), (y, np.nan), (mask, False)))
+                    data = [np.concatenate([a, np.full((1, *a.shape[1:]), v, a.dtype)]) for a, v in zip(data, (0, np.nan, False))]
                 if row >= first:
-                    self.walk(X[:start + 1], y[:start + 1], mask[:start + 1], h, keep, first=start, every=every, **kw)
+                    self.walk(*data, h, keep, first=start, every=every, **kw)
                 if not kept:
                     raise LookupError(f"{name}: not enough history for a model")
                 import cloudpickle  # the models are closures; comes with joblib
