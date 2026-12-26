@@ -152,7 +152,8 @@ class MissingSecret(KeyError):
 
 
 class Secrets:
-    """${NAME} lookup: the environment first, then `.env` (KEY=VALUE lines), read lazily and never logged."""
+    """${NAME} lookup: the environment first, then `.env` (KEY=VALUE lines) in the working directory or the nearest one above it
+    (a worktree lies inside the main folder, where the file is), read lazily and never logged."""
     _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
     def __init__(self, env_file=".env"):
@@ -182,6 +183,9 @@ class Secrets:
 
 def _read_dotenv(path) -> dict:
     out = {}
+    if not os.path.isabs(path):
+        here = Path.cwd()
+        path = next((d / path for d in (here, *here.parents) if (d / path).is_file()), path)
     try:
         with open(path, encoding="utf-8") as f:
             for line in f:

@@ -414,3 +414,13 @@ def test_page_shows_newest_age_and_stale():
     import pradolab.news
     page = (Path(pradolab.news.__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
     assert "newest_age_s" in page and "s.stale" in page
+
+
+def test_a_worktree_finds_the_main_folders_env_file(tmp_path, monkeypatch):
+    inside = tmp_path / "trees" / "one"
+    inside.mkdir(parents=True)
+    (tmp_path / ".env").write_text("TEST_ONLY_NAME=above\n", encoding="utf-8")
+    monkeypatch.chdir(inside)
+    assert config.Secrets().get("TEST_ONLY_NAME") == "above"
+    (inside / ".env").write_text("TEST_ONLY_NAME=here\n", encoding="utf-8")
+    assert config.Secrets().get("TEST_ONLY_NAME") == "here"
