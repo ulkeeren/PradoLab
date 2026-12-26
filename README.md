@@ -1048,6 +1048,31 @@ python -m pradolab.xs.turning --root E:\tgdata --coins E:\tgdata\xs\panel-2020-0
   `forward` 0.32 and 0.28, `highrate` 0.165 and 0.144 (monthly). Not matched: `shu_ml` on stocks (0.79 and 0.63), `jump_cv` changes sides
   more often than published, `explosive` finds bitcoin's 2020 start three days late.
 
+### Splitting the risk over all markets (`pradolab/xs/portfolio.py`, TG-77)
+
+Which rule should divide capital between stocks, Treasuries, currencies, gold and coins? Two books give the direction (`hold`: long what pays
+a premium; `trend`: the sign of the last twelve months) and 17 rules only divide the risk: four plain ones and 13 from the literature, from
+equal risk contribution and HRP to "enhanced" optimisation (EPO). One setting each, monthly, traded at the next close, after costs, every
+book at 10% volatility. The list and the pass rule were written on the card before the first run.
+
+```bash
+python -m pradolab.xs.portfolio --root E:\tgdata --coins E:\tgdata\xs\panel-2020-01-01-2026-12-15-top50-map1.npz
+```
+
+**No rule passed.** Stocks, bonds and currencies, June 1962 to October 2026, Sharpe ratio after costs:
+
+| book | best plain rule | best of the 13 | p, counting all 13 |
+|---|---|---|---|
+| hold | 0.59 (inverse volatility) | 0.77 (Markowitz on the last year's mean) | .21 |
+| trend | 0.78 (equal risk per kind) | 0.97 (the same) | .19 |
+
+- Correlations without shrinkage and with shorts (`epo0`) ruin both books: 0.11 and 0.05.
+- Gold and coins have data since 2020 only. That table is printed, but six years cannot decide anything.
+- Checks: US stocks sized by last month's variance make 0.42 -> 0.52 (published 0.51). A 60/40 mix cut to 7% volatility over 11 days makes
+  0.62 -> 0.73 in the years its paper studied and 0.48 -> 0.45 in 1962-2005, which it did not.
+- `carry.py` (TG-78) rebuilds the Treasury carry of Koijen et al.: 1.08 in their years, but nearly all of it is the half-year bond.
+  Without it 0.28, and below zero since 2012.
+
 ### Trading a US release (`pradolab/xs/release.py`, `newsbooks.py`, TG-67)
 
 What was published against what was expected, for US CPI, payrolls, PCE and GDP. Hotter than expected (z-scores of the
