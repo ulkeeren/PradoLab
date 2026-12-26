@@ -1490,6 +1490,9 @@ python -m pradolab.xs.deskfast run --root E:\tgdata                   # hourly m
 python -m pradolab.xs.tradfi   run --root E:\tgdata                   # stocks, bonds, gold, silver, copper, oil, gas, currencies
 ```
 
+- `scripts\install_desk.ps1` makes all four start at logon as scheduled tasks, without a window, and start again within minutes when they
+  die. Tested by killing `desk`: back in a minute with the same accounts, fills and balances. The tasks run from the folder the script
+  lies in: use a worktree of its own, so that switching branches does not change what runs.
 - Each runner has `status`, says when it decides at the top of its module, and calls the code of the backtest: `deskrun` 335 signals on 472
   accounts, `deskfast` 552 on 564, `tradfi` about 145 accounts. 574 of the coin signals are XGBoost models.
 - A signal with a target regime has two accounts, NAME and NAME@trend, @neutral, @bull or @bear; the second one trades only while
