@@ -3,7 +3,7 @@ read, from 2020 to the last closed UTC day, so that their LAST row is today's de
 
 `world(root, now_ms) -> (p, ctx)`: the DailyPanel and the context `__main__.setup` builds for `learned`, without
 "intraday". Call it from 00:05 UTC on: the settlement of midnight has to be published. Every later call of the same day
-gives the same world. One caller at a time: two would write the same files.
+gives the same world. A second process that calls it waits for the first one.
 
 The past is the newest stored panel with its candles and sessions. Its last row is made again, since the funding of that
 day was not complete when it was built. Everything from there on comes from Binance's public REST API into
@@ -160,6 +160,15 @@ def _outside(root, last: int) -> dict:
 
 
 def world(root, now_ms: int, get=request_json) -> tuple[DailyPanel, dict]:
+    """`_world`, by one process at a time: all write the same files."""
+    from .deskrun import lock
+    while (held := lock(root, "xs/today/world.lock")) is None:
+        time.sleep(5)
+    with held:
+        return _world(root, now_ms, get)
+
+
+def _world(root, now_ms: int, get) -> tuple[DailyPanel, dict]:
     """The panel up to the last UTC midnight <= now_ms and its context (see the module doc). Raises when the data are too
     broken to trade on. Writes under ROOT/xs/today/ only, except for the archive list that `live.py` keeps up to date."""
     cache, smap = os.path.join(root, "xs", "today"), sec.load()

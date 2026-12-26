@@ -144,6 +144,8 @@ def _em(x, seen, mean, var, switch, rounds: int = 40):
 def rolling(x, refit: int = MONTH, batch: int = 400) -> np.ndarray:
     """[T] the state at each close, 0 calm or 1 wild: the last one of the likeliest path (Viterbi) through the window."""
     out, starts = np.full(len(x), np.nan), np.arange(FIRST, len(x), refit)
+    if not len(starts):  # a young market
+        return out
     for some in np.array_split(starts, max(math.ceil(len(starts) / batch), 1)):
         rows = some + np.arange(-WINDOW, refit)[:, None]
         seen = (rows >= 0) & (rows < len(x))
@@ -324,6 +326,8 @@ def jump_states(r, penalties=PENALTIES, starts: int = 10, refit: int = phases.RE
     F, x = phases.jump_features(r), np.nan_to_num(r)
     F[:60] = 0  # until the slowest average means something; `seen` leaves them out
     out, dates = np.full((len(r), len(penalties)), np.nan), np.arange(FIRST - YEAR, len(r), refit)
+    if not len(dates):
+        return out
     for some in np.array_split(dates, max(math.ceil(len(dates) / batch), 1)):
         rng = [np.random.default_rng(int(d)) for d in some]
         rows = some + np.arange(-WINDOW, refit)[:, None]

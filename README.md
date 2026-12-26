@@ -1474,6 +1474,32 @@ python -m pradolab.paper serve --root E:\tgdata --exchange bybit_futures --port 
 - Funding settlements missed while the server was down are charged at their real rates when it starts, on the last mark it saw.
 - Not modelled: IOC/FOK/post-only, ADL and queue position (TG-10).
 
+### The live simulation: every signal on its own account (`engine/desk`, `engine/view`, TG-79, TG-80)
+
+`desk` (Rust) is a simulated exchange on Binance's live public data for any number of paper accounts, `view` shows them in the terminal,
+and three runners feed it. There is no path to a real order: nothing here has a key. How an order is filled, and what is left out
+(queue position, trailing stops, isolated margin), is in [engine/desk/PROTOCOL.md](engine/desk/PROTOCOL.md); any strategy in any language
+connects by posting its target weights.
+
+```bash
+powershell -ExecutionPolicy Bypass -File engine/desk/build.ps1        # tests, then bin/desk.exe; the same for engine/view
+engine/desk/bin/desk.exe run --root E:\tgdata                         # 127.0.0.1:8071; `desk stop` ends it
+engine/view/bin/view.exe                                             # ? lists the keys; --demo 500 shows it without desk
+python -m pradolab.xs.deskrun  run --root E:\tgdata                   # daily signals on coins, traded at 01:00 UTC
+python -m pradolab.xs.deskfast run --root E:\tgdata                   # hourly models, session opens, news and releases
+python -m pradolab.xs.tradfi   run --root E:\tgdata                   # stocks, bonds, gold, silver, copper, oil, gas, currencies
+```
+
+- Each runner has `status`, says when it decides at the top of its module, and calls the code of the backtest: `deskrun` 335 signals on 472
+  accounts, `deskfast` 552 on 564, `tradfi` about 145 accounts. 574 of the coin signals are XGBoost models.
+- A signal with a target regime has two accounts, NAME and NAME@trend, @neutral, @bull or @bear; the second one trades only while
+  that regime is on. The targets were written down before the first decision (card TG-80, `signals.TARGET`).
+- **Same decisions as the backtest**, checked on stored days: the 339 accounts of rules and 40 of models on three days each,
+  34 methods on 18 markets, and of the intraday signals eight days with 144 orders and all books. The only difference: one or two
+  of 18 coins in `hourly_rank`, where equal funding rates tie.
+- **Read the table with its size in mind.** The best of a thousand accounts looks good without any edge.
+- shortcut: CPI and payrolls after December 2026 are not in the calendar until BLS can be read (it needs a key), so those rules wait.
+
 ### US stocks and other markets (TG-56)
 
 US stocks come from Binance itself: 216 `TRADIFI_PERPETUAL` contracts with `underlyingType` `EQUITY` (NVDA, AAPL,

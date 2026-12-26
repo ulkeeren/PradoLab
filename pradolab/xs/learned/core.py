@@ -12,6 +12,11 @@ What may be known when: the decision of row t is taken at day[t] and filled an h
 Settings follow Gu, Kelly & Xiu, "Empirical Asset Pricing via Machine Learning" (RFS 2020): shallow trees, a low learning rate,
 cross-sectional ranks as inputs, refits far apart. They tune on a validation sample; here one setting is fixed for all.
 """
+import functools
+import hashlib
+import os
+import sys
+
 import numpy as np
 
 from ..classics.alphas import delay
@@ -23,6 +28,8 @@ EVERY = 91  # rows between refits
 XGB = {"objective": "reg:squarederror", "eta": 0.05, "max_depth": 4, "min_child_weight": 100, "subsample": 0.7,
        "colsample_bytree": 0.5, "lambda": 1.0, "tree_method": "hist", "seed": 7, "nthread": 2}
 ROUNDS = 200
+LIVE = None  # deskrun.py sets both: predict only the last LIVE rows, with the same models as ever (None: all rows), and keep
+KEEP = None  # every fitted model in the folder KEEP (None: nowhere)
 
 
 def extreme(x, days: int, fn=np.fmax) -> np.ndarray:
@@ -120,16 +127,53 @@ def walk_forward(X, y, mask, h: int, fit, *, first: int = FIRST, every: int = EV
     learn = np.isfinite(y) & (mask if y_mask is None else y_mask)
     out = np.full(np.shape(y), np.nan)
     for start in range(first, len(y), every):
+        if LIVE is not None and start + every <= len(y) - LIVE:
+            continue
         lo = 0 if window is None else max(0, start - h - window)
         day, coin = np.nonzero(learn[lo:max(start - h, 0)])
         if len(day) < min_rows:
             continue
         day += lo
-        model = fit(X[day, coin], y[day, coin], day)
+        model = _fitted(fit, X[day, coin], y[day, coin], day)
         t, j = np.nonzero(mask[start:start + every])
         if len(t):
             out[t + start, j] = model(X[t + start, j])
     return out
+
+
+@functools.lru_cache
+def _source(module: str) -> str:
+    with open(sys.modules[module].__file__, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def _settings(fit):
+    """What decides a fit besides its data: the source it is written in and all it closes over (but a ctx, which `risk.traced`
+    only writes to)."""
+    if not hasattr(fit, "__code__"):
+        return repr(fit)
+    cells = zip(fit.__code__.co_freevars, fit.__closure__ or ())
+    return fit.__qualname__, _source(fit.__module__), [(k, _settings(c.cell_contents)) for k, c in cells if k != "ctx"]
+
+
+def _fitted(fit, X, y, day):
+    """fit(X, y, day), or the model kept in KEEP from the very same rows and settings."""
+    if KEEP is None:
+        return fit(X, y, day)
+    import cloudpickle  # the models are closures; comes with joblib
+
+    from ...record.store import atomic_write
+    key = hashlib.sha256(repr((_settings(fit), _source(__name__), XGB, X.shape, X.dtype)).encode())
+    for a in (X, y, day):
+        key.update(np.ascontiguousarray(a))
+    path = os.path.join(KEEP, key.hexdigest()[:32] + ".pkl")
+    if os.path.exists(path):
+        os.utime(path)  # deskrun.py drops what nobody asked for in a month
+        with open(path, "rb") as f:
+            return cloudpickle.load(f)
+    model = fit(X, y, day)
+    atomic_write(path, lambda f: f.write(cloudpickle.dumps(model)))
+    return model
 
 
 def booster(params: dict | None = None, rounds: int = ROUNDS, by_day: bool = False, weight=None):
