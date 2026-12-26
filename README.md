@@ -1111,6 +1111,36 @@ python -m pradolab.xs.portfolio --root E:\tgdata --coins E:\tgdata\xs\panel-2020
 - `carry.py` (TG-78) rebuilds the Treasury carry of Koijen et al.: 1.08 in their years, but nearly all of it is the half-year bond.
   Without it 0.28, and below zero since 2012.
 
+### Positions, currencies and mood: free official data (`fundamentals.py`, `cot.py`, `value.py`, TG-78)
+
+`fundamentals.py` downloads 47 files (101 MB) from the CFTC, BIS, World Bank, Bank of Canada, Federal Reserve and Philadelphia Fed and two uncertainty
+indices, one file at a time and slowly. 20 rules use them, one setting each, frozen in `ROOT/fundamentals/plan-*.md` before the first run.
+Every number counts only from the day it was out.
+
+```bash
+python -m pradolab.xs.fundamentals --root E:\tgdata
+python -m pradolab.xs.cot --root E:\tgdata --coins PANEL.npz      # who is long and who is short in the futures: 9 rules
+python -m pradolab.xs.value --root E:\tgdata                      # interest, real exchange rates, commodities, mood: 11 rules
+```
+
+- **Positions forecast nothing here.** The best of nine makes 0.24, the median -0.02. As the New York Fed published, speculators' positions and
+  the exchange rate move together in the same week (67% to 76% of the weeks) and say nothing about the next one (47% to 52%). The markets this
+  literature is about, oil, metals and grains, are in the files, but we have no price history for them.
+- **Three currency rules pass** the conditions set before the run, also when all 20 are counted together:
+
+  | rule | net Sharpe | of it spot only | p, counting all 20 | since 2010, p |
+  |---|---|---|---|---|
+  | `fx_cvm`: interest, cheapness and momentum, a third each (1973) | 0.60 | -0.12 | .002 | 0.46, .46 |
+  | `fx_ratechange`: currencies whose central bank raised most in 12 months (1973) | 0.55 | 0.37 | .003 | 0.57, .18 |
+  | `all`: the mean of seven books (1971) | 0.59 | 0.21 | .021 | 0.35 |
+
+- **What that is worth.** All of `fx_cvm` is interest, and we have central bank rates, not the forward rates a trader gets: half a point a year worse on
+  each side costs 0.13 to 0.19 of the Sharpe. `fx_ratechange` earns two thirds of its return on the exchange rate itself, so it leans on that least.
+  Neither can be told from luck on the years since 2010 alone. Both lift the twelve-month trend rule a little (0.96 to 1.02 and 1.08).
+- Switching between stocks and bonds on policy uncertainty or geopolitical risk lost in all four parts (-0.31, -0.35). Between stocks and gold, the claim of a
+  2026 paper, six years of gold cannot decide it: 0.78 against 0.65 for stocks, with an error of 0.41.
+- Carry after costs, 1983 to 2009: 0.66, against 0.54 published on 37 currencies with real forward prices. Ours is probably flattered.
+
 ### Trading a US release (`pradolab/xs/release.py`, `newsbooks.py`, TG-67)
 
 What was published against what was expected, for US CPI, payrolls, PCE and GDP. Hotter than expected (z-scores of the
