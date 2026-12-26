@@ -43,7 +43,7 @@ def _get(url: str, retries: int = 4) -> bytes | None:
     """Body of `url`; None on 404 (no file for that symbol/day)."""
     for attempt in range(retries):
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pradolab"}), timeout=60) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "rest-client/1.0"}), timeout=60) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:

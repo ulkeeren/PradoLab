@@ -55,7 +55,7 @@ def futures_dir(root, exchange: str) -> str:
 def request_json(url: str, body: bytes | None = None, retries: int = 5):
     """GET (or POST `body`) and parse JSON. Waits as told on 429/418, backs off on network and 5xx errors, and
     sleeps out the minute when the IP's request weight gets close to Binance's 2400/min."""
-    headers = {"User-Agent": "pradolab", "Accept-Encoding": "gzip"}  # 2-3x less on the line the recorder shares
+    headers = {"User-Agent": "rest-client/1.0", "Accept-Encoding": "gzip"}  # 2-3x less on the line the recorder shares
     if body is not None:
         headers["Content-Type"] = "application/json"
     for attempt in range(retries):

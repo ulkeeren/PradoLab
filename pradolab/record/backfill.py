@@ -59,7 +59,7 @@ VISION = "https://data.binance.vision/"
 S3 = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
 FUNDING_START = 1_567_296_000_000  # 2019-09-01, before the first USDT-M perpetual
 PARQUET_PER_ZIP = 0.8  # measured 0.59 (BTCUSDT) to 0.81 (a mid alt); used only to check the budget ahead
-UA = {"User-Agent": "pradolab"}
+UA = {"User-Agent": "rest-client/1.0"}
 RCVBUF = 128 << 10  # TCP receive window per download connection, see _small_window
 
 

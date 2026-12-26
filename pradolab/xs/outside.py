@@ -48,7 +48,7 @@ import numpy as np
 from ..macro import store
 from .panel import DAY_MS
 
-UA = "PradoLab-research/0.1"
+UA = "rest-client/1.0"
 GAP_S = 3.0  # Wikimedia answers 429 to a faster client
 FIRST = "2019-06-01"
 NAMES = ("stablecoins", "tvl", "macro", "views")
