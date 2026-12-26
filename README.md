@@ -69,6 +69,8 @@ result goes through the same overfitting checks, so what it reports can be trust
   after 22 trials (Deflated Sharpe 22%). Reversal is eaten by fees; residual mean reversion loses before costs.
 - **Market regimes, 2021–2026:** separate models for bullish, neutral and bearish markets are no better than one model for
   all. Knowing the regime without delay would add up to 1.0 to the Sharpe; every detector sees it weeks late.
+- **Seeing a turn earlier, 1926–2026, 36 markets:** 30 detectors, most of them from papers since 2000, against the sign of the
+  last twelve months (Sharpe 0.71). None beats it after counting the tries; the best makes 0.82 (54% luck).
 - **Sector risk parity, 2021–2026:** spreads the risk over about 8 sectors (HRP and 1/N about 4–5). Minimum
   variance and NCO had the lowest volatility by holding mostly BTC-like coins and BNB; HRP had the highest.
 - **Next:**
@@ -1001,6 +1003,47 @@ python -m pradolab.xs phases RUN_DIR --root E:\tgdata --out DIR                 
   phases by that detector, and phases, not days, are the sample.
 - **All 5,197 trials together** (the 4,598 before and these 599): the best is still `ml_sector` ridge at 1.42. SPA 50%, Reality Check
   23%, Deflated Sharpe 31%, PBO 42%. The best regime model makes 1.15 (Deflated Sharpe 13%). Nothing is established.
+
+### Every market, and 30 ways to see a turn (`pradolab/xs/markets.py`, `turns.py`, `turning/`, TG-72, TG-76)
+
+`markets.load` puts US stocks and five industries (since 1926), four Treasuries (1961), 14 currencies (1971), gold (2020) and, with
+`with_coins`, the 11 coins listed since January 2020 into one daily panel of returns in excess of financing. The raw files (Ken French's
+library, the Federal Reserve's curve and H.10, Binance's PAXGUSDT) lie in `ROOT/markets/raw`; nothing downloads them.
+What is not exact is listed at the top of the module: currencies lack the interest difference, oil, silver and copper are missing.
+
+`turns` judges a detector by what it makes of a turn: the share of a bull or bear phase it catches, its delay, its false alarms, and the
+Sharpe ratio after costs. It has to beat the simplest rule known to work, long after a year of gains and short after a year of
+losses. The list of methods, their settings and what counts as a pass were fixed before the first run. Each module in `turning/` holds a
+family: `known` (TG-74), `alarms` (CUSUM and explosive starts), `states` (hidden states), `trends`, `macro` (the yield curve and
+market-wide stress) and `learned` (XGBoost).
+
+```bash
+python -m pradolab.xs.turning --root E:\tgdata --coins E:\tgdata\xs\panel-2020-01-01-2026-12-15-top50-map1.npz   # about an hour of CPU the first time
+```
+
+| method | net Sharpe | delay, days | sign changes a year |
+|---|---|---|---|
+| last 12 months (the yardstick) | 0.71 | 108 | 5 |
+| `pooled`: one XGBoost for all markets | 0.82 | 36 | 19 |
+| `pooled_own`: one per kind of market, own closes only | 0.80 | 40 | 19 |
+| `fastslow`: Goulding, Harvey & Mazzoleni 2023 | 0.79 | 47 | 2 |
+| `forward`: Engstrom & Sharpe 2018, stocks only | 0.77 | never, by the median | 0.3 |
+| `cusum1`, `cusum3`: one false alarm a year, one in three | 0.72, 0.75 | 38, 78 | 18, 12 |
+| `shu_ml`: Shu, Yu & Mulvey 2024 | 0.66 | 22 | 9 |
+| always long | 0.59 | never, by the median | 0 |
+| `hmm`, `jump_cv`, `dueker` | 0.49, 0.48, 0.39 | 27, 56, 27 | 5, 2, 6 |
+
+- **Nothing passes.** The chance that the best of 30 methods without any edge looks as good as `pooled` is 54%; alone it has p = 0.09. Counting
+  the 5,197 trials before would only raise the bar.
+- **What `pooled` adds is old.** Against the yardstick: 0.80 to 0.66 before 1945 and 1.20 to 0.90 in 1971–1984, but 0.30 to 0.57 in 2000–2009,
+  0.79 to 0.65 in the 2010s and 0.30 to 0.54 since 2020. Two other seeds give the same 0.82; at double costs it makes 0.73 against 0.68.
+- **Quicker is possible, but it has not paid.** Many methods halve the delay, and none earns more than luck can explain. In theory, with a yearly
+  Sharpe of +2 before a turn and -2 after it, 63 days pass before the drift is as large as one standard deviation of luck.
+- **Markets that move apart are worth more than a better detector.** The twelve-month rule since 2021: 0.37 on coins, 0.23 on the other
+  markets, 0.41 on both at equal risk (correlation 0.06). Six years leave an error of about 0.4 on each.
+- Where the panel has the paper's market, its numbers were checked. Sharpe, paper and ours: `fastslow` 0.52 and 0.52, `month1` 0.51 and 0.50,
+  `forward` 0.32 and 0.28, `highrate` 0.165 and 0.144 (monthly). Not matched: `shu_ml` on stocks (0.79 and 0.63), `jump_cv` changes sides
+  more often than published, `explosive` finds bitcoin's 2020 start three days late.
 
 ### Trading a US release (`pradolab/xs/release.py`, `newsbooks.py`, TG-67)
 
