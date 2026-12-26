@@ -1,4 +1,4 @@
-"""How to split the risk over stocks, bonds, currencies, gold and coins: every rule on the same markets and costs (TG-77).
+"""How to split the risk over stocks, bonds, currencies, gold and coins: every rule on the same markets and costs (TG-77, TG-82).
 
     python -m pradolab.xs.portfolio --root E:\\tgdata --coins PANEL.npz
 
@@ -17,14 +17,18 @@ until the next month. Each book is scaled to 10% volatility a year, measured on 
 has `LOOK` days behind it.
 """
 import argparse
+import bisect
 import json
 import math
 import os
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property, partial
 
 import numpy as np
+from scipy import sparse
+from scipy.optimize import linprog
 
 from ..backtest.hrp import hrp, min_variance_long
 from ..backtest.reality import reality_check
@@ -42,6 +46,7 @@ PAYS = ("stocks", "bonds", "gold", "coins")
 class Window:
     r: np.ndarray  # [LOOK x N] daily returns up to the decision, turned the way each market is held
     kind: np.ndarray  # [N]
+    alike: Callable = None  # () -> the Window of the days that followed a state like today's, see `states`
 
     @cached_property
     def vol(self) -> np.ndarray:
@@ -50,12 +55,16 @@ class Window:
         return np.sqrt(np.maximum(a @ self.r ** 2 / a.sum(), 1e-12))
 
     @cached_property
-    def five(self) -> np.ndarray:
-        """[LOOK - 4 x N] overlapping returns of five days in units of each market's volatility: markets close hours apart, so
-        correlations of single days come out too small."""
+    def weeks(self) -> np.ndarray:
+        """[LOOK - 4 x N] overlapping returns of five days: markets close hours apart, so correlations of single days come out
+        too small."""
         z = np.cumsum(np.vstack([np.zeros(self.r.shape[1]), self.r]), axis=0)
-        x = z[5:] - z[:-5]
-        x = x - x.mean(axis=0)
+        return z[5:] - z[:-5]
+
+    @cached_property
+    def five(self) -> np.ndarray:
+        """`weeks` in units of each market's volatility."""
+        x = self.weeks - self.weeks.mean(axis=0)
         return x / np.maximum(x.std(axis=0), 1e-12)
 
     @cached_property
@@ -73,14 +82,15 @@ class Grid:
     x: np.ndarray  # [T x M] returns between those days, NaN before a market's first
     price: np.ndarray
     ends: np.ndarray  # rows that end a month
+    state: np.ndarray = None  # [T], see `states`
 
 
 def grid(m) -> Grid:
     rows = np.flatnonzero(np.isfinite(m.r[:, m.name.tolist().index("US stocks")]))
     price = m.price[rows]
     month = (m.day[rows] - 1).astype("M8[ms]").astype("M8[M]").astype(int)  # a row is the midnight that ends its date
-    return Grid(m.day[rows], np.vstack([np.full(price.shape[1], np.nan), price[1:] / price[:-1] - 1]), price,
-                np.flatnonzero(np.diff(month)))
+    x = np.vstack([np.full(price.shape[1], np.nan), price[1:] / price[:-1] - 1])
+    return Grid(m.day[rows], x, price, np.flatnonzero(np.diff(month)), states(m, x))
 
 
 def sides(m, g: Grid, book: str, kinds=tuple(COST), look: int = LOOK) -> np.ndarray:
@@ -96,9 +106,25 @@ def sides(m, g: Grid, book: str, kinds=tuple(COST), look: int = LOOK) -> np.ndar
     return np.where((seen >= look) & alive & np.isin(m.kind, kinds), out, 0.0)
 
 
+def states(m, x) -> np.ndarray:
+    """[T] four states known at each close, -1 before the first: are US stocks more volatile than at their median so far, and do
+    they move with bonds? Both over `FAST` days."""
+    bonds = x[:, m.kind == "bonds"]
+    n = np.isfinite(bonds).sum(axis=1)
+    a, b = x[:, m.name.tolist().index("US stocks")], np.where(n > 0, np.nansum(bonds, axis=1) / np.maximum(n, 1), np.nan)
+    out, seen = np.full(len(a), -1), []
+    for t in range(FAST, len(a)):
+        u, v = a[t - FAST + 1:t + 1], b[t - FAST + 1:t + 1]
+        vol = u.std()
+        bisect.insort(seen, vol)
+        if np.isfinite(v).all():
+            out[t] = 2 * (vol > seen[len(seen) // 2]) + ((u - u.mean()) @ v > 0)
+    return out
+
+
 def decide(m, g: Grid, side, fn, start: int = 0, look: int = LOOK) -> tuple[np.ndarray, np.ndarray]:
     """(rows, [months x M] weights, signed and scaled): what the rule wants at the end of each month."""
-    x = np.nan_to_num(g.x)
+    x, state = np.nan_to_num(g.x), g.state
     rows = g.ends[g.ends >= max(start, look - 1)]
     out = np.zeros((len(rows), x.shape[1]))
     for k, t in enumerate(rows):
@@ -106,7 +132,13 @@ def decide(m, g: Grid, side, fn, start: int = 0, look: int = LOOK) -> tuple[np.n
         if not len(on):
             continue
         s = side[t, on]
-        w = np.asarray(fn(Window(x[t - look + 1:t + 1, on] * s, m.kind[on])), dtype=float)
+        now = Window(x[t - look + 1:t + 1, on] * s, m.kind[on])
+
+        def alike():
+            after = np.flatnonzero(state[:t] == state[t]) + 1
+            after = after[np.isfinite(g.x[np.ix_(after, on)]).all(axis=1)][-look:]
+            return Window(x[np.ix_(after, on)] * s, m.kind[on]) if state[t] >= 0 and len(after) >= look // 2 else now
+        w = np.asarray(fn(replace(now, alike=alike)), dtype=float)
         if np.abs(w).sum() > 0:
             w = w / np.abs(w).sum()
             vol = (x[t - FAST + 1:t + 1, on] @ (w * s)).std() * math.sqrt(YEAR)
@@ -131,7 +163,7 @@ def trade(m, g: Grid, rows, weights) -> dict:
             "turnover": moved[rows[0] + 2:].sum() / ((len(x) - rows[0]) / YEAR)}
 
 
-# ---- the rules: one setting each, written down before the first run (card TG-77)
+# ---- the rules: one setting each, written down before the first run (cards TG-77 and TG-82)
 
 
 def _inside(w: Window, fn, across) -> np.ndarray:
@@ -184,6 +216,46 @@ def epo(share: float):
     return fn
 
 
+def cvar(x, tail: float = 0.05) -> float:
+    """Mean loss of the worst `tail` of the returns `x`."""
+    a = np.sort(-np.asarray(x))[::-1]
+    k = tail * len(a)
+    return float((a[:int(k)].sum() + (k - int(k)) * a[int(k)]) / k)
+
+
+def min_cvar(x, tail: float = 0.05) -> np.ndarray:
+    """The long-only weights whose worst `tail` of the scenarios `x` [S x N] loses least (Rockafellar & Uryasev 2000)."""
+    s, n = x.shape
+    size = np.abs(x).mean()
+    got = linprog(np.r_[np.zeros(n), 1, np.full(s, 1 / (tail * s))], sparse.hstack([-x / size, -np.ones((s, 1)), -sparse.eye(s)]).tocsr(), np.zeros(s),
+                  [np.r_[np.ones(n), np.zeros(s + 1)]], [1], [(0, None)] * n + [(None, None)] + [(0, None)] * s, method="highs")
+    return np.maximum(got.x[:n], 0)
+
+
+def min_cdar(r, tail: float = 0.05) -> np.ndarray:
+    """The long-only weights whose deepest `tail` of the drawdowns over the days `r` is smallest on average (Chekhlov, Uryasev &
+    Zabarankin 2005; returns added up, not compounded)."""
+    s, n = r.shape
+    c, one, none = np.cumsum(r, axis=0) / np.abs(r).mean(), sparse.eye(s), sparse.csr_matrix((s, s))
+    back = sparse.diags([np.ones(s - 1)], [-1], shape=(s, s))
+    zero = np.zeros((s, 1))
+    a = sparse.vstack([sparse.hstack([-c, -zero - 1, one, -one]),  # peak - wealth - alpha <= over
+                       sparse.hstack([c, zero, -one, none]),  # wealth <= peak
+                       sparse.hstack([np.zeros((s, n)), zero, back - one, none])]).tocsr()  # the peak never falls, and starts at 0
+    got = linprog(np.r_[np.zeros(n), 1, np.zeros(s), np.full(s, 1 / (tail * s))], a, np.zeros(3 * s),
+                  [np.r_[np.ones(n), np.zeros(2 * s + 1)]], [1], [(0, None)] * n + [(None, None)] + [(0, None)] * (2 * s), method="highs")
+    return np.maximum(got.x[:n], 0)
+
+
+def kinds_cvar(w: Window) -> np.ndarray:
+    out = np.zeros(len(w.kind))
+    for k in dict.fromkeys(w.kind):
+        i = np.flatnonzero(w.kind == k)
+        v = min_cvar(w.weeks[:, i])
+        out[i] = v / max(cvar(w.weeks[:, i] @ v), 1e-6)
+    return out
+
+
 PLAIN = {"1/N": lambda w: _equal(w.corr), "kinds 1/N": lambda w: _inside(w, _equal, _equal), "ivol": lambda w: _ivol(w.cov()),
          "kinds ivol": lambda w: _inside(w, _ivol, _ivol)}
 SHARES = (0.0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0)
@@ -193,8 +265,11 @@ RULES = {"vt4": lambda w: _inside(w, lambda c: ivp(c ** 2), _ivol),  # 1 / varia
          "minvar": lambda w: min_variance_long(w.cov(_toward_mean(w.corr))),
          "kinds_minvar": lambda w: _inside(w, min_variance_long, _ivol),
          "maxdiv": max_diversification, "hrp": lambda w: hrp(w.cov())[0], "nco": lambda w: nco(w.cov(), w.kind),
-         "markowitz": markowitz, "epo0": epo(0.0), "epo50": epo(0.5), "epo75": epo(0.75)}
-TRIALS = (*RULES, "epo_past")
+         "markowitz": markowitz, "epo0": epo(0.0), "epo50": epo(0.5), "epo75": epo(0.75),
+         "cvar": lambda w: min_cvar(w.weeks), "kinds_cvar": kinds_cvar, "cdar": lambda w: min_cdar(w.r),
+         "cvar_state": lambda w: min_cvar(w.alike().weeks), "minvar_state": lambda w: RULES["minvar"](w.alike())}
+TRIALS = (*RULES, "epo_past", "brake")
+BUDGET, LEAST = 0.15, 0.25  # brake: the fall from the year's peak at which the book is smallest, and that size
 FIRST_CHOICE = 15 * YEAR  # epo_past: years of its own record before it chooses; half-way until then
 
 
@@ -228,6 +303,11 @@ def bench(m, g: Grid, book: str, kinds, start: int, look: int = LOOK, names=None
                          for t in rows]).argmax(axis=1)
         w = np.array([tried[SHARES[p]][0][k] for k, p in enumerate(pick)])
         out["epo_past"] = {**trade(m, g, rows, w), "weights": w, "rows": rows, "share": np.array(SHARES)[pick]}
+    if names is None or "brake" in names:
+        rows, w = decide(m, g, side, PLAIN["kinds ivol"], start, look)
+        c = np.cumsum(net(trade(m, g, rows, w)))
+        w = w * np.array([np.clip(1 - (c[max(t - look, 0):t + 1].max() - c[t]) / BUDGET, LEAST, 1) for t in rows])[:, None]
+        out["brake"] = {**trade(m, g, rows, w), "weights": w, "rows": rows}
     return out
 
 

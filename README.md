@@ -1080,12 +1080,12 @@ python -m pradolab.xs.learned.combos.world train --root E:\tgdata --coins PANEL.
 - **All markets since 1926** (stocks, bonds, currencies, gold, coins): the best of 150 models makes 0.63, twelve months of trend 0.71. A model per kind of
   market gains 0.03 +/- 0.01 over one for all (p 0.24 after Holm).
 
-### Splitting the risk over all markets (`pradolab/xs/portfolio.py`, TG-77)
+### Splitting the risk over all markets (`pradolab/xs/portfolio.py`, TG-77, TG-82)
 
 Which rule should divide capital between stocks, Treasuries, currencies, gold and coins? Two books give the direction (`hold`: long what pays
-a premium; `trend`: the sign of the last twelve months) and 17 rules only divide the risk: four plain ones and 13 from the literature, from
-equal risk contribution and HRP to "enhanced" optimisation (EPO). One setting each, monthly, traded at the next close, after costs, every
-book at 10% volatility. The list and the pass rule were written on the card before the first run.
+a premium; `trend`: the sign of the last twelve months) and 23 rules only divide the risk: four plain ones and 19 from the literature, from
+equal risk contribution and HRP to "enhanced" optimisation (EPO), least tail loss (CVaR), least drawdown (CDaR) and two that look at the regime. One setting each, monthly, traded at the next close, after costs, every
+book at 10% volatility. The list and the pass rule were written on the cards before their first run.
 
 ```bash
 python -m pradolab.xs.portfolio --root E:\tgdata --coins E:\tgdata\xs\panel-2020-01-01-2026-12-15-top50-map1.npz
@@ -1093,11 +1093,17 @@ python -m pradolab.xs.portfolio --root E:\tgdata --coins E:\tgdata\xs\panel-2020
 
 **No rule passed.** Stocks, bonds and currencies, June 1962 to October 2026, Sharpe ratio after costs:
 
-| book | best plain rule | best of the 13 | p, counting all 13 |
+| book | best plain rule | best of the 19 | p, counting all 19 |
 |---|---|---|---|
-| hold | 0.59 (inverse volatility) | 0.77 (Markowitz on the last year's mean) | .21 |
-| trend | 0.78 (equal risk per kind) | 0.97 (the same) | .19 |
+| hold | 0.59 (inverse volatility) | 0.77 (Markowitz on the last year's mean) | .23 |
+| trend | 0.78 (equal risk per kind) | 0.97 (the same) | .26 |
 
+- `brake` came closest: the book with equal risk per kind, made smaller the further it is below its peak of the last year. Held: 0.74 against 0.59,
+  a shallower worst fall (-38% against -53%) and every other condition met, but p is .18. In the trend book it loses (0.71 against 0.78).
+- Least CVaR and least CDaR are no better than inverse volatility (0.57 and 0.59 held): long only, they end up in short bonds at the borrowing limit.
+  Estimating them on past days like today (US stocks calm or not, moving with bonds or not) changes nothing (0.56; minimum variance 0.55 for 0.54).
+- US stocks and Treasuries since 2008, against the abstract of a 2026 preprint on 11 ETFs: 60/40 0.63 (0.62 there) and HRP 0.33 (0.37) agree,
+  CVaR 0.33 (0.57) and equal risk contribution 0.82 (0.50) do not.
 - Correlations without shrinkage and with shorts (`epo0`) ruin both books: 0.11 and 0.05.
 - Gold and coins have data since 2020 only. That table is printed, but six years cannot decide anything.
 - Checks: US stocks sized by last month's variance make 0.42 -> 0.52 (published 0.51). A 60/40 mix cut to 7% volatility over 11 days makes

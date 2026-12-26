@@ -41,9 +41,41 @@ def test_rules_agree_where_theory_says_so():
     assert risk[0] == pytest.approx(risk[1])
     d = pf.max_diversification(w)
     ratio = lambda v: (v @ w.vol) / math.sqrt(v @ cov @ v)  # noqa: E731
-    assert all(ratio(d) >= ratio(fn(w)) - 1e-9 for n, fn in {**pf.PLAIN, **pf.RULES}.items() if not n.startswith("epo"))
+    assert all(ratio(d) >= ratio(fn(w)) - 1e-9 for n, fn in {**pf.PLAIN, **pf.RULES}.items() if not n.startswith("epo") and not n.endswith("_state"))
     x, mu = pf.markowitz(w), w.r.mean(axis=0)
     assert (x >= 0).all() and all((x @ mu) / math.sqrt(x @ cov @ x) >= (v @ mu) / math.sqrt(v @ cov @ v) - 1e-9 for v in np.eye(5))
+
+
+def test_least_tail_loss_and_least_drawdown():
+    w = window(3, 4, ("a", "a", "b"))
+    fall = lambda v: pf.cvar(np.cumsum(w.r @ v) - np.maximum.accumulate(np.r_[0, np.cumsum(w.r @ v)])[1:])  # noqa: E731
+    for v, loss in ((pf.min_cvar(w.weeks), lambda v: pf.cvar(w.weeks @ v)), (pf.min_cdar(w.r), fall)):
+        assert v.sum() == pytest.approx(1) and (v >= 0).all()
+        others = np.random.default_rng(0).dirichlet(np.ones(3), 3000)
+        near = np.maximum(v + np.random.default_rng(1).normal(0, 0.01, (300, 3)), 0)
+        assert loss(v) <= min(map(loss, [*others, *(near / near.sum(axis=1, keepdims=True))])) + 1e-9
+    assert pf.cvar(np.r_[-10, -5, np.zeros(28)]) == pytest.approx((10 + 0.5 * 5) / 1.5)  # 5% of 30 days: one and a half
+
+
+def test_states_and_the_days_that_followed_them():
+    m = world()
+    g = pf.grid(m)
+    state = g.state
+    assert (state[:pf.FAST] == -1).all() and set(state[pf.FAST:]) <= {0, 1, 2, 3}
+    side, seen = pf.sides(m, g, "hold"), []
+    rows, _ = pf.decide(m, g, side, lambda w: seen.append((w.r, w.alike().r)) or np.ones(len(w.kind)))
+    t, (last, alike) = rows[-1], seen[-1]
+    on, days = side[t] != 0, [k + 1 for k in range(t) if state[k] == state[t]]
+    days = [k for k in days if np.isfinite(g.x[k, on]).all()][-252:]
+    assert np.allclose(alike, g.x[days][:, on] if len(days) >= 126 else last)
+    assert any(a.shape != b.shape or not np.allclose(a, b) for a, b in seen)
+
+
+def test_the_brake_only_makes_the_book_smaller():
+    m = world(900, 2)
+    runs = pf.bench(m, pf.grid(m), "hold", ("stocks", "bonds"), 252, names=("kinds ivol", "brake"))
+    ratio = np.abs(runs["brake"]["weights"]).sum(axis=1) / np.abs(runs["kinds ivol"]["weights"]).sum(axis=1)
+    assert ratio.min() >= pf.LEAST and ratio.max() <= 1 and ratio.min() < 0.95 and ratio[0] == 1
 
 
 def test_trading_by_hand():
@@ -89,7 +121,7 @@ def test_a_delisted_market_leaves_the_book():
 def test_the_table_judges_against_the_best_plain_rule():
     m = world(720, 3)
     rows = pf.judge(m, pf.grid(m), "trend", ("stocks", "bonds", "currencies"), 252)
-    assert len(rows) == 17 and sum(v["best_plain"] for v in rows) == 1
+    assert len(rows) == 23 and sum(v["best_plain"] for v in rows) == 1
     best = next(v for v in rows if v["best_plain"])
     assert best["ahead"] == [0, 0, 0, 0] and best["sharpe"] == max(v["sharpe"] for v in rows if "p" not in v)
     assert not any(v.get("passed") for v in rows)
