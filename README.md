@@ -1048,6 +1048,38 @@ python -m pradolab.xs.turning --root E:\tgdata --coins E:\tgdata\xs\panel-2020-0
   `forward` 0.32 and 0.28, `highrate` 0.165 and 0.144 (monthly). Not matched: `shu_ml` on stocks (0.79 and 0.63), `jump_cv` changes sides
   more often than published, `explosive` finds bitcoin's 2020 start three days late.
 
+### A model per coin, per sector, per market; and how much for each sector (`learned/combos/scope.py`, `sizing.py`, `world.py`, TG-81)
+
+464 trials and 340 controls, all listed before the first run (settings and pass rules at the top of each module).
+
+```bash
+python -m pradolab.xs combos --root E:\tgdata --only scope --device cuda --out RUN      # also scope_controls, sizing, sizing_controls
+python -m pradolab.xs.learned.combos.scope RUN CONTROLS                                 # the comparison; the same for sizing
+python -m pradolab.xs.learned.combos.world train --root E:\tgdata --coins PANEL.npz --out RUN --device cuda
+```
+
+- **Nothing passes.** Counted with all trials on coins so far (5,511), the best one is still `ml_sector` ridge at 1.42: SPA 50%, Reality
+  Check 23%, Deflated Sharpe 29%, PBO 42%.
+- **A model of its own does not pay for the data it loses.** Change of the yearly Sharpe against one model for all coins, 24 daily cases each:
+
+  | who shares a model | real groups | p | groups that mean nothing (4 of the cases) | real, same cases |
+  |---|---|---|---|---|
+  | all coins, corrected per group that moves together | +0.04 +/- 0.05 | 0.45 | -0.07 | +0.00 |
+  | the coins that move together (10 groups) | +0.02 +/- 0.08 | 0.84 | -0.16 | -0.21 |
+  | all coins, corrected per sector | -0.04 +/- 0.08 | 0.64 | -0.18 | -0.10 |
+  | all coins, corrected per coin | -0.05 +/- 0.04 | 0.18 | +0.03 | -0.05 |
+  | every coin alone | -0.09 +/- 0.07 | 0.18 | -0.03 | -0.06 |
+  | every sector alone | -0.16 +/- 0.12 | 0.20 | -0.41 | -0.35 |
+
+  Trees suffer more than the linear twin: a boosted model per sector costs 0.23, a linear one 0.09. Hourly models per coin: -0.06 +/- 0.08.
+- The best trial is a linear model per group of coins that move together, all inputs, ranking for 7 days: 1.31, 1.15 at double costs. It is the
+  second best of 5,511, with a Deflated Sharpe of 22%: what the best of many looks like.
+- **How much for each sector:** nothing beats equal risk with a p-value under 5% after counting the 21 ways. Forecasting the volatility of each
+  sector helps a little (linear, a week ahead: +0.11 +/- 0.05, p 0.04 alone, 0.88 after Holm; XGBoost +0.03 to +0.07). Forecasting which sector will do
+  better does not (-0.16 to +0.08), and dropping the sectors that lost last month costs 0.20.
+- **All markets since 1926** (stocks, bonds, currencies, gold, coins): the best of 150 models makes 0.63, twelve months of trend 0.71. A model per kind of
+  market gains 0.03 +/- 0.01 over one for all (p 0.24 after Holm).
+
 ### Splitting the risk over all markets (`pradolab/xs/portfolio.py`, TG-77)
 
 Which rule should divide capital between stocks, Treasuries, currencies, gold and coins? Two books give the direction (`hold`: long what pays
