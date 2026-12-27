@@ -53,6 +53,7 @@ from ..ml.features import features, feature_names
 from ..ml.labels import triple_barrier
 from ..ml.weights import uniqueness
 from ..record import metrics
+from ..record.backfill import background
 from ..record.futures import load_funding
 from ..record.store import atomic_write
 from . import dollar, lab, sectors
@@ -715,6 +716,7 @@ def main():
     a.add_argument("--symbols")
     a = a.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(name)s: %(message)s")
+    background()
     os.makedirs(a.out, exist_ok=True)
     world = World(a.root, a.symbols.split(",") if a.symbols else None)
     log.info("%d instruments, %d of them not coins", len(world.names), (~world.coin).sum())

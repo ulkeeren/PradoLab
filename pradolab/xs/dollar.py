@@ -127,10 +127,14 @@ class Builder:
                   "usd": usd, "buy": np.where(c["is_sell"], 0.0, usd), "n": np.ones(len(usd), np.int64), "n_buy": (~c["is_sell"]).astype(np.int64)}
         self.parts.append((bar[cuts], join(trades, cuts)))
         self.done = filled[-1]
+        if len(self.parts) > 24:  # an array of a few numbers is mostly overhead: gigabytes with 800 symbols
+            self.parts = [self.pieces()]
+
+    def pieces(self) -> tuple[np.ndarray, dict]:
+        return np.concatenate([b for b, _ in self.parts]), {c: np.concatenate([p[c] for _, p in self.parts]) for c in FIELDS}
 
     def bars(self) -> dict:
-        number = np.concatenate([b for b, _ in self.parts])
-        x = {c: np.concatenate([p[c] for _, p in self.parts]) for c in FIELDS}
+        number, x = self.pieces()
         return join(x, np.flatnonzero(np.r_[True, number[1:] != number[:-1]]))
 
 
