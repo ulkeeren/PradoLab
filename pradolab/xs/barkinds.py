@@ -5,13 +5,16 @@
     needs: python -m pradolab.xs.dollar build --root E:\\tgdata --folder fine
 
 The model is `direction` of xs/sampled.py: XGBoost for all instruments together, all inputs, triple-barrier labels, a refit every
-91 days, 7 bps a side. All bars are put together from the same fine bars, 1,000 a day. Fixed before the first run, 17 trials:
-- kinds: dollar, hourly and the eight of `dollar.INFORMED`, each about 25 bars a day, labels over 25 bars, every instrument.
+91 days, 7 bps a side. All bars are put together from the same fine bars, 1,000 a day. Fixed before the first run, 19 trials:
+- kinds: dollar, hourly and the ten of `dollar.INFORMED`, each about 25 bars a day, labels over 25 bars, every instrument.
 - sizes: dollar bars, 25, 100, 200 and 500 a day. Once with labels over 25 bars, so that smaller bars also mean a shorter bet; once
   with labels over one day, so that only the sampling differs. On the COINS and OTHERS with the most traded dollars: 500 bars a day
   of all instruments are more than this computer can hold. Smaller bars also get the long windows of the 25 (sampled.inputs).
 How to read it: the main measure is the daily return after costs against the 25 dollar bars of the same study, day by day. An AUC
-compares only labels over the same time. The 40 are today's largest: levels flatter, differences between two sizes hardly.
+compares only labels over the same time. Smaller bars trade more, and 7 bps is too little for thin markets: the same table once more
+at 10, 15 and 20 bps, and the cost at which nothing is left (nets.npz has the returns before and after costs). Papers in which range
+and CUSUM bars win leave out slippage or funding, or fill an order at the price that gave the signal; here it is filled at the next
+fine bar's close and pays funding. The 40 are today's largest: levels flatter, differences between two sizes hardly.
 A trial that is in trials.json is not run again.
 """
 import argparse

@@ -30,22 +30,32 @@ def fine(seed: int, days: int, lean: float = 0.1) -> dict:
             "close": close, "usd": usd, "buy": usd * part, "n": trades, "n_buy": r.binomial(trades, part)}
 
 
-def by_hand(x: dict, kind: str) -> list[int]:
-    """The last fine bar of each bar: the rules of dollar.informed once more, one fine bar after the other."""
+def by_hand(x: dict, kind: str, first=None) -> list[int]:
+    """The last fine bar of each bar: the rules of dollar.informed once more, one fine bar after the other. `first`: the bars of the first cut."""
     unit, _, rule = kind.partition("_")
-    whole = {"tick": x["n"], "volume": x["usd"] / x["close"], "dollar": x["usd"]}[unit].astype(float)
-    buy = {"tick": x["n_buy"], "volume": x["buy"] / x["close"], "dollar": x["buy"]}[unit].astype(float)
+    move = np.log(x["close"] / np.r_[x["open"][0], x["close"][:-1]])
+    whole = {"tick": x["n"], "volume": x["usd"] / x["close"], "dollar": x["usd"], "price": 0 * move}[unit].astype(float)
+    buy = {"tick": x["n_buy"], "volume": x["buy"] / x["close"], "dollar": x["buy"], "price": move / 2}[unit].astype(float)
     day, k = (x["t_close"] - D0) // DAY_MS, GRID // 25
     pieces = [(day[a + k - 1], whole[a:a + k].sum(), buy[a:a + k].sum()) for a in range(0, len(day) - k + 1, k)]
-    out, up, down, done = [], 0.0, 0.0, 0.0
+    out, up, down, done, way = [], 0.0, 0.0, 0.0, [0.0]
     for d in range(day[-1] + 1):
         if d < dollar.MIN_DAYS:
             continue
         before = range(max(d - dollar.DAYS, 0), d)
         w, b = (np.array([p[i] for p in pieces if p[0] in before]) for i in (1, 2))
         size = {"": sum(whole[day == e].sum() for e in before) / len(before) / 25, "imbalance": np.sqrt(np.mean((2 * b - w) ** 2)),
-                "run": np.mean(np.maximum(b, w - b))}[rule]
+                "run": np.mean(np.maximum(b, w - b))}["imbalance" if rule in ("range", "cusum") else rule]
+        counts = [] if first is None else [c for c in (sum(day[i] == e for i in first) for e in before) if c]
+        if len(counts) >= dollar.MIN_DAYS:
+            size *= np.mean(counts) / 25 if rule == "run" else np.sqrt(np.mean(counts) / 25)
         for i in np.flatnonzero(day == d):
+            if rule in ("range", "cusum"):  # the way since the last bar's close, each day in that day's steps
+                way.append(way[-1] + move[i] / size)
+                if (abs(way[-1]) if rule == "range" else max(way[-1] - min(way), max(way) - way[-1])) >= 1:
+                    out.append(i)
+                    way = [0.0]
+                continue
             if not rule:
                 was, done = done, done + whole[i] / size
                 close = int(done) > int(was)
@@ -62,6 +72,7 @@ def by_hand(x: dict, kind: str) -> list[int]:
 def test_other_bars_close_where_their_rule_says(kind):
     x = fine(1, 40)
     got, last = dollar.informed(x, kind, GRID), by_hand(x, kind)
+    last = by_hand(x, kind, last) if "_" in kind else last
     np.testing.assert_array_equal(got["t_close"], x["t_close"][last])
     assert got["usd"][1:] == pytest.approx([x["usd"][a + 1:b + 1].sum() for a, b in zip(last[:-1], last[1:])])
     assert 15 < len(last) / 35 < 35  # a random flow: about 25 a day

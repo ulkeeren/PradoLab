@@ -38,7 +38,7 @@ log = logging.getLogger("pradolab.dollar")
 HISTORY, TRADFI, LIVE = EXCHANGES = "binance_futures_hist", "binance_futures_hist_tradfi", "binance_futures"  # coins; the rest
 PER_DAY, DAYS, MIN_DAYS = 200, 30, 5
 GRIDS = {"dollar": PER_DAY, "fine": 1000}  # folder: its bars a day
-INFORMED = ("tick", "volume", *(f"{unit}_{rule}" for rule in ("imbalance", "run") for unit in ("tick", "volume", "dollar")))
+INFORMED = ("tick", "volume", *(f"{unit}_{rule}" for rule in ("imbalance", "run") for unit in ("tick", "volume", "dollar")), "price_range", "price_cusum")
 TWINS = ("BTCBUSD", "BTCUSDC", "ETHBUSD", "ETHUSDC")  # BTC and ETH once more
 COLUMNS = ("agg_id", "ts", "price", "qty", "is_sell")  # agg_id orders the trades of one millisecond
 SCHEMA = pa.schema([("symbol", pa.string()), ("t_open", pa.int64()), ("t_close", pa.int64()), ("open", pa.float64()),
@@ -66,47 +66,61 @@ def merge(bars: dict, k: int) -> dict:
     return join({c: v[:n] for c, v in bars.items()}, np.arange(0, n, k)) if n else {c: v[:0] for c, v in bars.items()}
 
 
+def closes(rule: str, flow, buy, sell) -> np.ndarray:
+    """The last fine bar of each bar; the flows come in thresholds."""
+    last, up, down = [], 0.0, 0.0
+    if rule == "run":
+        for i, (b, s) in enumerate(zip(buy.tolist(), sell.tolist())):
+            up, down = up + b, down + s
+            if up >= 1 or down >= 1:
+                last.append(i)
+                up = down = 0.0
+    else:
+        for i, f in enumerate(flow.tolist()):
+            up, down = (max(up + f, 0.0), min(down + f, 0.0)) if rule == "cusum" else (up + f, up + f)
+            if up >= 1 or down <= -1:
+                last.append(i)
+                up = down = 0.0
+    return np.array(last, int)
+
+
 def informed(x: dict, kind: str, grid: int, per_day: int = 25) -> dict:
     """The other bars of AFML ch. 2, closed at the end of a fine bar (`grid` of them a day), about `per_day` a day:
     - tick, volume: so many trades (Binance's aggregated ones), so many coins;
     - *_imbalance: |bought - sold| since the last bar reaches the usual imbalance of a 1/per_day of a day;
-    - *_run: the bought or the sold side alone reaches what the bigger side usually has in a 1/per_day of a day.
+    - *_run: the bought or the sold side alone reaches what the bigger side usually has in a 1/per_day of a day;
+    - price_range: the price is the usual move of a 1/per_day of a day away from the last bar's close;
+    - price_cusum: it has turned that far from its high or its low since then: the CUSUM filter (AFML 2.5).
     Usual: over the DAYS days before, known when the day starts. AFML's own threshold, E[T] |E[b v]|, goes to zero when buyers and
-    sellers balance; the root mean square is the distance a balanced flow covers in that time."""
+    sellers balance; the root mean square is the distance a balanced flow covers in that time. Real flows are no random walk (15 bars a
+    day instead of 25 in December 2026), so the bars are cut twice: the second time with a threshold corrected by the number of bars
+    a day the first gave over the DAYS days before."""
     unit, _, rule = kind.partition("_")
-    whole, buy = {"tick": (x["n"], x.get("n_buy")), "volume": (x["usd"] / x["close"], x["buy"] / x["close"]), "dollar": (x["usd"], x["buy"])}[unit]
+    whole, buy = {"tick": (x["n"], x.get("n_buy")), "volume": (x["usd"] / x["close"], x["buy"] / x["close"])}.get(unit, (x["usd"], x["buy"]))
     day = x["t_close"] // DAY_MS
     day = day - day[0]
     if rule:
+        flow = np.diff(np.log(x["close"]), prepend=np.log(x["open"][0])) if unit == "price" else 2.0 * buy - whole
         k = grid // per_day
         start = np.arange(0, len(day) - k + 1, k)
-        b, w = (np.add.reduceat(v[:len(start) * k], start) for v in (buy, whole)) if len(start) else (np.zeros(0),) * 2
-        value = (2.0 * b - w) ** 2 if rule == "imbalance" else np.maximum(b, w - b)
+        f, b, w = (np.add.reduceat(v[:len(start) * k], start) for v in (flow, buy, whole)) if len(start) else (np.zeros(0),) * 3
+        value = np.maximum(b, w - b) if rule == "run" else f ** 2
         days = day[start + k - 1]
         size = usual(np.bincount(days, value, day[-1] + 1)) / usual(np.bincount(days, minlength=day[-1] + 1))
-        size = np.sqrt(size) if rule == "imbalance" else size
+        size = size if rule == "run" else np.sqrt(size)
     else:
         size = usual(np.bincount(day, whole)) / per_day
-    size = size[day]
-    ok = size > 0  # not NaN
-    x, whole, buy, size = {c: v[ok] for c, v in x.items()}, whole[ok], None if buy is None else buy[ok], size[ok]
-    if not rule:
-        last = np.flatnonzero(np.diff(np.floor(np.cumsum(whole / size)), prepend=0) > 0)
+    ok = size[day] > 0  # not NaN
+    x, day, whole = {c: v[ok] for c, v in x.items()}, day[ok], whole[ok]
+    if rule:
+        flow, buy = flow[ok], buy[ok]
+        for _ in range(2):
+            s = size[day]
+            last = closes(rule, flow / s, buy / s, (whole - buy) / s)
+            seen = usual(np.bincount(day[last], minlength=len(size))) / per_day
+            size = size * np.where(seen > 0, seen, 1.0) ** (1.0 if rule == "run" else 0.5)  # a walk twice as far takes four times as long
     else:
-        last, up, down = [], 0.0, 0.0
-        if rule == "run":
-            for i, (b, s) in enumerate(zip((buy / size).tolist(), ((whole - buy) / size).tolist())):
-                up, down = up + b, down + s
-                if up >= 1 or down >= 1:
-                    last.append(i)
-                    up = down = 0.0
-        else:
-            for i, b in enumerate(((2.0 * buy - whole) / size).tolist()):
-                up += b
-                if up >= 1 or up <= -1:
-                    last.append(i)
-                    up = 0.0
-        last = np.array(last, int)
+        last = np.flatnonzero(np.diff(np.floor(np.cumsum(whole / size[day])), prepend=0) > 0)
     if not len(last):
         return {c: v[:0] for c, v in x.items()}
     return join({c: v[:last[-1] + 1] for c, v in x.items()}, np.r_[0, last[:-1] + 1])  # what is left at the end is no bar
