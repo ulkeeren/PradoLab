@@ -61,6 +61,9 @@ from decimal import ROUND_DOWN, ROUND_UP
 from logging.handlers import RotatingFileHandler
 from urllib.parse import quote
 
+if __name__ == "__main__":  # numpy reserves 28 MB for each thread; the children that compute get their own setting
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq

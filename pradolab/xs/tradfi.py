@@ -65,6 +65,9 @@ from logging.handlers import RotatingFileHandler
 from types import SimpleNamespace
 from urllib.parse import quote
 
+if __name__ == "__main__":  # numpy reserves 28 MB for each thread; the children that compute get their own setting
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import numpy as np
 
 from ..backtest.strategies import STRATEGIES
@@ -440,7 +443,7 @@ def decide(root, now: int, w: World | None = None, coin: float | None = None, na
     said, ruled, failed, took = {}, {}, {}, {}
     wanted = [p.market for p in w.picks]
     for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ.setdefault(k, "2")  # for the processes below
+        os.environ[k] = "2"  # for the processes below
     with ProcessPoolExecutor(jobs) as pool:
         for name, job in [(k, pool.submit(_work, w.m, k, wanted, folder)) for k in names or methods()]:
             try:
