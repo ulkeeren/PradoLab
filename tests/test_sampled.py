@@ -185,3 +185,16 @@ def test_a_call_on_a_family_is_traded_in_its_members(tmp_path, monkeypatch):
         assert b["fees"][k].sum() == pytest.approx(2 * B.PER_SIDE)  # so it pays for one way in and one way out
         assert (z[-1] < D0 + 253 * DAY_MS) == (w.names[j] == "C02USDT")
         assert t[0] > group.at[(side > 0) & group.ok & (group.at >= B.FIRST)][0]
+
+
+def test_the_table_for_colab_holds_the_labelled_rows(tmp_path, monkeypatch):
+    from research import colab_trial
+    w, _ = world(tmp_path, monkeypatch, days=120)
+    monkeypatch.setattr(colab_trial, "START", "2023-01")
+    colab_trial.main(str(tmp_path), str(tmp_path / "out" / "t.parquet"))
+    t, rows = pq.read_table(tmp_path / "out" / "t.parquet"), B.Rows(w, "dollar")
+    assert len(t) == rows.ok.sum() and (t["end"].to_numpy() > t["at"].to_numpy()).all() and set(t["up"].to_pylist()) == {0, 1}
+    for s in ("BTCUSDT", "XAUUSDT"):
+        mine, k = np.array(t["symbol"].to_pylist()) == s, np.flatnonzero(rows.ok & (rows.j == w.names.index(s)))
+        assert (t["at"].to_numpy()[mine] == rows.at[k]).all()
+        assert np.array_equal(t["ret_5"].to_numpy()[mine], rows.X[k, rows.names.index("ret_5")], equal_nan=True)
