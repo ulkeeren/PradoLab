@@ -17,10 +17,14 @@ from datetime import date, timedelta
 from pradolab.record.futures import request_json
 
 JOURNALS = {
-    "1467-9965": "Mathematical Finance", "1469-7696": "Quantitative Finance", "1945-497X": "SIAM J. Financial Mathematics",  # named by the user
-    "1432-1122": "Finance and Stochastics", "2199-4730": "Financial Innovation", "1862-9660": "Mathematics and Financial Economics",  # Springer
-    "2524-6186": "Digital Finance", "1479-179X": "J. Asset Management", "1572-9974": "Computational Economics",
-    "1479-8417": "J. Financial Econometrics", "0169-2070": "Int. J. Forecasting", "2640-3943": "J. Financial Data Science"}
+    "1467-9965": "Mathematical Finance", "1469-7696": "Quantitative Finance", "1945-497X": "SIAM J. Financial Mathematics",  # named by the user; the last two are not Q1
+    # Q1 in finance, economics or operations research by SJR 2025
+    "1432-1122": "Finance and Stochastics", "2199-4730": "Financial Innovation", "1479-8417": "J. Financial Econometrics", "0169-2070": "Int. J. Forecasting",
+    # as well; many thousand papers each: `seen` was set to 27 December 2026 in the file, so only newer ones are fetched
+    "0022-1082": "J. of Finance", "0304-405X": "J. of Financial Economics", "0893-9454": "Review of Financial Studies", "1572-3097": "Review of Finance",
+    "0022-1090": "J. of Financial and Quantitative Analysis", "0025-1909": "Management Science", "0735-0015": "J. of Business & Economic Statistics",
+    "0304-4076": "J. of Econometrics", "0378-4266": "J. of Banking & Finance", "0927-5398": "J. of Empirical Finance", "1386-4181": "J. of Financial Markets",
+    "1057-5219": "Int. Review of Financial Analysis", "0377-2217": "European J. of Operational Research", "0957-4174": "Expert Systems with Applications"}
 TOPICS = {
     "regimes": r"regime|markov.switch|hidden markov|jump model|change.?point|structural break|bull and bear",
     "labels": r"meta.?label|triple.?barrier|label(l)?ing",
@@ -32,6 +36,7 @@ TOPICS = {
     "signals": r"momentum|trend.follow|mean.rever|pairs trading|statistical arbitrage|cross.section|carry trade|technical (analysis|trading)|return predictab",
     "microstructure": r"order (book|flow|imbalance)|market impact|price impact|optimal execution|transaction cost|slippage|market making|liquidity provision",
     "crypto": r"bitcoin|crypto|perpetual|funding rate",
+    "options": r"option (return|pric|trad|market|strateg)|(index|equity|stock|bitcoin|crypto\w*) options|implied volatilit|variance risk premi|delta.hedg|straddle",
 }
 FIELDS = "DOI,title,abstract,author,published,is-referenced-by-count,license,type"
 
@@ -99,7 +104,7 @@ def main():
     if a.top is None:
         new = update(a.out)
     with open(a.out, encoding="utf-8") as f:
-        papers = json.load(f)["papers"]
+        papers = {d: p for d, p in json.load(f)["papers"].items() if p["journal"] in JOURNALS.values()}  # some are no longer followed
     if a.top is None:
         ours = [d for d in new if topics(papers[d])]
         print(f"{len(papers)} papers known, {len(new)} new, {len(ours)} of them on our topics")

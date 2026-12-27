@@ -43,5 +43,6 @@ def test_a_paper_is_plain_text_with_its_topics():
     p = J.paper(item("d", "Triple-barrier labelling", "<jats:p>Trading costs &amp; a <i>hidden Markov</i>\n model</jats:p>", 4, 2025, "https://creativecommons.org/licenses/by/4.0/"), "X")
     assert p["abstract"] == "Trading costs & a hidden Markov model" and p["open"] and p["date"] == "2025-03" and p["authors"] == "Ang, A Lab"
     assert J.topics(p) == ["regimes", "labels"]
+    assert J.topics(J.paper(item("d", "Expected Option Returns"), "X")) == ["options"] and not J.topics(J.paper(item("d", "The option to wait in shipping"), "X"))
     assert J.a_year(p, date(2026, 12, 27)) == pytest.approx(2.0)
     assert J.paper({"DOI": "d"}, "X")["title"] == "" and J.a_year(J.paper({"DOI": "d"}, "X"), date(2026, 1, 1)) == 0
