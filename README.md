@@ -1578,7 +1578,28 @@ python -m pradolab.xs.tradfi   run --root E:\tgdata                   # stocks, 
   34 methods on 18 markets, and of the intraday signals eight days with 144 orders and all books. The only difference: one or two
   of 18 coins in `hourly_rank`, where equal funding rates tie.
 - **Read the table with its size in mind.** The best of a thousand accounts looks good without any edge.
-- shortcut: CPI and payrolls after December 2026 are not in the calendar until BLS can be read (it needs a key), so those rules wait.
+
+### Training that never stops (`pradolab/xs/trainer.py`, TG-84)
+
+The live models are refitted by their own runners: the daily ones every 91 days, the daily combinations every 182, hourly models and session opens every 91, the
+release models every 12 releases, the other markets each January. `trainer` adds a second set beside the daily ones and compares the two.
+
+```bash
+powershell -File scripts\install_train.ps1 -Python <ml-venv>\Scripts\pythonw.exe    # the task 'PradoLab Train', from a worktree of its own
+python -m pradolab.xs.trainer status --root E:\tgdata                               # jobs, next refits, challengers against champions
+```
+
+- **Challengers:** the same 115 daily signals, data and settings, refitted every 28 days. They decide each day beside the live models (the champions) into
+  `ROOT/train/decisions` and trade no account. `score.npz` holds what both would have earned after costs.
+- **No model replaces a live one by itself.** Every 180 days a family of signals is proposed if its weekly gain has t > 3, both halves are above zero and it
+  survives double costs; then a person decides. The first look can only find a very large gain (a Sharpe ratio about 1.8 higher).
+- **When:** one job at a time at idle priority, never from 02:50 to 04:20 Istanbul time (the live decisions need the memory) nor half an hour around a US release,
+  only with 3 GB of RAM and 4 GB of commit free, and ended when commit falls below 1 GB. Finished models are files, so a stopped job goes on where it was.
+- **Only planned trials.** A job is a line of `JOBS` in committed code, and its trials are counted in `ROOT/train/ledger.jsonl` before they run. Searching every night
+  until something looks good would only find luck. shortcut: `joint` does not read the ledger; name the run folder (`ROOT/train/refit`) to count its trials.
+- **Refitting more often does not measurably help.** Eight XGBoost cases, 2021 to 2026, plan frozen first: against every 182 days, the Sharpe ratio changes by
+  -0.06 at 91 days, +0.05 at 28 and +0.07 at 7, each with an error of 0.13 to 0.17 (p .67 to .74). Only a difference of about 0.45 would have shown. The
+  pace of 28 days is therefore no improvement but the thing being tested.
 
 ### US stocks and other markets (TG-56)
 
