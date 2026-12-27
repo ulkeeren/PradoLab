@@ -319,6 +319,18 @@ beside the trade recorder, writes a Parquet file every five minutes under `<root
 20 GB is free. Until 2026-12-27 it was a Python program; the files are the same. Ten minutes of listening gave about 0.25 GB a day; every change of the best bid and ask would be 1.7 GB and
 every change of every level 3.1 GB a day.
 
+### Options (`gofeed/options.go`, TG-99)
+
+```powershell
+cd gofeed; go build -o tgoptions.exe .            # once, and after a change
+.\tgoptions.exe options --root E:\tgdata          # runs until stopped; as a service: scripts\install_options.ps1
+```
+
+Bid, ask, mark price, implied volatility, Greeks, index price and the day's trades of every option on Binance (1,568 on
+2026-12-27), every five minutes since 2026-12-27 19:40 (Istanbul). Binance's own free history has only an hourly summary of May to October 2023, so
+what is not recorded is gone. One Parquet file per snapshot under `<root>/options/`, 90 KB each, 9 GB a year; the log says how
+many of the day's 288 snapshots are there. Fill at bid and ask, never at the mark price: outside BTC and ETH the spread is up to a quarter of the price.
+
 ### Open interest and long/short ratios (`pradolab/record/metrics.py`, TG-62)
 
 ```powershell
