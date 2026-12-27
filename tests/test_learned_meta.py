@@ -88,7 +88,9 @@ def test_the_chance_is_a_share_of_the_money_not_of_the_bets():
 @pytest.mark.parametrize("model", [meta.boosted, meta.logistic])
 def test_both_models_take_a_bet_that_usually_loses_if_it_pays(model):
     X, y = wins_seldom_but_big()
-    good, bad = model(X, y, None)(np.array([[1, 0], [0, 0]], np.float32))
+    noise, says = np.random.default_rng(1).normal(size=500), model(X, y, None)
+    # the mean over the noise: at one point of it the trees are .05 off, and by how much depends on the seed and the number of threads
+    good, bad = (says(np.column_stack([np.full(500, k), noise]).astype(np.float32)).mean() for k in (1, 0))
     assert good == pytest.approx(1.2 / 1.8, abs=0.06) and bad == pytest.approx(0.3 / 1.2, abs=0.06)
 
 
