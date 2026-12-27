@@ -56,6 +56,8 @@ class Desk:
                 return {}  # accepted here, refused by the exchange a moment later
             self.sent.append(body)
             return {}
+        if path == "/accounts":
+            return []
         if method == "GET":
             own = [b for b in self.sent if b["account"] == unquote(path[len("/accounts/"):]) and "type" in b]
             return {"equity": 10_000.0, "orders": [{"id": b["id"], "status": "armed"} for b in own if b["type"] != "MARKET"],

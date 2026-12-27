@@ -181,13 +181,20 @@ class Desk:
             raise RuntimeError(f"{method} {path}: {e.code} {e.read().decode(errors='replace')[:300]}") from None
 
 
+def describe(desk: Desk, abouts: dict[str, dict]):
+    """PUT the accounts of {name: description} that desk does not have, or describes otherwise. Each PUT waits a second for the
+    disk, so repeating all of them would send the decisions minutes late."""
+    known = {a["name"]: a for a in desk.call("GET", "/accounts")}
+    for name, about in abouts.items():
+        if {k: known.get(name, {}).get(k) for k in about} != json.loads(json.dumps(about)):
+            desk.call("PUT", "/accounts/" + quote(name, safe=""), about)
+
+
 def register(desk: Desk, sigs):
-    """Create the accounts that do not exist yet; for the others this only repeats their description."""
-    for s in sigs:
-        for account, regime in s.accounts().items():
-            desk.call("PUT", "/accounts/" + quote(account, safe=""), {
-                "group": s.group, "strategy": s.strategy, "params": s.params, "model": s.model, "regime": regime, "market": "crypto",
-                "every": s.every, "leverage": LEVERAGE})
+    """Create the accounts that do not exist yet, and correct the descriptions that changed."""
+    describe(desk, {account: {"group": s.group, "strategy": s.strategy, "params": s.params, "model": s.model, "regime": regime,
+                              "market": "crypto", "every": s.every, "leverage": LEVERAGE}
+                    for s in sigs for account, regime in s.accounts().items()})
 
 
 def batch(z, known: dict[str, dict], regimes: dict[str, str | None]) -> list[dict]:

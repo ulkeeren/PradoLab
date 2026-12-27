@@ -75,7 +75,7 @@ from ..record.store import atomic_write
 from . import markets, signals, turning, turns
 from . import sectors as sec
 from .classics import indicators, popular
-from .deskrun import BATCH, DESK, Desk, _date, lock, path_of
+from .deskrun import BATCH, DESK, Desk, _date, describe, lock, path_of
 from .panel import DAY_MS, DailyPanel
 from .turning import alarms, learned
 
@@ -488,8 +488,7 @@ def send(desk: Desk, path: str, coins: bool) -> dict[str, int]:
     with open(path, encoding="utf-8") as f:
         z = json.load(f)
     todo = {k: v for k, v in z["accounts"].items() if k.startswith("coins:") == coins}
-    for name, a in todo.items():
-        desk.call("PUT", "/accounts/" + quote(name, safe=""), a["about"])
+    describe(desk, {name: a["about"] for name, a in todo.items()})
     rows = [{"account": k, "id": _date(z["day"]), "decided_ms": z["day"], "weights": a["weights"], "state": a["state"], "active": a["active"]}
             for k, a in todo.items()]
     count = dict.fromkeys(("accepted", "duplicate", "rejected"), 0)

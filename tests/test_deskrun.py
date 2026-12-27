@@ -165,6 +165,17 @@ def test_the_regime_account_enters_when_its_regime_comes(w):
     assert w.at(FIRST + 2, 60)["monthly@neutral"]["state"] is None
 
 
+def test_only_new_and_changed_accounts_are_described(desk):
+    calls, real = [], deskrun.Desk(desk.url)
+    real.call = lambda method, path, body=None: calls.append((method, path)) or deskrun.Desk.call(real, method, path, body)
+    abouts = {"a:x=1": {"group": "g", "params": {"x": (1, 2)}, "leverage": 5}, "b": {"group": "g", "params": {}, "leverage": 5}}
+    deskrun.describe(real, abouts)
+    assert [c[0] for c in calls] == ["GET", "PUT", "PUT"] and set(desk.accounts) == set(abouts)
+    abouts["b"]["group"] = "h"
+    deskrun.describe(real, abouts)
+    assert calls[3:] == [("GET", "/accounts"), ("PUT", "/accounts/b")] and desk.accounts["b"]["group"] == "h"
+
+
 def test_a_signal_that_fails_leaves_its_account_alone(w, caplog):
     w.broken = True
     assert w.at(FIRST, 60).keys() == {"daily", "daily@trend", "monthly", "monthly@neutral"}

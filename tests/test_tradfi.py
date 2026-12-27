@@ -216,6 +216,8 @@ class Desk:
     def call(self, method, path, body=None):
         if method == "PUT":
             return self.put.append(path)
+        if method == "GET":
+            return []
         self.rows += body["batch"]
         return {"accepted": [r["account"] for r in body["batch"]], "duplicate": [], "rejected": []}
 
