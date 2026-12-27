@@ -29,6 +29,7 @@ from ..backtest.data import DAY_MS, HOUR_MS, LoadStats, hour_trades
 from ..control import background
 from ..record.backfill import PauseRule, recorder_signal
 from ..record.store import atomic_write
+from ..record.vision import load_manifest
 from . import ohlcv
 
 log = logging.getLogger("pradolab.dollar")
@@ -147,17 +148,17 @@ def out_path(root, exchange: str, month: str) -> str:
     return os.path.join(root, "bars", "dollar", exchange, f"{month}.parquet")
 
 
-def build_month(root, exchange: str, month: str, start: int, size: dict[str, np.ndarray], end: int) -> tuple[str, int, float]:
+def build_month(root, exchange: str, month: str, start: int, size: dict[str, np.ndarray], end: int, only=None) -> tuple[str, int, float]:
     background(), pa.set_cpu_count(1)
     t, pace, builders = time.time(), Pace(root), {}
     a = max(_day(month + "-01"), start)
     b = min(_day(np.datetime64(month, "M") + np.timedelta64(1, "M")), end)
     for h in range(a, b, HOUR_MS):
         pace()
-        for s, c in (hour_trades(root, exchange, h, None, None, None, LoadStats(), COLUMNS) or {}).items():
+        for s, c in (hour_trades(root, exchange, h, only, None, None, LoadStats(), COLUMNS) or {}).items():
             if s in size and np.isfinite(x := size[s][(h - start) // DAY_MS]):
                 builders.setdefault(s, Builder()).feed(c, x)
-    path, n = out_path(root, exchange, month), 0
+    path, n = out_path(root, exchange, month + ("+" if only else "")), 0
     os.makedirs(os.path.dirname(path), exist_ok=True)
 
     def write(f):
@@ -171,6 +172,15 @@ def build_month(root, exchange: str, month: str, start: int, size: dict[str, np.
     return month, n, time.time() - t
 
 
+def added(root, month: str, start: int, size: dict[str, np.ndarray]) -> set[str]:
+    """The instruments whose trades of that month came to the store after its bars were built. Their bars go to a file beside it, once."""
+    if os.path.exists(out_path(root, HISTORY, month + "+")):
+        return set()
+    a, b = ((_day(np.datetime64(month, "M") + np.timedelta64(k, "M")) - start) // DAY_MS for k in (0, 1))
+    here = {s for s, days in load_manifest(root).items() if any(d.startswith(month) for d in days)}
+    return {s for s in here & size.keys() if np.isfinite(size[s][max(a, 0):b]).any()} - names(root, HISTORY, month)
+
+
 def build(root, workers: int = 2, fetch=ohlcv.fetch):
     for exchange in (HISTORY, LIVE):
         if not os.path.isdir(os.path.join(root, "trades", f"exchange={exchange}")):
@@ -179,19 +189,19 @@ def build(root, workers: int = 2, fetch=ohlcv.fetch):
         months = np.unique(np.arange(start, end, DAY_MS).astype("datetime64[ms]").astype("datetime64[M]"))
         todo = [m for m in map(str, months[::-1]) if not os.path.exists(out_path(root, exchange, m))
                 or exchange == LIVE and m == str(months[-1])]  # the recorder's month goes on
-        if not todo:
-            continue
         log.info("%s: %d months to build, first the usual days", exchange, len(todo))
         size = sizes(root, exchange, start, end, fetch)
         log.info("%s: %d instruments", exchange, len(size))
+        jobs = [(m, None) for m in todo] + [(m, new) for m in map(str, months) if m not in todo and exchange == HISTORY
+                                            and (new := added(root, m, start, size))]
         with ProcessPoolExecutor(workers) as pool:
-            for job in as_completed([pool.submit(build_month, root, exchange, m, start, size, end) for m in todo]):
+            for job in as_completed([pool.submit(build_month, root, exchange, m, start, size, end, new) for m, new in jobs]):
                 log.info("%s %s: %d bars in %.0f s", exchange, *job.result())
 
 
-def names(root, exchange: str) -> set[str]:
+def names(root, exchange: str, month: str = "*") -> set[str]:
     """The symbols that have bars: each row group is one."""
-    files = [pq.ParquetFile(f).metadata for f in glob.glob(out_path(root, exchange, "*"))]
+    files = [pq.ParquetFile(f).metadata for f in glob.glob(out_path(root, exchange, month))]
     return {m.row_group(i).column(0).statistics.min for m in files for i in range(m.num_row_groups) if m.row_group(i).num_rows}
 
 
