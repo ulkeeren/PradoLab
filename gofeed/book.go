@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -185,7 +186,9 @@ func (r *bookRecorder) run(ctx context.Context) {
 		defer close(written)
 		for p := range parts {
 			r.w.waiting = append(r.w.waiting, p)
+			p = nil
 			r.w.flush()
+			debug.FreeOSMemory() // writing takes three times what listening does, and Go would keep it
 		}
 	}()
 	var part []bookSnapshot
