@@ -931,7 +931,10 @@ python -m pradolab.xs joint DIR [DIR ...] --out ALL                       # coun
   hours makes 1.1 before costs with XGBoost and loses it all to fees (75% a year).
 - `context` needs `ROOT/outside/` (`outside.py`: DefiLlama, U.S. Treasury, New York Fed, Federal Reserve Board, Wikimedia;
   personal use, do not republish). The runs above, and those of `combos` below, had FRED's series in the block `macro`, VIX,
-  Nasdaq and oil among them. FRED's terms do not allow that; these numbers have not been run again without it (TG-73).
+  Nasdaq and oil among them, which FRED's terms do not allow. The 1,876 trials that read it were trained again on 2026-12-27 on the
+  official sources, without VIX, Nasdaq and oil (TG-73, run folders `*-tg73`), and **no conclusion changes**: the best daily
+  combination goes from 1.04 to 1.09 (another one: it made 0.71 before), the median from 0.11 to 0.15, and the outside world still adds nothing (0.00 +/- 0.12).
+  One trial alone says little: correcting a single date in the release calendar moved one of these models from 0.80 to 0.66.
   Run `combos` again with another `--out`: its old files count as finished, whatever data they were trained on.
 
 ### Every combination at once (`pradolab/xs/learned/combos/`, TG-70)
@@ -949,7 +952,8 @@ python -m pradolab.xs combos --root E:\tgdata --device cuda --workers 3   # goes
 
 - **Nothing survives.** Together with the 269 trials from before and the 39 of TG-71 (4,598 in all) the best one is still
   `ml_sector` ridge at 1.42: SPA 43%, Reality Check 23%, Deflated Sharpe 30%, PBO 38%. The best combination makes 1.24
-  (hourly, below).
+  (hourly, below). The Reality Check compares raw means, so one wild trial (`carry` sized by a model on all inputs, 446%
+  volatility a year) set it: in the later count of 5,511 trials it falls from 23% to 7.8% without that one. Read the SPA.
 - **Yesterday's winner is not tomorrow's.** The best 5% of the trials in the first half of the years had a Sharpe of 1.19
   there and 0.21 in the second half, all trials 0.25. An account that every 91 days moved to the best trial so far made 0.08;
   one that held the best 5% so far 0.41, about the same as holding all of them (0.31, each +/- 0.4).
@@ -963,8 +967,8 @@ python -m pradolab.xs combos --root E:\tgdata --device cuda --workers 3   # goes
   comparison: those books also close every bet after 7 days and hold nothing before their first model. The best is 0.95.
 - **Hourly:** the direction books average 0.6 at 12 to 72 hours, and the best, 1.24, falls 53% at its worst and pays 35% a
   year in fees. The ranking books lose at every horizon.
-- These models and `learned/stack.py` learned from the votes `ewmac` and `kaufman_kama` had before TG-71 corrected them;
-  they were not retrained.
+- These models and `learned/stack.py` learned from the votes `ewmac` and `kaufman_kama` had before TG-71 corrected them. Of these
+  only the 1,008 daily mixtures with both the votes and the block `macro` were trained again (TG-73); the votes still add 0.17.
 
 ### Bullish, neutral, bearish: does knowing the regime pay? (`pradolab/xs/phases.py`, TG-74)
 
@@ -1058,8 +1062,8 @@ python -m pradolab.xs.learned.combos.scope RUN CONTROLS                         
 python -m pradolab.xs.learned.combos.world train --root E:\tgdata --coins PANEL.npz --out RUN --device cuda
 ```
 
-- **Nothing passes.** Counted with all trials on coins so far (5,511), the best one is still `ml_sector` ridge at 1.42: SPA 50%, Reality
-  Check 23%, Deflated Sharpe 29%, PBO 42%.
+- **Nothing passes.** Counted with all trials on coins so far (5,511, those that had read FRED's data trained again), the best one is still
+  `ml_sector` ridge at 1.42: SPA 50%, Reality Check 8%, Deflated Sharpe 30%, PBO 45%.
 - **A model of its own does not pay for the data it loses.** Change of the yearly Sharpe against one model for all coins, 24 daily cases each:
 
   | who shares a model | real groups | p | groups that mean nothing (4 of the cases) | real, same cases |
