@@ -1141,6 +1141,47 @@ python -m pradolab.xs.value --root E:\tgdata                      # interest, re
   2026 paper, six years of gold cannot decide it: 0.78 against 0.65 for stocks, with an error of 0.41.
 - Carry after costs, 1983 to 2009: 0.66, against 0.54 published on 37 currencies with real forward prices. Ours is probably flattered.
 
+### Joining the data: ten strategies (`pradolab/xs/blends.py`, TG-83)
+
+Does joining several kinds of data pay more than each of them alone? 21 sources and 5 kinds of market make 7,700 combinations of two or three.
+Those without a claim about the market, without enough common history, or built on a source that had already failed alone were struck out, which
+left 590. Ten were picked by mechanism, one setting each, and written with the pass rule in `ROOT/blends/plan.md` before the first run.
+`mix` is the mean of the ten books.
+
+```bash
+python -m pradolab.xs.blends --root E:\tgdata --coins E:\tgdata\xs\panel-2020-01-01-2026-12-15-top50-map1.npz
+```
+
+Sharpe ratio after costs. A strategy passes if the luck test over all trials (these, their first version, and the 20 of TG-78) gives p < .05, three of
+four parts are above zero, it survives double costs, it improves the trend rule, and it beats its best single ingredient:
+
+| strategy | from | Sharpe | best ingredient alone | since 2010 | |
+|---|---|---|---|---|---|
+| `mix` | 1927 | 1.03 | 0.79 (`trend_carry`) | 0.87 | passed |
+| `trend_carry`: the trend where the interest agrees | 1962 | 1.00 | 0.82 (carry) | 0.45 | passed |
+| `commodity`: raw materials up: their exporters, industry, short bonds | 1973 | 0.85 | 0.67 (bond) | 0.43 | passed |
+| `everywhere`: value, momentum and carry in every market | 1927 | 0.43 | 0.37 (momentum) | -0.04 | passed, dead since 2010 |
+| `macro`: votes of jobs, inflation, rates, dollar and stocks | 1965 | 0.56 | 0.57 (rates) | 0.03 | |
+| `fx_brake`: five currency books, smaller under stress | 1973 | 0.49 | 0.78 (no brake) | 0.63 | |
+| `coins_calm`: coin trend without the crowded ones | 2020 | 0.18 | 0.07 (trend) | 0.18 | |
+| `coins_world`: coins by dollar, yields and stocks | 2020 | -0.66 | 0.41 (stocks) | -0.66 | |
+| `stock_votes`: five votes on how much US stocks, gain over holding | 1978 | +0.06 | +0.07 (credit) | -0.07 | |
+| `hedge`: bonds or trend beside stocks, gain over always bonds | 1972 | +0.27 | +0.28 (trend) | -0.04 | |
+| `model`: every market and every source in one XGBoost, refitted each January | 1973 | 0.81 | 1.06 (ridge regression) | 0.49 | |
+
+- **The model lost to a straight line.** A ridge regression on the same table makes 1.06 (0.69 since 2010), the trees 0.81: 0.24 less, with an error of 0.14. The
+  model meets every other condition, but its trees add nothing to a plain sum of the same columns.
+- **The gain comes from putting unlike things side by side, not from conditions between them.** Trend and carry half and half make 1.02, the same as holding
+  the trend only where carry agrees (1.00). The brake on currencies and three macro votes on coins did harm.
+- For comparison, the twelve-month trend rule alone makes 0.68 since 1927, 0.86 since 1962, 0.96 since 1973 and 0.55 since 2010.
+- **These are candidates, not proof.** Trend, carry and the currency books were already known to work on this history. Beating the best ingredient by 0.18 to 0.24
+  has an error of 0.12 to 0.14. On the years since 2010 alone, `trend_carry` and `commodity` cannot be told from luck (p .30), nor can `model`
+  (p .11); `mix` can (p .02).
+- A month later, `mix` and `trend_carry` still make 0.83 and `commodity` 0.58. Without the interest on currencies: 0.80, 0.60 and 0.78.
+- Two faults showed in the first run and are logged in the plan. Short coins resized once a month grew while they lost: XRP in November 2024 cost
+  `coins_world` 165% of its account in one day. Positions now return to size every five days. And `reality_check` read the zeros before a short trial's start as
+  data, took blocks of four years and gave everything p = .3; `blends.luck` takes the block length from each trial's own life.
+
 ### Trading a US release (`pradolab/xs/release.py`, `newsbooks.py`, TG-67)
 
 What was published against what was expected, for US CPI, payrolls, PCE and GDP. Hotter than expected (z-scores of the
