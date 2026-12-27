@@ -55,8 +55,8 @@ def by_hand(x, size):
         if np.isnan(z):
             continue
         if bar is None:
-            bar = [t, t, p, p, p, p, 0.0, 0.0, 0]
-        bar = [bar[0], t, bar[2], max(bar[3], p), min(bar[4], p), p, bar[6] + p * q, bar[7] + (0 if sell else p * q), bar[8] + 1]
+            bar = [t, t, p, p, p, p, 0.0, 0.0, 0, 0]
+        bar = [bar[0], t, bar[2], max(bar[3], p), min(bar[4], p), p, bar[6] + p * q, bar[7] + (0 if sell else p * q), bar[8] + 1, bar[9] + (not sell)]
         before, done = done, done + p * q / z
         if int(done) > int(before):
             out.append(bar)

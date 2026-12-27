@@ -62,9 +62,9 @@ from .panel import EXCHANGE
 log = logging.getLogger("pradolab.bars")
 
 KINDS = ("dollar", "time", "cusum")
-MERGE, HORIZON, MICRO, STEPS = 8, 25, 50, 6  # 200 / 8 = 25 dollar bars a day
+PER_DAY, HORIZON, MICRO, STEPS = 25, 25, 50, 6  # dollar bars a day; bars a label looks ahead
 PER_SIDE, CAP = 7e-4, 0.10
-MIN_FINE = 3000  # fine bars of an instrument: two weeks or more
+MIN_DAYS = 15  # of fine bars of an instrument
 FIRST, EVERY = int(np.datetime64("2021-01-01", "ms").astype(np.int64)), 91 * DAY_MS
 PUBLISHED_MS = 5 * 60_000  # pooled.DELAY_MS: a positioning row is out within 5 minutes
 CROWD = ("top_accounts", "top_positions", "all_accounts")
@@ -79,29 +79,76 @@ def asof(ts, values, when, max_age=None) -> np.ndarray:
     return np.where(ok, values[np.maximum(i, 0)], np.nan) if len(ts) else np.full(len(when), np.nan)
 
 
-def bars_of(fine: dict, kind: str) -> tuple[dict, np.ndarray]:
-    """(bars, the time at which each is complete)."""
+def blocks(fn, n: int, lead: int, size: int = 100_000) -> np.ndarray:
+    """fn(slice) over n rows a block at a time, each with the `lead` rows before it: rolling windows copy what they see."""
+    return np.concatenate([fn(slice(max(a - lead, 0), a + size))[a - max(a - lead, 0):] for a in range(0, max(n, 1), size)])
+
+
+def mean_of(x, n: int) -> np.ndarray:
+    """sma; long windows by running sums. Only the head may be NaN."""
+    if n <= 1000:
+        return sma(x, n)
+    out, head = np.full(len(x), np.nan), int(np.argmax(np.isfinite(x))) if len(x) else 0
+    total = np.r_[0, np.cumsum(x[head:])]
+    if len(total) > n:
+        out[head + n - 1:] = (total[n:] - total[:-n]) / n
+    return out
+
+
+def std_of(x, n: int) -> np.ndarray:
+    if n <= 100:
+        return blocks(lambda s: rolling_std(x[s], n), len(x), n)
+    return np.sqrt(np.maximum(mean_of(x * x, n) - mean_of(x, n) ** 2, 0))
+
+
+def back(x, k: int) -> np.ndarray:
+    """The change over the last k bars."""
+    return x - np.r_[np.full(min(k, len(x)), np.nan), x[:-k]][:len(x)]
+
+
+def barriers(close, sigma, horizon: int):
+    """(label, its last bar, return to there), a block at a time: a year of small bars times its horizon is gigabytes."""
+    size, parts = max(2_000_000 // horizon, 1), []
+    for a in range(0, max(len(close), 1), size):
+        y, t1, _, ret = triple_barrier(close[a:a + size + horizon], sigma[a:a + size + horizon], max_bars=horizon)
+        parts.append((y[:size], np.where(t1 >= 0, t1 + a, -1)[:size], ret[:size]))
+    return tuple(np.concatenate(c) for c in zip(*parts))
+
+
+def bars_of(fine: dict, kind: str, grid: int = dollar.PER_DAY, per_day: int = PER_DAY) -> tuple[dict, np.ndarray]:
+    """(bars, the time at which each is complete) out of `grid` fine bars a day."""
     if kind == "time":
         hour = fine["t_close"] // HOUR_MS
         cuts = np.flatnonzero(np.r_[True, hour[1:] != hour[:-1]])
         return dollar.join(fine, cuts), (hour[cuts] + 1) * HOUR_MS
-    b = dollar.merge(fine, MERGE)
+    b = dollar.informed(fine, kind, grid, per_day) if kind in dollar.INFORMED else dollar.merge(fine, grid // per_day)
     return b, b["t_close"]
 
 
-def inputs(symbol: str, b: dict, at, sigma, btc, funding, more) -> tuple[np.ndarray, list[str]]:
-    """[bars x F]: what is known at each bar's close, in units of the instrument's own volatility."""
-    x = Bars(symbol, "dollar", 0.0, b["t_open"], b["t_close"], b["open"], b["high"], b["low"], b["close"], b["n"], b["buy"] / b["close"],
-             (b["usd"] - b["buy"]) / b["close"], b["buy"], b["usd"] - b["buy"])
+def inputs(symbol: str, b: dict, at, sigma, btc, funding, more, finer: int = 1) -> tuple[np.ndarray, list[str]]:
+    """[bars x F]: what is known at each bar's close, in units of the instrument's own volatility. Bars `finer` times as many as
+    PER_DAY also get the windows of the usual bars in the same length of time (long_*): they know all that those know."""
+    def table(s):
+        c = {k: v[s] for k, v in b.items()}
+        return features(Bars(symbol, "dollar", 0.0, c["t_open"], c["t_close"], c["open"], c["high"], c["low"], c["close"], c["n"],
+                             c["buy"] / c["close"], (c["usd"] - c["buy"]) / c["close"], c["buy"], c["usd"] - c["buy"]), 0.0, MICRO)
     logc, usual = np.log(b["close"]), sma(b["usd"], MICRO)
     with np.errstate(divide="ignore", invalid="ignore"):
-        f = dict(zip(feature_names(0.0, MICRO), features(x, 0.0, MICRO).T))
+        f = dict(zip(feature_names(0.0, MICRO), blocks(table, len(logc), 1000).T))
         for k in (1, 5, 20, 50):
             f[f"ret_{k}"] = f[f"ret_{k}"] / (sigma * math.sqrt(k))
         for k in (20, 100):
             f[f"ma_{k}"] = f[f"ma_{k}"] / (sigma * math.sqrt(k))
         for k in (250, 750):  # 10 and 30 days
-            f[f"ret_{k}"] = (logc - np.r_[np.full(min(k, len(logc)), np.nan), logc[:-k]][:len(logc)]) / (sigma * math.sqrt(k))
+            f[f"ret_{k}"] = back(logc, k * finer) / (sigma * math.sqrt(k * finer))
+        if finer > 1:
+            r, flow = np.diff(logc, prepend=np.nan), 2 * b["buy"] - b["usd"]
+            for k in (5, 20, 50):
+                f[f"long_ret_{k}"] = back(logc, k * finer) / (sigma * math.sqrt(k * finer))
+            for k in (20, 100):
+                f[f"long_ma_{k}"] = (logc - np.log(mean_of(b["close"], k * finer))) / (sigma * math.sqrt(k * finer))
+                f[f"long_vol_{k}"] = np.log(std_of(r, k * finer) / sigma)
+            f["long_imb_20"] = mean_of(flow, 20 * finer) / mean_of(b["usd"], 20 * finer)
         f["vol_20"], f["vol_100"], f["range_1"] = np.log(f["vol_20"] / sigma), np.log(sigma), f["range_1"] / sigma
         for k in ("kyle", "amihud"):  # moved by a bar of the usual size, not by a million dollars
             f[k] = f[k] * usual / 1e6 / sigma
@@ -154,17 +201,20 @@ def positioning(root, symbol: str) -> dict | None:
 class World:
     """The instruments: fine bars, funding, positioning, daily marks, who may be held, and their shares."""
 
-    def __init__(self, root, symbols=None):
-        self.root, self.fine = str(root), {}
+    def __init__(self, root, symbols=None, folder: str = "dollar"):
+        self.root, self.fine, self.folder, self.grid = str(root), {}, folder, dollar.GRIDS[folder]
         with open(os.path.join(root, "bars", "dollar", "kinds.json"), encoding="utf-8") as f:
             kinds = json.load(f)
         day, listed, inside = self.panel()
         recent = {s for s, x in zip(listed, inside[day >= day[-1] - 90 * DAY_MS].T) if x.any()}
-        old = dollar.names(root, dollar.HISTORY)  # a coin that only the recorder has and nobody may hold teaches nothing yet
-        want = {s for s in old | dollar.names(root, dollar.TRADFI) | dollar.names(root, dollar.LIVE) if s in old | recent or kinds.get(s, "COIN") != "COIN"}
+        old, *new = (dollar.names(root, e, folder=folder) for e in dollar.EXCHANGES)
+        want = {s for s in old.union(*new) if s in old | recent or kinds.get(s, "COIN") != "COIN"}  # a coin that only the recorder has and
+        # nobody may hold teaches nothing yet
         for s, x in self.chunks(sorted(want if symbols is None else want & set(symbols))):
-            if len(x["close"]) >= MIN_FINE:
-                self.fine[s] = {"t_close": x["t_close"], "close": x["close"], "usd": x["usd"].astype(np.float32)}
+            if len(x["close"]) >= MIN_DAYS * self.grid:
+                day = (x["t_close"] - 1) // DAY_MS  # the finest bars stay on disk: a day's last one is enough for the marks
+                k = slice(None) if folder == "dollar" or s == "BTCUSDT" else np.r_[day[1:] != day[:-1], True]
+                self.fine[s] = {"t_close": x["t_close"][k], "close": x["close"][k], "usd": x["usd"][k].astype(np.float32)}
         self.names = list(self.fine)
         self.funding = load_funding(root, EXCHANGE, self.names)
         self.coin = np.array([kinds.get(s, "COIN") == "COIN" for s in self.names])
@@ -188,10 +238,11 @@ class World:
         vol = asof(self.day, self.sigma[:, self.names.index("BTCUSDT")], b["t_close"])
         self.btc = {"t_close": b["t_close"], "log": np.log(b["close"]), "vol": vol}
 
-    def chunks(self, names, n: int = 40):
+    def chunks(self, names):
         """(symbol, its fine bars): all at once would take 3 GB."""
+        n = 40 * dollar.PER_DAY // self.grid
         for i in range(0, len(names), n):
-            yield from sorted(dollar.load(self.root, names[i:i + n]).items())
+            yield from sorted(dollar.load(self.root, names[i:i + n], folder=self.folder).items())
 
     def panel(self) -> tuple[np.ndarray, list[str], np.ndarray]:
         path = sorted(f for f in os.listdir(os.path.join(self.root, "xs")) if f.startswith("panel-") and "top50" in f)[-1]
@@ -224,10 +275,10 @@ class Families:
 
     def __init__(self, world: World, by: str):
         self.world, self.root, self.btc, self.funding = world, world.root, world.btc, {}
-        self.fine, self.members = {}, []
+        self.fine, self.members, self.grid = {}, [], dollar.PER_DAY
         for name, js in family_map(world, by).items():
             x = self.index(js)
-            if len(x["close"]) >= MIN_FINE:
+            if len(x["close"]) >= MIN_DAYS * self.grid:
                 self.fine[f"family {name}"] = x
                 self.members.append(js)
         self.names = list(self.fine)
@@ -265,19 +316,22 @@ class Families:
 class Rows:
     """All instruments' bars of one kind, one after the other: inputs, labels, and what a trade from there earns."""
 
-    def __init__(self, world: World, kind: str):
-        parts, self.world, self.kind, self.stats = [], world, kind, []
-        shelf = tempfile.TemporaryFile()  # gigabytes of inputs in memory would take what the live programs need
+    def __init__(self, world: World, kind: str, per_day: int = PER_DAY, horizon: int = HORIZON):
+        self.world, self.kind, self.stats, self.of = world, kind, [], {}
+        finer, n = max(per_day // PER_DAY, 1), 0
+        shelf = {}  # column: (file, type); gigabytes in memory would take what the live programs need
         for s, fine in world.chunks(world.names):
             j = world.names.index(s)
-            b, at = bars_of(fine, "time" if kind == "time" else "dollar")
-            r = np.diff(np.log(b["close"]), prepend=np.nan)
-            sigma = rolling_std(r, 100)
-            sigma = np.where(sigma > 0, sigma, np.nan)
-            y, t1, _, ret = triple_barrier(b["close"], sigma, max_bars=HORIZON)
-            X, self.names = inputs(s, b, at, sigma, world.btc, world.funding.get(s), positioning(world.root, s))
+            b, at = bars_of(fine, kind, world.grid, per_day)
+            if not len(at):
+                continue
             logc = np.log(b["close"])
-            usual = sma(np.abs(logc - np.r_[np.full(min(HORIZON, len(logc)), np.nan), logc[:-HORIZON]][:len(logc)]), 750)
+            r = np.diff(logc, prepend=np.nan)
+            sigma = std_of(r, 4 * horizon)
+            sigma = np.where(sigma > 0, sigma, np.nan)
+            y, t1, ret = barriers(b["close"], sigma, horizon)
+            X, self.names = inputs(s, b, at, sigma, world.btc, world.funding.get(s), positioning(world.root, s), finer)
+            usual = mean_of(np.abs(back(logc, horizon)), 30 * PER_DAY * finer)
             fill = np.minimum(np.searchsorted(fine["t_close"], at, "right"), len(at) and len(fine["close"]) - 1)
             ok = (t1 >= 0) & np.isfinite(sigma)
             if kind == "cusum":
@@ -286,21 +340,19 @@ class Rows:
             if len(row) == 0:
                 continue
             w[row] = uniqueness(row, t1[row])
-            z = (logc - sma(logc, 50)) / rolling_std(logc, 50)
+            z = (logc - sma(logc, 50)) / std_of(logc, 50)
             fast = sma(logc, 20) - sma(logc, 100)
             side = {"trend": np.sign(np.nan_to_num(fast)), "revert": np.where(np.abs(z) > 2, -np.sign(z), 0.0)}
-            shelf.write(X.tobytes())
-            parts.append({"j": np.full(len(at), j), "at": at, "end": np.where(t1 >= 0, at[t1], np.iinfo(np.int64).max), "y": y,
-                          "ret": ret, "t1": t1, "w": w, "ok": ok, "usual": usual, "price": fine["close"][fill], "filled": fine["t_close"][fill],
-                          "sigma": sigma, **side})
+            for k, v in {"X": X, "j": np.full(len(at), j), "at": at, "end": np.where(t1 >= 0, at[t1], np.iinfo(np.int64).max), "y": y,
+                         "ret": ret, "t1": t1, "w": w, "ok": ok, "usual": usual, "price": fine["close"][fill], "filled": fine["t_close"][fill],
+                         "sigma": sigma, **side}.items():
+                shelf.setdefault(k, (tempfile.TemporaryFile(), v.dtype))[0].write(v.tobytes())
+            self.of[j], n = slice(n, n + len(at)), n + len(at)
             self.stats.append(shape(s, r, at))
-        size = np.cumsum([0] + [len(p["at"]) for p in parts])
-        self.X = np.memmap(shelf, np.float32, "r+", shape=(size[-1], len(self.names)))
-        self.of = {int(p["j"][0]): slice(a, b) for p, a, b in zip(parts, size[:-1], size[1:])}
-        for k in list(parts[0]):
-            setattr(self, k, np.concatenate([p.pop(k) for p in parts]))
+        for k, (f, dtype) in shelf.items():
+            setattr(self, k, np.asarray(np.memmap(f, dtype, "r+", shape=(n, len(self.names)) if k == "X" else n)))
 
-    def columns(self, more: bool) -> np.ndarray:
+    def columns(self, more: bool = True) -> np.ndarray:
         extra = ("funding", "oi_", "top_", "all_", "taker_")
         return np.array([i for i, n in enumerate(self.names) if more or not n.startswith(extra)])
 
@@ -641,6 +693,20 @@ def trials(world: World, device: str):
         del rows, cross, cross_rows
 
 
+def record(family: str, params: dict, books: dict, known: dict | None) -> dict:
+    """One trial's line for trials.json."""
+    row = {"family": family, "params": params, "skill": known, "books": {}}
+    for name, r in books.items():
+        live = np.flatnonzero(r["gross"] > 0)
+        if len(live) > 20:
+            part = {k: v[live[0]:] for k, v in r.items()}
+            row["books"][name] = {**lab.summary(part["net"], part), "yearly": lab.yearly(part["day"], part["net"])}
+    x = row["books"].get("coins", {})
+    log.info("%s %s: Sharpe %.2f, before costs %.2f, auc %.4f", family, params, x.get("sharpe", math.nan),
+             x.get("sharpe_before_costs", math.nan), (known or {}).get("auc", math.nan))
+    return row
+
+
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--root", required=True)
@@ -657,17 +723,9 @@ def main():
         if family == "shape":
             shapes[params["bars"]] = books
             continue
-        row = {"family": family, "params": params, "skill": known, "books": {}}
         for name, r in books.items():
-            live = np.flatnonzero(r["gross"] > 0)
-            if len(live) > 20:
-                part = {k: v[live[0]:] for k, v in r.items()}
-                row["books"][name] = {**lab.summary(part["net"], part), "yearly": lab.yearly(part["day"], part["net"])}
             nets[f"{len(rows)}|{name}|net"], nets[f"{len(rows)}|{name}|before"] = r["net"], r["before_costs"]
-        rows.append(row)
-        x = row["books"].get("coins", {})
-        log.info("%s %s: Sharpe %.2f, before costs %.2f, auc %.4f", family, params, x.get("sharpe", math.nan),
-                 x.get("sharpe_before_costs", math.nan), (known or {}).get("auc", math.nan))
+        rows.append(record(family, params, books, known))
         atomic_write(os.path.join(a.out, "trials.json"), lambda f: f.write(json.dumps({"trials": rows, "shape": shapes}, indent=1).encode()))
     atomic_write(os.path.join(a.out, "nets.npz"), lambda f: np.savez_compressed(f, day=world.day[np.searchsorted(world.day, FIRST):-1], **nets))
 

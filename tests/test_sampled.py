@@ -33,7 +33,7 @@ def fine(seed: int, days: int = DAYS, signal: float = 0.0) -> dict:
     usd = np.full(n, 1e4)
     return {"t_open": np.r_[t[0] - 1000, t[:-1] + 1], "t_close": t, "open": start, "high": np.maximum(start, close) * 1.0002,
             "low": np.minimum(start, close) * 0.9998, "close": close, "usd": usd, "buy": usd * (0.5 + 0.1 * np.clip(lean, -3, 3)),
-            "n": np.full(n, 50)}
+            "n": np.full(n, 50), "n_buy": np.full(n, 25)}
 
 
 def world(root, monkeypatch, signal=0.0, days=DAYS):

@@ -19,7 +19,8 @@ COINS, START = 30, "2022-06"
 
 
 class World(sampled.World):
-    def chunks(self, names, n: int = 10):  # from START on: the bars of earlier months may still be in the making
+    def chunks(self, names):  # from START on: the bars of earlier months may still be in the making
+        n = 10
         for i in range(0, len(names), n):
             yield from sorted(dollar.load(self.root, names[i:i + n], start=int(np.datetime64(START, "ms").astype(np.int64))).items())
 
