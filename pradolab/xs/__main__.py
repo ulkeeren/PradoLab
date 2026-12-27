@@ -32,6 +32,9 @@ import os
 import sys
 from collections import Counter
 
+if sys.argv[1:2] == ["books"]:  # day and night with little to compute: numpy reserves 28 MB for each thread
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import numpy as np
 
 from ..control import background
