@@ -1,13 +1,14 @@
 r"""What the blocks of Bitcoin, Ethereum and BNB Chain say, for the models of TG-87: transactions, gas, block sizes, fees.
 
-    python -m pradolab.xs.chain --root E:\tgdata [--rate-mbit 10]     goes on: a file that is there is left alone
+    python -m pradolab.xs.chain --root E:\tgdata [--rate-mbit 10]     goes on: a day that is there is left alone
 
-ROOT/chain/<table>/<day>.parquet (btc, eth, bnb) and ROOT/chain/btc_fees/<first height>.parquet, one row per block.
+ROOT/chain/<table>/<month>.parquet (btc, eth, bnb), a row group per day, and ROOT/chain/btc_fees/<first height>.parquet; one row
+per block, "timestamp" in UTC ms.
 - btc, eth, bnb: the block tables of AWS' public blockchain data (registry.opendata.aws/aws-public-blockchain). Only COLUMNS are
   fetched, by range requests: 4.8 GB since 2020 instead of 184.
 - btc_fees: `getblockstats` of PublicNode's node (publicnode.com/terms: scripts allowed, the data not resold). AWS' table has no fees.
-- AWS writes files again, for BNB often months later: the file keeps AWS' own time as "written" in its metadata, and what stood
-  there on the day itself is not known.
+- AWS writes files again, for BNB often months later: our file keeps AWS' own time for each day as "written" in its metadata, and
+  what stood there on the day itself is not known.
 - Facts of a day are there about 0.5 h (BTC) to 4 h (ETH, BNB) after it ended (UTC), measured on 26 December 2026.
 It runs at idle priority with small windows, and pauses while the recorder struggles.
 """
@@ -15,6 +16,7 @@ import argparse
 import datetime as dt
 import http.client
 import io
+import itertools
 import json
 import logging
 import os
@@ -27,6 +29,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from ..control import background
@@ -150,27 +153,51 @@ def listing(prefix: str, gate) -> dict[str, list[tuple[str, int, str]]]:
     return days
 
 
-def save(path: str, t: pa.Table):
+def even(t: pa.Table) -> pa.Table:
+    """The same types for every day and chain: whole numbers as int64, difficulty as a float, the time in ms."""
+    at = t["timestamp"]
+    at = at.cast(pa.timestamp("ms"), safe=False).cast(pa.int64()) if pa.types.is_timestamp(at.type) else pc.multiply(at.cast(pa.int64()), 1000)
+    return pa.table({c: at if c == "timestamp" else t[c].cast(pa.float64() if c == "difficulty" else pa.int64()) for c in t.column_names}).sort_by("number")
+
+
+def stored(path: str) -> dict[str, str]:
+    """{day: when AWS wrote it} of a month's file."""
+    return json.loads(pq.read_schema(path).metadata[b"written"]) if os.path.exists(path) else {}
+
+
+def add(path: str, days: dict[str, str], tables):
+    """Put the tables of `days` behind what the month has, one row group each, in that order."""
+    old, days = None, stored(path) | days
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            old = pq.ParquetFile(io.BytesIO(f.read()))  # from memory: Windows does not replace an open file
+
+    def write(f):
+        w = None
+        for t in itertools.chain((old.read_row_group(g) for g in range(old.num_row_groups)) if old else (), tables):
+            w = w or pq.ParquetWriter(f, t.schema.with_metadata({"written": json.dumps(days)}), compression="zstd")
+            w.write_table(t, row_group_size=len(t))
+        w.close()
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    atomic_write(path, lambda f: pq.write_table(t, f, compression="zstd"))
+    atomic_write(path, write)
 
 
 def tables(root, name: str, gate, workers: int = 8):
     prefix, want = COLUMNS[name]
-    days = listing(prefix, gate)
-    path = lambda day: os.path.join(root, "chain", name, f"{day}.parquet")  # noqa: E731
-    todo = [d for d in sorted(days, reverse=True) if not os.path.exists(path(d))]
-    log.info("%s: %d days, %d to fetch", name, len(days), len(todo))
+    days, months = listing(prefix, gate), {}
+    for d in sorted(days):
+        months.setdefault(d[:7], []).append(d)
 
     def one(day):
-        parts = [columns(lambda a, n, url=S3 + urllib.parse.quote(key): get(url, gate, a, n), size, want) for key, size, _ in days[day]]
-        t = pa.concat_tables(parts, promote_options="permissive").sort_by("number")
-        save(path(day), t.replace_schema_metadata({"written": " ".join(w for *_, w in days[day])}))
-        return day
+        return even(pa.concat_tables([columns(lambda a, n, url=S3 + urllib.parse.quote(key): get(url, gate, a, n), size, want)
+                                      for key, size, _ in days[day]], promote_options="permissive"))
     with ThreadPoolExecutor(workers) as pool:
-        for i, day in enumerate(pool.map(one, todo), 1):
-            if i % 100 == 0 or i == len(todo):
-                log.info("%s: %d of %d days, back to %s, %.2f GB so far", name, i, len(todo), day, gate.downloaded / 1e9)
+        for month in sorted(months, reverse=True):
+            path = os.path.join(root, "chain", name, f"{month}.parquet")
+            new = [d for d in months[month] if d not in stored(path)]
+            if new:
+                add(path, {d: " ".join(w for *_, w in days[d]) for d in new}, pool.map(one, new))
+                log.info("%s %s: %d days, %.2f GB so far", name, month, len(new), gate.downloaded / 1e9)
 
 
 local = threading.local()
@@ -205,7 +232,9 @@ def btc_fees(root, gate, workers: int = 2):
     def one(a):
         rows = [x for k in range(a, a + BLOCKS, CALL) for x in rpc([("getblockstats", [h, list(STATS)]) for h in range(k, k + CALL)], gate)]
         assert [x["height"] for x in rows] == list(range(a, a + BLOCKS))
-        save(path(a), pa.table({c: [x[c] for x in rows] for c in STATS}))
+        t = pa.table({c: [x[c] for x in rows] for c in STATS})
+        os.makedirs(os.path.dirname(path(a)), exist_ok=True)
+        atomic_write(path(a), lambda f: pq.write_table(t, f, compression="zstd"))
         return a
     with ThreadPoolExecutor(workers) as pool:
         for i, a in enumerate(pool.map(one, todo), 1):

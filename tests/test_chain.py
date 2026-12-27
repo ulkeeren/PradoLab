@@ -77,3 +77,32 @@ def test_the_fees_are_stored_in_whole_files_and_only_once(tmp_path, monkeypatch)
     n = len(calls)
     C.btc_fees(tmp_path, Gate())
     assert len(calls) == n + 1
+
+
+def test_a_month_grows_by_the_days_it_lacks(tmp_path, monkeypatch):
+    def day(d, seconds):
+        n, at = np.arange(5)[::-1] + 100 * d, 1_767_225_600 + 86_400 * (d - 1) + np.arange(5)[::-1]
+        t = {c: n for c in C.COLUMNS["btc"][1]} | {"timestamp": at if seconds else pa.array(at * 10**9, pa.timestamp("ns"))}
+        f = io.BytesIO()
+        pq.write_table(pa.table(t | {"difficulty": n * 0.5, "hash": ["x"] * 5}), f)
+        return f.getvalue()
+    there, asked = {f"date=2026-01-{d:02d}/f": day(d, d == 2) for d in (1, 2)}, []
+
+    def listing(prefix, gate):
+        return {k[5:15]: [(k, len(v), f"written {k[13:15]}")] for k, v in there.items()}
+
+    def get(url, gate, a, n):
+        key = C.urllib.parse.unquote(url[len(C.S3):])
+        asked.append(key)
+        return there[key][a:a + n]
+    monkeypatch.setattr(C, "listing", listing), monkeypatch.setattr(C, "get", get)
+    C.tables(tmp_path, "btc", Gate())
+    path = tmp_path / "chain" / "btc" / "2026-01.parquet"
+    assert len(asked) == 2 and pq.read_table(path)["timestamp"].to_pylist()[:2] == [1_767_225_600_000, 1_767_225_601_000]
+    there["date=2026-01-03/f"] = day(3, False)
+    C.tables(tmp_path, "btc", Gate())
+    C.tables(tmp_path, "btc", Gate())
+    t = pq.ParquetFile(path)
+    assert len(asked) == 3 and t.num_row_groups == 3 and C.stored(path) == {f"2026-01-0{d}": f"written 0{d}" for d in (1, 2, 3)}
+    assert t.read()["number"].to_pylist() == [100 * d + k for d in (1, 2, 3) for k in range(5)]
+    assert t.read_row_group(1)["timestamp"].to_pylist()[0] == 1_767_225_600_000 + 86_400_000
