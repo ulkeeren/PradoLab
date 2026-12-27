@@ -1591,10 +1591,12 @@ python -m pradolab.xs.trainer status --root E:\tgdata                           
 
 - **Challengers:** the same 115 daily signals, data and settings, refitted every 28 days. They decide each day beside the live models (the champions) into
   `ROOT/train/decisions` and trade no account. `score.npz` holds what both would have earned after costs.
+  Their first decision was made on 2026-12-27. Both sets happened to be refitted on 24 December, so they differ in earnest only from 21 January 2027 on.
 - **No model replaces a live one by itself.** Every 180 days a family of signals is proposed if its weekly gain has t > 3, both halves are above zero and it
   survives double costs; then a person decides. The first look can only find a very large gain (a Sharpe ratio about 1.8 higher).
 - **When:** one job at a time at idle priority, never from 02:50 to 04:20 Istanbul time (the live decisions need the memory) nor half an hour around a US release,
-  only with 3 GB of RAM and 4 GB of commit free, and ended when commit falls below 1 GB. Finished models are files, so a stopped job goes on where it was.
+  only with 3 GB of RAM and 3.7 GB of commit free, and ended when commit falls below 1.5 GB. Finished models are files, so a stopped job goes on where it was.
+  Each of the seven families of signals is a process of its own, 2.2 GB at most; all in one took over 4 and once made the hourly signals miss a decision.
 - **Only planned trials.** A job is a line of `JOBS` in committed code, and its trials are counted in `ROOT/train/ledger.jsonl` before they run. Searching every night
   until something looks good would only find luck. shortcut: `joint` does not read the ledger; name the run folder (`ROOT/train/refit`) to count its trials.
 - **Refitting more often does not measurably help.** Eight XGBoost cases, 2021 to 2026, plan frozen first: against every 182 days, the Sharpe ratio changes by

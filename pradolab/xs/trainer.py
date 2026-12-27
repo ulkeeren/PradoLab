@@ -9,7 +9,7 @@ Needs the environment of requirements-ml.txt. Started by scripts/install_train.p
 - `JOBS` is the whole list. A job runs only from committed code: the commit that adds it, made before its first result, is its
   registration, and every trial it adds is a line of ROOT/train/ledger.jsonl before it starts, for the luck test. Nothing here
   invents trials by itself: searching every night until something looks good would only find luck.
-- One job at a time, a child process at idle priority, when 3 GB of RAM and 4 GB of commit are free. Not from 02:50 to 04:20 Istanbul
+- One job at a time, a child process at idle priority, when 3 GB of RAM and 3.7 GB of commit are free. Not from 02:50 to 04:20 Istanbul
   time (the live decisions need the memory) and not half an hour around a US release. A job starts when it fits before the next such
   window; one that still runs then is ended and goes on from its saved files later. It is also ended when memory gets scarce.
 - Files: ROOT/train/state.json, ledger.jsonl, JOB.log, models/ (named by the hash of all that went into them), decisions/DATE.npz.
@@ -62,7 +62,9 @@ log = logging.getLogger("pradolab.trainer")
 PACE = 28
 NIGHT = ((23 * 60 + 50) * MINUTE_MS, (25 * 60 + 20) * MINUTE_MS)  # UTC; 02:50 to 04:20 in Istanbul, which has no summer time
 AROUND = 30 * MINUTE_MS  # a US release
-RAM, COMMIT, SCARCE = 3.0, 4.0, 1.0  # GB free to start; a job is ended when less than SCARCE of commit is left
+# GB free to start; a job is ended when less than SCARCE of commit is left. A family of challengers takes up to 2.2. With 1.0 left
+# Windows stalled for a minute and the hourly signals missed a decision (2026-12-27).
+RAM, COMMIT, SCARCE = 3.0, 3.7, 1.5
 MORE = 75  # the exit code of a job that has parts left: it is started again as soon as there is room
 LONG = 9 * 60  # minutes: a longer job starts anyway and is cut into nights
 RETRY_MS, TRIES = 30 * MINUTE_MS, 3  # after a failure, so often a day
@@ -399,7 +401,7 @@ def status(root):
         held.close()
     left = room(now, windows(now, releases(root)))
     print(f"trainer: {'NOT running' if held else 'running'}; {ram:.1f} GB of RAM and {more:.1f} GB of commit free "
-          f"(a job starts at {RAM:.0f} and {COMMIT:.0f}); "
+          f"(a job starts at {RAM:.1f} and {COMMIT:.1f}); "
           + (f"{left / 3_600_000:.1f} hours until the next time without training" if left else "no training at this hour"))
     for job in JOBS:
         s = was.get(job.name, {})

@@ -95,7 +95,7 @@ def test_a_job_runs_once_a_day_and_is_registered_first(tmp_path, monkeypatch):
     assert t.tick() and len(trainer.ledger(tmp_path)) == 2  # the same trials count once
 
 
-@pytest.mark.parametrize("why", [{"memory": lambda: (2.9, 8.0)}, {"memory": lambda: (8.0, 3.9)}, {"commit": lambda: None},
+@pytest.mark.parametrize("why", [{"memory": lambda: (2.9, 8.0)}, {"memory": lambda: (8.0, 3.6)}, {"commit": lambda: None},
                                  {"events": [at(5, 45)]}, {"now": at(24)}])
 def test_what_a_job_waits_for(tmp_path, monkeypatch, why):
     started, (_, t) = Child.started, make(tmp_path, monkeypatch, why.pop("now", at(5)), **why)
@@ -113,7 +113,7 @@ def test_a_long_job_is_cut_by_the_night_and_goes_on(tmp_path, monkeypatch):
 
 
 def test_a_job_ends_when_memory_gets_scarce(tmp_path, monkeypatch):
-    left = iter([(8.0, 8.0), (8.0, 8.0), (8.0, 0.9)])
+    left = iter([(8.0, 8.0), (8.0, 8.0), (8.0, 1.4)])
     clock, t = make(tmp_path, monkeypatch, at(5), "forever", memory=lambda: next(left))
     assert t.tick()
     assert clock.now == at(5) + 10_000 and "stopped" in t.state["job"] and "tries" not in t.state["job"]
