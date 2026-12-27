@@ -934,7 +934,7 @@ python -m pradolab.xs joint DIR [DIR ...] --out ALL                       # coun
   Nasdaq and oil among them, which FRED's terms do not allow. The 1,876 trials that read it were trained again on 2026-12-27 on the
   official sources, without VIX, Nasdaq and oil (TG-73, run folders `*-tg73`), and **no conclusion changes**: the best daily
   combination goes from 1.04 to 1.09 (another one: it made 0.71 before), the median from 0.11 to 0.15, and the outside world still adds nothing (0.00 +/- 0.12).
-  One trial alone says little: correcting a single date in the release calendar moved one of these models from 0.80 to 0.66.
+  One trial alone says little: a small update of the release calendar (one wrong date of 2020 out, those of 2027 in) moved one from 0.80 to 0.66.
   Run `combos` again with another `--out`: its old files count as finished, whatever data they were trained on.
 
 ### Every combination at once (`pradolab/xs/learned/combos/`, TG-70)
