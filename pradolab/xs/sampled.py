@@ -162,8 +162,11 @@ def inputs(symbol: str, b: dict, at, sigma, btc, funding, more, finer: int = 1) 
         for h in (1, 4, 24):
             f[f"btc_{h}"] = (now - asof(btc["t_close"], btc["log"], at - h * HOUR_MS)) / (day * math.sqrt(h / 24))
         f |= dict(published(at, funding, more))
-    names = sorted(f)
-    return np.column_stack([np.where(np.isfinite(f[n]), f[n], np.nan) for n in names]).astype(np.float32), names
+    names, out = sorted(f), np.empty((len(at), len(f)), np.float32)
+    for i, n in enumerate(names):  # one after the other: a coin's years of small bars are half a gigabyte
+        v = f.pop(n)
+        out[:, i] = np.where(np.isfinite(v), v, np.nan)
+    return out, names
 
 
 def published(at, funding, more):
@@ -347,7 +350,7 @@ class Rows:
             for k, v in {"X": X, "j": np.full(len(at), j), "at": at, "end": np.where(t1 >= 0, at[t1], np.iinfo(np.int64).max), "y": y,
                          "ret": ret, "t1": t1, "w": w, "ok": ok, "usual": usual, "price": fine["close"][fill], "filled": fine["t_close"][fill],
                          "sigma": sigma, **side}.items():
-                shelf.setdefault(k, (tempfile.TemporaryFile(), v.dtype))[0].write(v.tobytes())
+                shelf.setdefault(k, (tempfile.TemporaryFile(), v.dtype))[0].write(np.ascontiguousarray(v))
             self.of[j], n = slice(n, n + len(at)), n + len(at)
             self.stats.append(shape(s, r, at))
         for k, (f, dtype) in shelf.items():
