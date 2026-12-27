@@ -130,6 +130,13 @@ class LoadStats:
         return self.wal_hours == 0
 
 
+def _in_order(codes, ts, agg_id) -> bool:
+    """Whether the rows are by symbol, then in replay order; segments are written so, and sorting takes half the time."""
+    same, tie = codes[1:] == codes[:-1], ts[1:] == ts[:-1]
+    later = (ts[1:] > ts[:-1]) | (tie & (agg_id[1:] >= agg_id[:-1]))
+    return bool(((codes[1:] > codes[:-1]) | (same & later)).all())
+
+
 def hour_trades(root, exchange, hour_ms, symbols=None, start_ms=None, end_ms=None, stats: LoadStats | None = None,
                 columns=TRADE_COLS):
     """One recorded hour as {SYMBOL: numpy columns in replay order (ts, agg_id)}; None when the hour was not
@@ -166,10 +173,11 @@ def hour_trades(root, exchange, hour_ms, symbols=None, start_ms=None, end_ms=Non
     else:
         stats.missing_hours.append(hour_ms)
         return None
-    order = np.lexsort((cols["agg_id"], cols["ts"], codes))  # by symbol, then replay order
-    codes = codes[order]
-    for c in cols:  # one column at a time: only one extra copy alive
-        cols[c] = cols[c][order]
+    if not _in_order(codes, cols["ts"], cols["agg_id"]):
+        order = np.lexsort((cols["agg_id"], cols["ts"], codes))  # by symbol, then replay order
+        codes = codes[order]
+        for c in cols:  # one column at a time: only one extra copy alive
+            cols[c] = cols[c][order]
     cuts = np.flatnonzero(np.diff(codes)) + 1
     return {names[codes[a]]: {c: v[a:b] for c, v in cols.items()}
             for a, b in zip(np.r_[0, cuts], np.r_[cuts, len(codes)]) if b > a}

@@ -1,0 +1,19 @@
+# Which blockchain a coin lives on: the chain's own coin and the tokens issued on it. Written from general knowledge in
+# December 2026, only where the home is clear; a coin that is not listed belongs to no family.
+version = 1
+updated = "2026-12-27"
+
+[sectors]
+Bitcoin = ["BTC", "ORDI", "1000SATS", "1000RATS", "STX", "MERL", "BCH", "BSV", "LTC"]
+
+Ethereum = ["ETH", "ETC", "UNI", "AAVE", "MKR", "SKY", "COMP", "CRV", "SUSHI", "1INCH", "SNX", "YFI", "LDO", "RPL", "FXS", "PENDLE",
+  "ENA", "ETHFI", "EIGEN", "MORPHO", "RSR", "LINK", "GRT", "ENS", "BAND", "TRB", "BLZ", "RLC", "FET", "WLD", "OP", "ARB", "MATIC", "POL",
+  "LRC", "STRK", "ZK", "ONDO", "1000PEPE", "1000SHIB", "1000FLOKI", "TURBO", "PEOPLE", "SAND", "MANA", "AXS", "APE", "ENJ", "GALA",
+  "CHZ", "COTI"]
+
+Solana = ["SOL", "JTO", "JUP", "PYTH", "RAY", "RAYSOL", "RENDER", "WIF", "1000BONK", "PNUT", "PENGU", "TRUMP", "PIPPIN", "POPCAT", "MEW",
+  "BOME", "FARTCOIN", "PUMP", "MOODENG", "GOAT", "GMT"]
+
+BNBChain = ["BNB", "CAKE", "ASTER", "SXP", "TWT", "FORM", "SFP", "XVS", "ALPHA"]
+
+Cosmos = ["ATOM", "INJ", "TIA", "KAVA", "RUNE", "SEI", "DYDX", "LUNA", "LUNA2", "1000LUNC", "OM"]

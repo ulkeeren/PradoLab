@@ -1,0 +1,41 @@
+# Families of Binance's stock, metal, energy and currency perpetuals, by what moves them together. Written from general
+# knowledge in December 2026; a share sits where most of its business is. Ids are symbols without USDT.
+version = 1
+updated = "2026-12-27"
+
+[sectors]
+Semiconductors = ["NVDA", "AMD", "AVGO", "INTC", "MU", "MRVL", "QCOM", "TXN", "ARM", "ASML", "AMAT", "LRCX", "KLAC", "TER", "TSM",
+  "SMH", "SOXX", "ALAB", "CRDO", "AXTI", "SKHYNIX", "SKHY", "SAMSUNG", "MEDIATEK", "HANMI", "CXMT", "SNDK", "WDC", "SAMSUNGEM"]
+
+# Servers, optics, networks and rented computing for AI.
+AIHardware = ["SMCI", "DELL", "HPE", "ANET", "CIEN", "LITE", "COHR", "AAOI", "GLW", "NOK", "CSCO", "CRWV", "NBIS", "APLD", "FOXCONN",
+  "ZHONGJI"]
+
+Software = ["MSFT", "ORCL", "CRM", "ADBE", "NOW", "SNOW", "DDOG", "MDB", "NET", "CRWD", "PANW", "ZS", "AKAM", "TEAM", "GTLB", "PATH",
+  "PLTR", "APP", "SNPS", "IBM", "ACN", "SHOP", "ZM", "IGV", "TEM"]
+
+Internet = ["GOOGL", "META", "AMZN", "AAPL", "NFLX", "UBER", "RDDT", "EBAY", "MELI", "TTWO", "DIS", "DKNG", "CVNA", "DJT"]
+
+ChinaTech = ["BABA", "PDD", "TENCENT", "HK0700", "MEITUAN", "XIAOMI", "HK1810", "KUAISHOU", "HK0992", "MINIMAX", "ZHIPU", "UNITREE",
+  "POPMART", "NIO", "BYD"]
+
+CryptoStocks = ["COIN", "MSTR", "MARA", "HUT", "IREN", "BMNR", "CRCL", "HOOD", "IBIT", "BITO"]
+
+Finance = ["JPM", "BAC", "GS", "IBKR", "SOFI", "PYPL", "FRHC", "BRKB"]
+
+Health = ["LLY", "NVO", "JNJ", "PFE", "MRK", "MRNA", "ABBV", "AMGN", "UNH", "HIMS", "VKTX", "XBI"]
+
+Consumer = ["WMT", "COST", "HD", "MCD", "KO", "NKE", "SONY", "GPRO", "GME", "AMC"]
+
+# Oil companies, uranium, power for data centres.
+Energy = ["XOM", "OXY", "XLE", "EQT", "CCJ", "URNM", "OKLO", "SMR", "CEG", "GEV", "BE", "FLNC", "ETN"]
+
+SpaceAndCars = ["TSLA", "RIVN", "HYUNDAI", "RKLB", "ASTS", "RDW", "ONDS", "SPCX"]
+
+Miners = ["GDX", "MP", "USAR", "CRML"]
+
+IndexFunds = ["SPY", "QQQ", "IWM", "EWJ", "EWT", "EWY", "EWZ", "EWZS", "KODEX200"]
+
+Metals = ["XAU", "XAUT", "PAXG", "XAG", "XPT", "XPD", "COPPER"]
+
+OilAndGas = ["CL", "BZ", "NATGAS"]
