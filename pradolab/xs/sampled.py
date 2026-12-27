@@ -39,6 +39,7 @@ import json
 import logging
 import math
 import os
+import tempfile
 import time
 
 import numpy as np
@@ -266,6 +267,7 @@ class Rows:
 
     def __init__(self, world: World, kind: str):
         parts, self.world, self.kind, self.stats = [], world, kind, []
+        shelf = tempfile.TemporaryFile()  # gigabytes of inputs in memory would take what the live programs need
         for s, fine in world.chunks(world.names):
             j = world.names.index(s)
             b, at = bars_of(fine, "time" if kind == "time" else "dollar")
@@ -287,11 +289,13 @@ class Rows:
             z = (logc - sma(logc, 50)) / rolling_std(logc, 50)
             fast = sma(logc, 20) - sma(logc, 100)
             side = {"trend": np.sign(np.nan_to_num(fast)), "revert": np.where(np.abs(z) > 2, -np.sign(z), 0.0)}
-            parts.append({"X": X, "j": np.full(len(at), j), "at": at, "end": np.where(t1 >= 0, at[t1], np.iinfo(np.int64).max), "y": y,
+            shelf.write(X.tobytes())
+            parts.append({"j": np.full(len(at), j), "at": at, "end": np.where(t1 >= 0, at[t1], np.iinfo(np.int64).max), "y": y,
                           "ret": ret, "t1": t1, "w": w, "ok": ok, "usual": usual, "price": fine["close"][fill], "filled": fine["t_close"][fill],
                           "sigma": sigma, **side})
             self.stats.append(shape(s, r, at))
         size = np.cumsum([0] + [len(p["at"]) for p in parts])
+        self.X = np.memmap(shelf, np.float32, "r+", shape=(size[-1], len(self.names)))
         self.of = {int(p["j"][0]): slice(a, b) for p, a, b in zip(parts, size[:-1], size[1:])}
         for k in list(parts[0]):
             setattr(self, k, np.concatenate([p.pop(k) for p in parts]))
@@ -314,27 +318,65 @@ def shape(symbol: str, r, at) -> dict:
 
 # --- models -----------------------------------------------------------------------------------------------------------------
 
+BATCH = 200_000
+
+
+class Part:
+    """Some rows and columns of a table too big to copy, read a batch at a time."""
+
+    def __init__(self, X, rows, columns):
+        self.X, self.rows, self.columns = X, rows, columns
+
+    def __len__(self):
+        return len(self.rows)
+
+    def batches(self):
+        for a in range(0, len(self.rows), BATCH):
+            yield slice(a, a + BATCH), self.X[self.rows[a:a + BATCH]][:, self.columns]
+
+
 def booster(device: str, objective: str = "binary:logistic"):
     def fit(X, y, w):
         import xgboost as xgb
-        d = xgb.QuantileDMatrix(X, y, weight=w, nthread=core.XGB["nthread"])
+
+        class Feed(xgb.DataIter):
+            def __init__(self):
+                super().__init__()
+                self.parts = X.batches()
+
+            def reset(self):
+                self.parts = X.batches()
+
+            def next(self, input_data):
+                if (part := next(self.parts, None)) is None:
+                    return 0
+                input_data(data=part[1], label=y[part[0]], weight=w[part[0]])
+                return 1
+
+        d = xgb.QuantileDMatrix(Feed(), nthread=core.XGB["nthread"])
         b = xgb.train({**core.XGB, "objective": objective, "device": device}, d, core.ROUNDS)
-        return lambda q: b.predict(xgb.DMatrix(q, nthread=core.XGB["nthread"]))
+        return lambda Q: np.concatenate([b.predict(xgb.DMatrix(q, nthread=core.XGB["nthread"])) for _, q in Q.batches()])
     return fit
 
 
 def line(X, y, w):
     """Weighted least squares on standardised inputs with core.ridge's penalty; a missing input counts as average."""
-    mean, sd = np.nanmean(X, axis=0, dtype=float), np.nanstd(X, axis=0, dtype=float)
+    n = total = square = 0.0
+    for _, q in X.batches():
+        q, ok = q.astype(float), np.isfinite(q)
+        n, total, square = n + ok.sum(axis=0), total + np.where(ok, q, 0).sum(axis=0), square + (np.where(ok, q, 0) ** 2).sum(axis=0)
+    mean = total / np.maximum(n, 1)
+    sd = np.sqrt(np.maximum(square / np.maximum(n, 1) - mean ** 2, 0))
+    sd = np.where(sd > 1e-9 * np.abs(mean), sd, 1.0)
     sd = np.where(sd > 0, sd, 1.0)
     scale = lambda q: np.clip(np.nan_to_num((q - mean) / sd), -10, 10)  # noqa: E731
-    base, A, b = np.average(y, weights=w), np.zeros((X.shape[1],) * 2), np.zeros(X.shape[1])
-    for a in range(0, len(X), 200_000):
-        Z = scale(X[a:a + 200_000])
-        A += Z.T @ (Z * w[a:a + 200_000, None])
-        b += Z.T @ (w[a:a + 200_000] * (y[a:a + 200_000] - base))
+    base, A, b = np.average(y, weights=w), np.zeros((len(X.columns),) * 2), np.zeros(len(X.columns))
+    for k, q in X.batches():
+        Z = scale(q)
+        A += Z.T @ (Z * w[k, None])
+        b += Z.T @ (w[k] * (y[k] - base))
     coef = np.linalg.solve(A + w.sum() / 100 * np.eye(len(b)), b)
-    return lambda q: np.concatenate([base + scale(q[a:a + 200_000]) @ coef for a in range(0, len(q), 200_000)] or [np.zeros(0)])
+    return lambda Q: np.concatenate([base + scale(q) @ coef for _, q in Q.batches()])
 
 
 def walk(rows, y, use, fit, columns, weight=None, min_rows: int = 2000) -> np.ndarray:
@@ -344,8 +386,8 @@ def walk(rows, y, use, fit, columns, weight=None, min_rows: int = 2000) -> np.nd
         learn, ask = np.flatnonzero(use & (rows.end < t)), np.flatnonzero(use & (rows.at >= t) & (rows.at < t + EVERY))
         if len(learn) < min_rows or not len(ask):
             continue
-        model = fit(rows.X[np.ix_(learn, columns)], y[learn].astype(np.float32), weight[learn].astype(np.float32))
-        out[ask] = model(rows.X[np.ix_(ask, columns)])
+        model = fit(Part(rows.X, learn, columns), y[learn].astype(np.float32), weight[learn].astype(np.float32))
+        out[ask] = model(Part(rows.X, ask, columns))
     return out
 
 
@@ -496,11 +538,10 @@ class Cross:
         self.sigma = world.sigma[day]
         t, j = np.nonzero(self.member)
         self.t, self.j = t, j
-        x = rows.X[last[t, j].astype(int)]
-        order = np.empty_like(x)
+        order = np.memmap(tempfile.TemporaryFile(), np.float32, "w+", shape=(len(t), rows.X.shape[1]))
         for a, b in zip(*(lambda c: (c[:-1], c[1:]))(np.r_[0, np.cumsum(np.bincount(t, minlength=len(at)))])):  # ranks within one time
             if b > a:
-                v = x[a:b]
+                v = rows.X[last[t[a:b], j[a:b]].astype(int)]
                 r = np.argsort(np.argsort(v, axis=0), axis=0).astype(np.float32)
                 order[a:b] = np.where(np.isnan(v), np.nan, r / max(b - a - 1, 1) - 0.5)
         self.X, self.w = order, np.ones(len(t))
