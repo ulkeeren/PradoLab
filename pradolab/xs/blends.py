@@ -113,12 +113,13 @@ class World:
         return np.where((at >= 0) & (self.rows >= ago), mk.zero(self.m.curve[np.maximum(at, 0)], years), np.nan)
 
     def funding(self, days: int = 30, ago: int = 0) -> np.ndarray:
-        """[months x M] the mean daily funding a long coin paid."""
+        """[months x M] the mean daily funding a long coin paid. A row of the panel holds what is paid from its midnight on, so the row
+        of the decision itself is not known yet."""
         p = self.more.coins
         if p is None:
             return np.full(self.alive.shape, np.nan)
         total = np.vstack([np.zeros(len(p.symbols)), np.cumsum(np.nan_to_num(p.funding), axis=0)])
-        to = np.searchsorted(p.day, self.now, "right") - ago
+        to = np.searchsorted(p.day, self.now) - ago
         col = {s: j for j, s in enumerate(list(p.symbols))}
         return self.each(self.coin, lambda c: np.where(to >= days, (total[np.maximum(to, 0), col[c]] - total[np.maximum(to - days, 0), col[c]]) / days, np.nan))
 
@@ -252,8 +253,9 @@ def crowd(w: World, side) -> np.ndarray:
     return np.isfinite(past).all(axis=0) & ((past <= past[0]).mean(axis=0) >= 0.8)
 
 
-def books(w: World, model: bool = True) -> tuple[dict, dict, dict]:
-    """({strategy: [months x M] weights}, {strategy: {ingredient: weights}}, {strategy: weights of its benchmark})."""
+def books(w: World, model: bool = True, since: int = FROM) -> tuple[dict, dict, dict]:
+    """({strategy: [months x M] weights}, {strategy: {ingredient: weights}}, {strategy: weights of its benchmark}). `since`: the first
+    year in which `model` decides; it says nothing before."""
     out, parts = {}, {}
     trend, paid = np.sign(w.back(pf.YEAR)), carry(w)
     three = np.isin(w.kind, ("bonds", "currencies", "coins")) & np.isfinite(paid + trend)
@@ -313,7 +315,7 @@ def books(w: World, model: bool = True) -> tuple[dict, dict, dict]:
 
     if model:
         x, y, columns = table(w, paid, vote, yes)
-        out["model"], parts["model"] = w.book(forecast(w, x, y, boosted)), {"ridge": w.book(forecast(w, x, y, ridge))}
+        out["model"], parts["model"] = w.book(forecast(w, x, y, boosted, since)), {"ridge": w.book(forecast(w, x, y, ridge, since))}
     out["mix"], parts["mix"] = w.sized(sum(out.values()) / len(out)), dict(out)
     return out, parts, {"stock_votes": hold(1.0), "hedge": parts["hedge"]["bond"]}
 
@@ -351,11 +353,11 @@ def table(w: World, paid, vote, yes) -> tuple[np.ndarray, np.ndarray, list[str]]
     return np.stack(list(x.values()), axis=2), np.clip(np.where(w.alive, y, np.nan) / np.maximum(w.vol, 1e-9) / math.sqrt(21), -4, 4), list(x)
 
 
-def forecast(w: World, x, y, fit) -> np.ndarray:
+def forecast(w: World, x, y, fit, since: int | None = None) -> np.ndarray:
     """[months x M] walk-forward: each January a model of all months whose outcome was complete by then."""
     out, year = np.full(y.shape, np.nan), w.month // 12
     usable = np.isfinite(x[:, :, 0]) & w.alive
-    for a in range(FROM - 1970, year[-1] + 1):
+    for a in range((since or FROM) - 1970, year[-1] + 1):
         test, begin = year == a, int(np.argmax(year == a))
         learn = usable & np.isfinite(y)
         learn[max(begin - 1, 0):] = False  # the outcome of the month before is known only at the close after the first decision

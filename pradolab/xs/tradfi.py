@@ -16,8 +16,8 @@ Needs the environment of the learned methods (requirements-ml.txt). There is no 
 
 **The world** (`world`): the 25 markets of `markets.load`, the coins of `markets.with_coins`, and after the last official day of a
 market the daily mark candles of its contract, less the funding a long pays. A return is always worked out inside one source.
-- The official files come out late (stocks two months, bonds and currencies a week) and nothing here downloads them: put new ones
-  in ROOT/markets/raw, the splice moves by itself. Markets without a contract (industries, most currencies) stop at their last
+- The official files come out late (stocks two months, bonds and currencies a week). They are downloaded again after every Saturday
+  06:00 UTC (`joined.weekly`), and the splice moves by itself. Markets without a contract (industries, most currencies) stop at their last
   official day; methods that look at them see that day's value. The yield curve also stands still until then.
 - A contract trades on weekends at a price its market makers invent, so weekend candles are left out, as for gold in
   `markets.py`: Monday's return runs from Friday's midnight. Holidays stay in as days that hardly move.
@@ -43,6 +43,8 @@ market the daily mark candles of its contract, less the funding a long pays. A r
 - Regimes as frozen in card TG-80: coins all together by `signals.state`, every other market by its own trends of 252 and 42 days
   (the same sign: bullish or bearish; opposite: neutral). What only holds longs waits for `bull`, trend rules for `trend`, mean
   reversion for `neutral`. Methods that name the regime themselves or only change sizes have no target. No rule here is only short.
+
+- The monthly strategies of `blends.py` and `value.py` come from `joined.py`: blends:NAME and value:NAME.
 
 **The clock**: the day of all markets ends at 00:00 UTC, three or four hours after New York closed, because that is when the
 candles end. The decision is made at 00:45 UTC, when the last funding is published and the coins' regime is known. The coins'
@@ -116,6 +118,7 @@ RULES = [(name, STRATEGIES[name].resolve()) for name in SINGLE] + [(name, params
 START_MS = 45 * MINUTE_MS
 OPEN_MS = 30 * MINUTE_MS  # after New York opens
 RETRY_MS = 10 * MINUTE_MS
+WEEK_MS, SATURDAY_MS = 7 * DAY_MS, 2 * DAY_MS + 360 * MINUTE_MS  # 1970 began on a Thursday; 06:00 UTC, after the reports of Friday
 UNUSED_S = 30 * 86_400  # models and forecasts nobody read for so long are deleted
 JOBS = 2
 LOCK = "tradfi/runner.lock"
@@ -371,12 +374,17 @@ def book(picks, x, size, on, risk: float) -> dict[str, float]:
     return {s: float(v * min(1.0, GROSS / gross)) for s, v in w.items()}
 
 
+def states(w: World, coin: float) -> np.ndarray:
+    """[P] the regime of each pick's market."""
+    names = w.m.name.tolist()
+    return np.array([coin if p.kind == "coins" else trends(turns.closes_of(w.m, names.index(p.market))[1][1:]) for p in w.picks])
+
+
 def accounts(w: World, said: dict, ruled: dict, coin: float) -> dict[str, dict]:
     """{account: {"about": for PUT /accounts, "weights", "state", "active"}}. `said[method]`: `says`; `ruled[rule]`: {market: position};
     `coin`: the regime of all coins, NaN if nobody knows: then the accounts that wait for one are left out where coins count."""
-    names, coins = w.m.name.tolist(), np.array([p.kind == "coins" for p in w.picks])
-    state = np.array([coin if p.kind == "coins" else trends(turns.closes_of(w.m, names.index(p.market))[1][1:]) for p in w.picks])
-    size, found, out = sizes(w), methods(), {}
+    coins = np.array([p.kind == "coins" for p in w.picks])
+    state, size, found, out = states(w, coin), sizes(w), methods(), {}
     of = lambda x: np.array([x.get(p.market, math.nan) for p in w.picks])  # noqa: E731
     base = of({k: v for k, (v, _) in said["trend12"].items()})
 
@@ -431,6 +439,11 @@ def _work(m, name, wanted, folder):
     return says(m, name, wanted, folder), time.perf_counter() - t0
 
 
+def _aside(fn, *a):
+    background()
+    return fn(*a)
+
+
 def decide(root, now: int, w: World | None = None, coin: float | None = None, names=None, jobs: int = JOBS) -> str:
     """Work out all accounts for the day of `now` and write them; returns the file."""
     day, t0 = now - now % DAY_MS, time.perf_counter()
@@ -466,7 +479,16 @@ def decide(root, now: int, w: World | None = None, coin: float | None = None, na
         except Exception as e:
             log.exception("nobody knows the regime of the coins: the accounts that wait for one stay as they are")
             coin, failed["coins' regime"] = math.nan, repr(e)
-    out = {"day": day, "accounts": accounts(w, said, ruled, coin), "failed": failed, "seconds": took}
+    every = accounts(w, said, ruled, coin)
+    if names is None:
+        from . import joined  # it needs this module
+        try:
+            with ProcessPoolExecutor(1) as pool:
+                every |= joined.accounts(root, w, coin, lambda *job: pool.submit(_aside, *job).result())
+        except Exception as e:
+            log.exception("the monthly strategies failed, their accounts stay as they are")
+            failed["joined"] = repr(e)
+    out = {"day": day, "accounts": every, "failed": failed, "seconds": took}
     atomic_write(path, lambda f: f.write(json.dumps(out).encode()))
     for e in os.scandir(folder):
         if e.stat().st_mtime < time.time() - UNUSED_S:
@@ -492,7 +514,8 @@ def send(desk: Desk, path: str, coins: bool) -> dict[str, int]:
         z = json.load(f)
     todo = {k: v for k, v in z["accounts"].items() if k.startswith("coins:") == coins}
     describe(desk, {name: a["about"] for name, a in todo.items()})
-    rows = [{"account": k, "id": _date(z["day"]), "decided_ms": z["day"], "weights": a["weights"], "state": a["state"], "active": a["active"]}
+    of = lambda a: a.get("day", z["day"])  # a monthly strategy has a day of its own: desk knows it already on the days between  # noqa: E731
+    rows = [{"account": k, "id": _date(of(a)), "decided_ms": of(a), "weights": a["weights"], "state": a["state"], "active": a["active"]}
             for k, a in todo.items()]
     count = dict.fromkeys(("accepted", "duplicate", "rejected"), 0)
     for i in range(0, len(rows), BATCH):
@@ -504,10 +527,16 @@ def send(desk: Desk, path: str, coins: bool) -> dict[str, int]:
     return count
 
 
+def weekly(root, now: int) -> str:
+    from . import joined
+    with ProcessPoolExecutor(1) as pool:
+        return pool.submit(_aside, joined.weekly, root, now).result()
+
+
 class Runner:
-    def __init__(self, root, desk: Desk, decide=decide, clock=now_ms, get=request_json):
-        self.root, self.desk, self.decide, self.clock, self.get = root, desk, decide, clock, get
-        self.wait, self.sent, self.calendar, self.asked = 0, {}, None, 0
+    def __init__(self, root, desk: Desk, decide=decide, clock=now_ms, get=request_json, weekly=weekly):
+        self.root, self.desk, self.decide, self.clock, self.get, self.weekly = root, desk, decide, clock, get, weekly
+        self.wait, self.rest, self.sent, self.calendar, self.asked = 0, 0, {}, None, 0
 
     def open(self, now: int) -> bool:
         if now - self.asked > 60 * MINUTE_MS:
@@ -533,6 +562,22 @@ class Runner:
                 count = send(self.desk, path, coins)
                 self.sent[coins] = day
                 log.info("sent %s, %s: %s", _date(day), "coins" if coins else "all others", count)
+        self.files(self.clock())
+
+    def files(self, now: int):
+        """The week's official files, once after each Saturday 06:00 UTC and never near the decision at midnight."""
+        saturday = (now - SATURDAY_MS) // WEEK_MS * WEEK_MS + SATURDAY_MS
+        path = os.path.join(self.root, "tradfi", "weekly", f"{_date(saturday)}.txt")
+        if os.path.exists(path) or now < self.rest or not 6 <= now % DAY_MS // (60 * MINUTE_MS) < 22:
+            return
+        try:
+            text = self.weekly(self.root, now)
+        except Exception:
+            self.rest = now + 60 * MINUTE_MS
+            return log.exception("no official files, next try in an hour")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        atomic_write(path, lambda f: f.write(text.encode()))
+        log.info("the week's official files: %s", text)
 
 
 def run(root, desk: Desk, once: bool = False) -> int:
@@ -580,7 +625,7 @@ def status(root, desk: Desk):
     except (OSError, RuntimeError) as e:
         return print(f"desk: no answer from {desk.url} ({e})")
     mine = [rows[k] for k in z["accounts"] if k in rows]
-    print(f"desk: {len(mine)} of {len(z['accounts'])} accounts, {sum(r['decided_ms'] == z['day'] for r in mine)} on this decision")
+    print(f"desk: {len(mine)} of {len(z['accounts'])} accounts, {sum(r['decided_ms'] == z['accounts'][r['name']].get('day', z['day']) for r in mine)} on this decision")
 
 
 def main():

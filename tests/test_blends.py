@@ -46,7 +46,7 @@ def test_nothing_unpublished_is_used():
 
     late = {n: {c: other(s, month - lag) for c, s in f.real.items()} if n == "real" else other(getattr(f, n), month - lag) for n, lag in LAGS.items()}
     f2 = replace(f, rate={c: other(s, now - DAY) for c, s in f.rate.items()}, commodity=other(f.commodity, now - 7 * DAY), **late)
-    fund = np.where(more.coins.day[:, None] > now, more.coins.funding * -7 + 0.001, more.coins.funding)
+    fund = np.where(more.coins.day[:, None] >= now, more.coins.funding * -7 + 0.001, more.coins.funding)
     lag = {"USD": 1, "AUD": 4, "NZD": 4}
     more2 = replace(more, cpi={c: other(s, month - lag.get(c, 2)) for c, s in more.cpi.items()}, jobs=other(more.jobs, month - 1),
                     coins=SimpleNamespace(**{**vars(more.coins), "funding": fund}))

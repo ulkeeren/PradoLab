@@ -223,7 +223,13 @@ class Desk:
 
 
 def test_the_runner_decides_once_and_sends_each_set_at_its_own_hour(tmp_path):
-    now, desk, tries = [MONDAY], Desk(), []
+    now, desk, tries, weeks = [MONDAY], Desk(), [], []
+
+    def weekly(root, at):
+        weeks.append(at)
+        if len(weeks) == 1:
+            raise OSError("no line")
+        return "fine"
 
     def decide(root, at):
         tries.append(at)
@@ -234,14 +240,16 @@ def test_the_runner_decides_once_and_sends_each_set_at_its_own_hour(tmp_path):
         one = {"about": {"group": "turning", "strategy": "x", "regime": None}, "weights": {"SPYUSDT": 0.1}, "state": None, "active": True}
         path.write_text(json.dumps({"day": MONDAY, "accounts": {"coins:x": one, "all:x": one}, "failed": {}, "seconds": {}}))
 
-    r = t.Runner(tmp_path, desk, decide, lambda: now[0], lambda url: calendar(MONDAY))
+    r = t.Runner(tmp_path, desk, decide, lambda: now[0], lambda url: calendar(MONDAY), weekly)
     seen = []
-    for h in (0.2, 0.75, 0.8, 1, 1.1, 14.9, 15.1, 15.2, 23.9):
+    for h in (0.2, 0.75, 0.8, 1, 1.1, 14.9, 15.1, 15.2, 16, 17, 23.9):
         now[0] = MONDAY + int(h * H)
         r.tick()
         seen.append([x["account"] for x in desk.rows])
     assert len(tries) == 2 and seen[2] == [] and seen[3] == ["coins:x"] == seen[5] and seen[6] == ["coins:x", "all:x"] == seen[-1]
     assert desk.rows[0]["id"] == "2026-01-05" and desk.rows[0]["decided_ms"] == MONDAY and desk.put == ["/accounts/coins%3Ax", "/accounts/all%3Ax"]
+    assert weeks == [MONDAY + int(h * H) for h in (14.9, 16)]  # not at night, again after an hour, then not before next Saturday
+    assert (tmp_path / "tradfi" / "weekly" / "2026-01-03.txt").read_text() == "fine"
 
 
 def test_a_decision_from_world_to_file(tmp_path):

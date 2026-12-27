@@ -1161,17 +1161,17 @@ four parts are above zero, it survives double costs, it improves the trend rule,
 
 | strategy | from | Sharpe | best ingredient alone | since 2010 | |
 |---|---|---|---|---|---|
-| `mix` | 1927 | 1.03 | 0.79 (`trend_carry`) | 0.87 | passed |
+| `mix` | 1927 | 1.03 | 0.79 (`trend_carry`) | 0.86 | passed |
 | `trend_carry`: the trend where the interest agrees | 1962 | 1.00 | 0.82 (carry) | 0.45 | passed |
 | `commodity`: raw materials up: their exporters, industry, short bonds | 1973 | 0.85 | 0.67 (bond) | 0.43 | passed |
-| `everywhere`: value, momentum and carry in every market | 1927 | 0.43 | 0.37 (momentum) | -0.04 | passed, dead since 2010 |
+| `everywhere`: value, momentum and carry in every market | 1927 | 0.43 | 0.37 (momentum) | -0.05 | passed, dead since 2010 |
 | `macro`: votes of jobs, inflation, rates, dollar and stocks | 1965 | 0.56 | 0.57 (rates) | 0.03 | |
 | `fx_brake`: five currency books, smaller under stress | 1973 | 0.49 | 0.78 (no brake) | 0.63 | |
-| `coins_calm`: coin trend without the crowded ones | 2020 | 0.18 | 0.07 (trend) | 0.18 | |
+| `coins_calm`: coin trend without the crowded ones | 2020 | 0.06 | 0.07 (trend) | 0.06 | |
 | `coins_world`: coins by dollar, yields and stocks | 2020 | -0.66 | 0.41 (stocks) | -0.66 | |
 | `stock_votes`: five votes on how much US stocks, gain over holding | 1978 | +0.06 | +0.07 (credit) | -0.07 | |
 | `hedge`: bonds or trend beside stocks, gain over always bonds | 1972 | +0.27 | +0.28 (trend) | -0.04 | |
-| `model`: every market and every source in one XGBoost, refitted each January | 1973 | 0.81 | 1.06 (ridge regression) | 0.49 | |
+| `model`: every market and every source in one XGBoost, refitted each January | 1973 | 0.81 | 1.06 (ridge regression) | 0.47 | |
 
 - **The model lost to a straight line.** A ridge regression on the same table makes 1.06 (0.69 since 2010), the trees 0.81: 0.24 less, with an error of 0.14. The
   model meets every other condition, but its trees add nothing to a plain sum of the same columns.
@@ -1185,6 +1185,8 @@ four parts are above zero, it survives double costs, it improves the trend rule,
 - Two faults showed in the first run and are logged in the plan. Short coins resized once a month grew while they lost: XRP in November 2024 cost
   `coins_world` 165% of its account in one day. Positions now return to size every five days. And `reality_check` read the zeros before a short trial's start as
   data, took blocks of four years and gave everything p = .3; `blends.luck` takes the block length from each trial's own life.
+- A third fault was found on 27 December while putting the rules live (TG-86): they read the funding of the 24 hours after the decision. Without it
+  `coins_calm` falls from 0.18 to 0.06; nothing else moves by more than 0.02 and the same four pass. The table shows the corrected run.
 
 ### Trading a US release (`pradolab/xs/release.py`, `newsbooks.py`, TG-67)
 
@@ -1576,6 +1578,12 @@ python -m pradolab.xs.tradfi   run --root E:\tgdata                   # stocks, 
   lies in: use a worktree of its own, so that switching branches does not change what runs.
 - Each runner has `status`, says when it decides at the top of its module, and calls the code of the backtest: `deskrun` 335 signals on 472
   accounts, `deskfast` 552 on 564, `tradfi` about 145 accounts. 574 of the coin signals are XGBoost models.
+- `joined` (TG-86), run by `tradfi`, follows the monthly rules of `value.py` and `blends.py` in two ways. **On paper accounts** `blends:NAME` and `value:NAME`,
+  with only the 18 markets of the 35 that have a contract: four currencies instead of 14, one bond instead of four, no industries, at most twice the capital
+  instead of five times. **On official closes**, all markets, about two months late: `python -m pradolab.xs.joined --root E:\tgdata`. Every decision is
+  written once with the day it was made and the last day of each series it knew. The first month that counts there is December 2026.
+- `joined.weekly` downloads the official files that still change after every Saturday 06:00 UTC, 42 MB, and swaps them in only if every reader still works and
+  no series ends earlier than before. What happened is in `ROOT/tradfi/weekly`.
 - A signal with a target regime has two accounts, NAME and NAME@trend, @neutral, @bull or @bear; the second one trades only while
   that regime is on. The targets were written down before the first decision (card TG-80, `signals.TARGET`).
 - **Same decisions as the backtest**, checked on stored days: the 339 accounts of rules and 40 of models on three days each,

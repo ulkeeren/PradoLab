@@ -11,9 +11,12 @@
 - Caldara & Iacoviello, geopolitical risk (daily); Baker, Bloom & Davis, economic policy uncertainty (daily); Gilchrist &
   Zakrajsek as the Federal Reserve updates it, excess bond premium (monthly). All three are revised after the fact.
 - Philadelphia Fed, Real-Time Data Set: first, second and third release of prices, jobs, production and housing starts.
+`PRICES` are the files of `markets.py`, in ROOT/markets/raw. `joined.refresh` downloads what `changing` names every week (TG-86).
 """
 import argparse
+import datetime
 import os
+import re
 import time
 import zipfile
 
@@ -22,7 +25,7 @@ from ..record.backfill import OPENER, _req
 CFTC = "https://www.cftc.gov/files/dea/history/"
 BIS = "https://data.bis.org/static/bulk/"
 PHILLY = "https://www.philadelphiafed.org/-/media/frbp/assets/surveys-and-data/real-time-data/data-files/xlsx/"
-YEARS = range(2017, 2027)
+YEARS = range(2017, datetime.date.today().year + 1)
 URLS = {url.rsplit("/", 1)[1].split("?")[0]: url for url in (
     CFTC + "deacot1986_2016.zip", *(f"{CFTC}deacot{y}.zip" for y in YEARS),
     CFTC + "fut_disagg_txt_hist_2006_2016.zip", *(f"{CFTC}fut_disagg_txt_{y}.zip" for y in YEARS),
@@ -34,8 +37,20 @@ URLS = {url.rsplit("/", 1)[1].split("?")[0]: url for url in (
     "https://www.federalreserve.gov/econres/notes/feds-notes/ebp_csv.csv",
     *(f"{PHILLY}{n}_first_second_third.xlsx" for n in ("pcpi", "pcpix", "pconx", "employ_pct_chg", "ipt", "hstarts")))}
 URLS["BCPI_WEEKLY.csv"] = "https://www.bankofcanada.ca/valet/observations/group/BCPI_WEEKLY/csv"
+FRENCH = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/"
+PRICES = {**{n: FRENCH + n for n in ("F-F_Research_Data_Factors_daily_CSV.zip", "5_Industry_Portfolios_daily_CSV.zip")},
+          "feds200628.csv": "https://www.federalreserve.gov/data/yield-curve-tables/feds200628.csv",
+          "H10.zip": "https://www.federalreserve.gov/datadownload/Output.aspx?rel=H10&filetype=zip"}
 MOST, SPEED = 30 << 20, 1.5e6  # bytes a file, bytes a second: the recorder shares the line
 MAGIC = {"zip": b"PK\x03\x04", "xlsx": b"PK\x03\x04", "xls": b"\xd0\xcf\x11\xe0"}
+
+
+def changing(today: datetime.date) -> dict[str, str]:
+    """{path below ROOT: url} of the files that are not finished yet. The CFTC's file of a year is, a month after its end."""
+    years = {today.year, (today - datetime.timedelta(31)).year}
+    of = {n: re.search(r"(\d{4})\.zip$", n) for n in URLS}
+    return {**{f"markets/raw/{n}": u for n, u in PRICES.items()},
+            **{f"fundamentals/raw/{n}": u for n, u in URLS.items() if not of[n] or int(of[n][1]) in years}}
 
 
 def fetch(url: str, dest: str, opener=OPENER) -> int:
