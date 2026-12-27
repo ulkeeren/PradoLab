@@ -1,4 +1,4 @@
-"""How to split the risk over stocks, bonds, currencies, gold and coins: every rule on the same markets and costs (TG-77, TG-82).
+"""How to split the risk over stocks, bonds, currencies, gold and coins: every rule on the same markets and costs (TG-77, TG-82, TG-91).
 
     python -m pradolab.xs.portfolio --root E:\\tgdata --coins PANEL.npz
 
@@ -28,7 +28,7 @@ from functools import cached_property, partial
 
 import numpy as np
 from scipy import sparse
-from scipy.optimize import linprog
+from scipy.optimize import linprog, minimize
 
 from ..backtest.hrp import hrp, min_variance_long
 from ..backtest.reality import reality_check
@@ -138,12 +138,16 @@ def decide(m, g: Grid, side, fn, start: int = 0, look: int = LOOK) -> tuple[np.n
             after = np.flatnonzero(state[:t] == state[t]) + 1
             after = after[np.isfinite(g.x[np.ix_(after, on)]).all(axis=1)][-look:]
             return Window(x[np.ix_(after, on)] * s, m.kind[on]) if state[t] >= 0 and len(after) >= look // 2 else now
-        w = np.asarray(fn(replace(now, alike=alike)), dtype=float)
-        if np.abs(w).sum() > 0:
-            w = w / np.abs(w).sum()
-            vol = (x[t - FAST + 1:t + 1, on] @ (w * s)).std() * math.sqrt(YEAR)
-            out[k, on] = w * s * min(TARGET / max(vol, 1e-9), MOST)
+        out[k, on] = scaled(x[t - FAST + 1:t + 1, on], np.asarray(fn(replace(now, alike=alike)), dtype=float) * s)
     return rows, out
+
+
+def scaled(x, w) -> np.ndarray:
+    """Signed weights at `TARGET` volatility, measured on the days `x`."""
+    if not np.abs(w).sum() > 0:
+        return w
+    w = w / np.abs(w).sum()
+    return w * min(TARGET / max((x @ w).std() * math.sqrt(YEAR), 1e-9), MOST)
 
 
 def trade(m, g: Grid, rows, weights) -> dict:
@@ -268,9 +272,107 @@ RULES = {"vt4": lambda w: _inside(w, lambda c: ivp(c ** 2), _ivol),  # 1 / varia
          "markowitz": markowitz, "epo0": epo(0.0), "epo50": epo(0.5), "epo75": epo(0.75),
          "cvar": lambda w: min_cvar(w.weeks), "kinds_cvar": kinds_cvar, "cdar": lambda w: min_cdar(w.r),
          "cvar_state": lambda w: min_cvar(w.alike().weeks), "minvar_state": lambda w: RULES["minvar"](w.alike())}
-TRIALS = (*RULES, "epo_past", "brake")
+TRIALS = (*RULES, "epo_past", "brake", "har", "kinds_har", "learned")
 BUDGET, LEAST = 0.15, 0.25  # brake: the fall from the year's peak at which the book is smallest, and that size
 FIRST_CHOICE = 15 * YEAR  # epo_past: years of its own record before it chooses; half-way until then
+
+
+# ---- rules that learn from the months before (card TG-91)
+
+AVERSION = 5.0  # learned: the price of variance (Brandt, Santa-Clara & Valkanov 2009)
+FIRST_FIT, FIRST_FORECAST = 120, 26  # months before learned and har start
+
+
+@dataclass(frozen=True)
+class Months:
+    """One row a decision, one column a market of the panel; what a market did after a decision is known two decisions later."""
+    side: np.ndarray  # [K x M] 1, -1, or 0: not in the book
+    windows: list  # [K] Window of the markets in the book
+    moved: np.ndarray  # [K x M] volatility a day over the last month, the last quarter and the whole window
+    then: np.ndarray  # [K x M] volatility a day over the month after
+    traits: np.ndarray  # [K x M x 4], see `learned`
+    cov: np.ndarray  # [K x M x M] over the last `FAST` days, of the markets as they are held
+    gain: np.ndarray  # [K x M] return between this decision's trades and the next ones', as held
+    cost: np.ndarray  # [M]
+
+
+def months(m, g: Grid, side, rows, look: int = LOOK) -> Months:
+    x, (k_, m_) = np.nan_to_num(g.x), (len(rows), g.x.shape[1])
+    size = lambda r: np.sqrt((r ** 2).mean(axis=0))  # noqa: E731
+    windows, moved, then, traits, cov, gain = [], np.zeros((k_, m_, 3)), np.zeros((k_, m_)), np.zeros((k_, m_, 4)), np.zeros((k_, m_, m_)), np.zeros((k_, m_))
+    for k, t in enumerate(rows):
+        on = np.flatnonzero(side[t])
+        s = side[t, on]
+        w = Window(x[t - look + 1:t + 1, on] * s, m.kind[on])
+        windows.append(w)
+        if not len(on):
+            continue
+        month, whole = size(w.r[-21:]), size(w.r)
+        moved[k, on] = np.column_stack([month, size(w.r[-63:]), whole])
+        then[k, on] = size(x[t + 1:t + 22, on])
+        traits[k, on] = np.clip(np.column_stack([w.r.sum(axis=0) / (whole * math.sqrt(look) + 1e-9), w.r[-21:].sum(axis=0) / (whole * math.sqrt(21) + 1e-9),
+                                                 np.log((month + 1e-6) / (whole + 1e-6)), (w.corr.sum(axis=1) - 1) / max(len(on) - 1, 1)]), -3, 3)
+        cov[np.ix_([k], on, on)] = np.atleast_2d(np.cov(w.r[-FAST:].T, bias=True))
+        if k + 1 < k_:
+            gain[k, on] = (np.prod(1 + x[t + 2:rows[k + 1] + 2, on], axis=0) - 1) * s
+    return Months(side[rows], windows, moved, then, traits, cov, gain, np.array([COST[k] for k in m.kind]) / 1e4)
+
+
+def forecasts(p: Months) -> list[np.ndarray]:
+    """[K] each market's volatility over the coming month: one regression of its log on the logs of the last month's, the last
+    quarter's and the whole window's, for all markets together (HAR, Corsi 2009), fitted at every decision on the months known by
+    then. `Window.vol` until there are two years of them."""
+    a, b, out = np.zeros((4, 4)), np.zeros(4), []
+    for k, w in enumerate(p.windows):
+        if k >= 2:  # the month after decision k - 2 is over
+            ok = (p.moved[k - 2].min(axis=1) > 0) & (p.then[k - 2] > 0)  # a pegged currency does not move
+            z = np.column_stack([np.ones(ok.sum()), np.log(p.moved[k - 2][ok])])
+            a, b = a + z.T @ z, b + z.T @ np.log(p.then[k - 2][ok])
+        now = p.moved[k][p.side[k] != 0]
+        out.append(np.exp(np.column_stack([np.ones(len(now)), np.log(np.maximum(now, 1e-6))]) @ np.linalg.solve(a, b)) if k >= FIRST_FORECAST else w.vol)
+    return out
+
+
+def with_forecast(rule: str):
+    def fn(p: Months) -> list[np.ndarray]:
+        out = []
+        for w, vol in zip(p.windows, forecasts(p)):
+            w = replace(w)
+            w.__dict__["vol"] = vol  # in place of the cached property
+            out.append(PLAIN[rule](w) if len(vol) else vol)
+        return out
+    return fn
+
+
+def policy(theta, p: Months, k) -> np.ndarray:
+    """[k x M] the weights before scaling: inverse volatility, tilted by the traits."""
+    w = np.where(p.side[k] != 0, np.exp(np.clip(p.traits[k] @ theta, -20, 20)) / np.maximum(p.moved[k, :, 2], 1e-6), 0)
+    return w / np.maximum(w.sum(axis=1, keepdims=True), 1e-12)
+
+
+def regret(theta, p: Months, known: int) -> float:
+    """What a year of the policy was worth over the first `known` months, after costs, with the sign turned."""
+    k = slice(0, known)
+    w = policy(theta, p, k)
+    vol = np.sqrt(np.einsum("ki,kij,kj->k", w, p.cov[k], w) * YEAR)
+    w = w * np.minimum(TARGET / np.maximum(vol, 1e-9), MOST)[:, None]
+    x = (w * p.gain[k]).sum(axis=1) - np.abs(np.diff(w * p.side[k], axis=0, prepend=0)) @ p.cost
+    return -12 * float(x.mean() - AVERSION / 2 * x.var())
+
+
+def learned(p: Months) -> list[np.ndarray]:
+    """The weights themselves are what is learned (Brandt et al. 2009; Broda, De Nard & Walker 2026 with a network): four numbers
+    for all markets together say how far to lean from inverse volatility toward the last year's return, the last month's, a month
+    wilder than the year, and a high correlation with the others. Fitted once a year on all months known by then."""
+    theta, out = np.zeros(4), []
+    for k in range(len(p.windows)):
+        if k >= FIRST_FIT and k % 12 == 0:
+            theta = minimize(regret, theta, (p, k - 1), method="Nelder-Mead", options={"xatol": 1e-2, "fatol": 1e-5}).x
+        out.append(policy(theta, p, slice(k, k + 1))[0][p.side[k] != 0])
+    return out
+
+
+LEARN = {"har": with_forecast("ivol"), "kinds_har": with_forecast("kinds ivol"), "learned": learned}
 
 
 def net(run: dict, times: float = 1.0, borrow: float = 0.0) -> np.ndarray:
@@ -308,6 +410,16 @@ def bench(m, g: Grid, book: str, kinds, start: int, look: int = LOOK, names=None
         c = np.cumsum(net(trade(m, g, rows, w)))
         w = w * np.array([np.clip(1 - (c[max(t - look, 0):t + 1].max() - c[t]) / BUDGET, LEAST, 1) for t in rows])[:, None]
         out["brake"] = {**trade(m, g, rows, w), "weights": w, "rows": rows}
+    learn = {n: fn for n, fn in LEARN.items() if names is None or n in names}
+    if learn:
+        rows = g.ends[g.ends >= max(start, look - 1)]
+        p, x = months(m, g, side, rows, look), np.nan_to_num(g.x)
+        for name, fn in learn.items():
+            w = np.zeros(p.side.shape)
+            for k, v in enumerate(fn(p)):
+                on = np.flatnonzero(p.side[k])
+                w[k, on] = scaled(x[rows[k] - FAST + 1:rows[k] + 1, on], v * p.side[k, on])
+            out[name] = {**trade(m, g, rows, w), "weights": w, "rows": rows}
     return out
 
 

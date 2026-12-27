@@ -111,6 +111,70 @@ def test_no_rule_sees_tomorrow_and_every_book_has_the_wanted_size():
             assert not a["ivol"]["weights"][a["ivol"]["rows"] < 451, 5].any()  # a market needs a year of its own
 
 
+def long_world(t=2600, seed=0, lean=0.0, calm=0.0):
+    """`world` for years: volatility comes in waves (`calm`), and what rose over a year goes on rising (`lean`)."""
+    m, rng = world(t, seed), np.random.default_rng(seed + 9)
+    wave = np.zeros((t, 6))
+    for k in range(1, t):
+        wave[k] = 0.98 * wave[k - 1] + calm * rng.normal(0, 1, 6)
+    r = rng.normal(0, 1, (t, 6)) * 0.01 * np.exp(wave)
+    for k in range(252, t):
+        r[k] += lean * np.sign(r[k - 252:k].sum(axis=0)) * 0.01
+    m.r, m.price = r, np.exp(np.cumsum(np.log1p(r), axis=0))
+    return m
+
+
+def seen(m, book="hold", kinds=("stocks", "bonds")):
+    g = pf.grid(m)
+    side = pf.sides(m, g, book, kinds)
+    rows = g.ends[g.ends >= 252]
+    return g, pf.months(m, g, side, rows)
+
+
+def test_learning_rules_know_only_months_that_are_over(monkeypatch):
+    monkeypatch.setattr(pf, "FIRST_FIT", 24)
+    m = long_world(1500, 1, 0.1, 0.1)
+    cut = int(pf.grid(m).ends[45])
+    later = SimpleNamespace(**vars(m))
+    later.price = m.price.copy()
+    later.price[cut + 1:] *= np.exp(np.cumsum(np.random.default_rng(5).normal(0, 0.05, later.price[cut + 1:].shape), axis=0))
+    for book in ("hold", "trend"):
+        a, b = (pf.bench(v, pf.grid(v), book, ("stocks", "bonds", "currencies"), 252, names=(*pf.LEARN, "ivol")) for v in (m, later))
+        for name in pf.LEARN:
+            n = int((a[name]["rows"] <= cut).sum())
+            assert n > 30 and np.allclose(a[name]["weights"][:n], b[name]["weights"][:n]), name
+            assert not np.allclose(a[name]["weights"][n:], b[name]["weights"][n:]), name
+            assert not np.allclose(a[name]["weights"][28:n], a["ivol"]["weights"][28:n]), name
+
+
+def test_the_forecast_is_better_than_yesterday_and_the_policy_finds_what_pays(monkeypatch):
+    monkeypatch.setattr(pf, "FIRST_FIT", 36)
+    _, p = seen(long_world(2600, 2, 0.0, 0.12))
+    said, miss = pf.forecasts(p), {"har": [], "plain": []}
+    for k in range(pf.FIRST_FORECAST, len(said) - 1):
+        on = p.side[k] != 0
+        for name, v in (("har", said[k]), ("plain", p.windows[k].vol)):
+            miss[name].append(np.abs(np.log(v / p.then[k, on])))
+    assert np.mean(miss["har"]) < 0.95 * np.mean(miss["plain"])
+    m = long_world(2600, 3, 0.15)
+    g, p = seen(m)
+    theta = pf.minimize(pf.regret, np.zeros(4), (p, len(p.windows) - 1), method="Nelder-Mead").x
+    assert theta[0] > 0.3 and pf.regret(theta, p, len(p.windows) - 1) < pf.regret(np.zeros(4), p, len(p.windows) - 1)
+    runs = pf.bench(m, g, "hold", ("stocks", "bonds"), 252, names=("ivol", "learned"))
+    assert pf.sharpe(pf.net(runs["learned"])[1100:]) > pf.sharpe(pf.net(runs["ivol"])[1100:])
+
+
+def test_what_the_policy_learns_from_is_what_trading_gives():
+    m = long_world(2600, 4, 0.1, 0.05)
+    g, p = seen(m, "trend", ("stocks", "bonds", "currencies"))
+    rows, theta, n = g.ends[g.ends >= 252], np.array([0.5, -0.3, 0.2, 0.1]), len(p.windows) - 1
+    w = pf.policy(theta, p, slice(None))
+    w = np.array([pf.scaled(g.x[t - 59:t + 1], a * s) for t, a, s in zip(rows, w, p.side)])
+    day = pf.net(pf.trade(m, g, rows, w))
+    month = np.array([np.prod(1 + day[a + 2:b + 2]) - 1 for a, b in zip(rows[:-1], rows[1:])])
+    assert -pf.regret(theta, p, n) == pytest.approx(12 * (month.mean() - 2.5 * month.var()), abs=0.01)  # it leaves out the drift
+
+
 def test_a_delisted_market_leaves_the_book():
     m = world()
     m.r[500:, 1], m.price[500:, 1] = np.nan, np.nan
@@ -121,7 +185,7 @@ def test_a_delisted_market_leaves_the_book():
 def test_the_table_judges_against_the_best_plain_rule():
     m = world(720, 3)
     rows = pf.judge(m, pf.grid(m), "trend", ("stocks", "bonds", "currencies"), 252)
-    assert len(rows) == 23 and sum(v["best_plain"] for v in rows) == 1
+    assert len(rows) == 26 and sum(v["best_plain"] for v in rows) == 1
     best = next(v for v in rows if v["best_plain"])
     assert best["ahead"] == [0, 0, 0, 0] and best["sharpe"] == max(v["sharpe"] for v in rows if "p" not in v)
     assert not any(v.get("passed") for v in rows)
