@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import threading
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -308,11 +309,24 @@ def test_a_coin_that_left_the_universe_is_read_to_its_end_and_a_missing_one_stop
             raise ConnectionError("no such symbol")
         lh.store_marks(Path(runner.tail.dir), symbols[0], np.array([D0]), np.array([1.0]))
     runner.tail.marks = marks
-    runner.collect(h), runner.collect(h + 4 * HOUR)
-    assert asked == [("BTCUSDT", h), ("S0USDT", D0 + 26 * DAY_MS), ("S1USDT", h), ("BTCUSDT", h + 4 * HOUR), ("S1USDT", h + 4 * HOUR)]
+    runner.collect(h)
+    assert sorted(asked) == [("BTCUSDT", h), ("S0USDT", D0 + 26 * DAY_MS), ("S1USDT", h)]
+    asked.clear(), runner.collect(h + 4 * HOUR)
+    assert sorted(asked) == [("BTCUSDT", h + 4 * HOUR), ("S1USDT", h + 4 * HOUR)]
     assert list(runner.s["errors"]) == ["the data of S1USDT"]
     p, _ = runner.window(h)
     assert p.universe[:21, :2].all() and not p.universe[21:, 1].any() and not p.universe[:, 2].any()
+
+
+def test_coins_are_read_side_by_side(runner):
+    """One by one they took longer than the hourly models wait, and 514 books missed their decision every 4 hours."""
+    names = np.array([f"S{i}USDT" for i in range(D.AT_ONCE)])
+    runner.day = {"day": D0 + np.arange(41) * DAY_MS, "symbols": names, "universe": np.ones((41, len(names)), bool),
+                  "member": np.zeros((41, len(names)), bool), "hole": np.zeros(41, bool)}
+    together = threading.Barrier(D.AT_ONCE)
+    runner.tail.marks = lambda symbols, end: together.wait(10)  # breaks unless all of them are being read
+    runner.collect(D0 + 40 * DAY_MS + HOUR)
+    assert not runner.s["errors"] and runner.complete == set(names)
 
 
 def test_the_tail_begins_in_the_store_and_reads_a_taker_ratio_where_the_files_have_it(tmp_path):

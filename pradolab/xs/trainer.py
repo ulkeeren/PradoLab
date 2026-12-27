@@ -63,7 +63,7 @@ PACE = 28
 NIGHT = ((23 * 60 + 50) * MINUTE_MS, (25 * 60 + 20) * MINUTE_MS)  # UTC; 02:50 to 04:20 in Istanbul, which has no summer time
 AROUND = 30 * MINUTE_MS  # a US release
 # GB free to start; a job is ended when less than SCARCE of commit is left. A family of challengers takes up to 2.2. With 1.0 left
-# Windows stalled for a minute and the hourly signals missed a decision (2026-12-27).
+# Windows stalled for a minute (2026-12-27).
 RAM, COMMIT, SCARCE = 3.0, 3.7, 1.5
 MORE = 75  # the exit code of a job that has parts left: it is started again as soon as there is room
 LONG = 9 * 60  # minutes: a longer job starts anyway and is cut into nights

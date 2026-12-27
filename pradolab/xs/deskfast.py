@@ -57,6 +57,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from decimal import ROUND_DOWN, ROUND_UP
 from logging.handlers import RotatingFileHandler
 from urllib.parse import quote
@@ -90,6 +91,7 @@ STEP_MS = hourly.STEP * HOUR_MS
 CANDLE_MS, STRADDLE_MS, COLLECT_MS, HOURLY_MS, NEWDAY_MS = 3_000, 5_000, 8_000, 170_000, 40 * MINUTE_MS
 LATE_MS = 60_000  # a decision later than this is missed
 PAUSE_S = 0.2  # between two requests: the recorder shares the line
+AT_ONCE = 4  # coins read side by side: one by one, 47 coins took 4 min 20 s, and the hourly models start after 2 min 50 s
 GIVE_UP_MS = 95_000  # the paper books stop waiting for a figure after 90 s
 STAY = 5  # days a coin's data go on after it left the universe: outcomes run up to 72 hours
 LOCK = "desk/fast/runner.lock"
@@ -690,21 +692,27 @@ class Runner:
         inside the window too: the past days of a rank need them."""
         if self.day is None:
             raise LookupError("no day file yet")
-        day, inside, members = self.day["day"], self.day["universe"], set(self.coins("member", 0))
+        day, inside, members, todo = self.day["day"], self.day["universe"], set(self.coins("member", 0)), []
         for s, was in zip(self.day["symbols"].tolist(), inside.T):
             if not was.any():
                 continue
             end = min(h, int(day[np.flatnonzero(was)[-1]]) + (STAY + 1) * DAY_MS)
             if end < h and s in self.complete:
                 continue
-            try:
-                self.tail.marks([s], end)
-                if s in members:
-                    self.tail.metrics([s], end - 1)
-                self.complete.add(s)
-                self.fine(f"the data of {s}")
-            except Exception as e:  # not fresh, so not in the universe of this row
-                self.failed(f"the data of {s}", e)
+            todo.append((s, end))
+
+        def read(s, end):
+            self.tail.marks([s], end)
+            if s in members:
+                self.tail.metrics([s], end - 1)
+        with ThreadPoolExecutor(AT_ONCE) as pool:
+            for s, done in [(s, pool.submit(read, s, end)) for s, end in todo]:
+                try:
+                    done.result()
+                    self.complete.add(s)
+                    self.fine(f"the data of {s}")
+                except Exception as e:  # not fresh, so not in the universe of this row
+                    self.failed(f"the data of {s}", e)
 
     def hourly(self, h: int, wait: bool = True):
         """Decide at the full hour `h` and send at h + 5 minutes."""
