@@ -1,4 +1,6 @@
 """The three parts of a coin's day and the forecast at an opening (TG-65)."""
+import importlib.util
+
 import numpy as np
 import pytest
 from test_classics import DAY, cut, market
@@ -8,6 +10,7 @@ from pradolab.xs.learned import core, sessions
 from pradolab.xs.panel import DailyPanel
 
 MIN = 60_000
+boosted = pytest.mark.skipif(importlib.util.find_spec("xgboost") is None, reason="needs requirements-ml.txt")
 ms = lambda s: int(np.datetime64(s, "ms").astype(np.int64))  # noqa: E731
 
 
@@ -102,6 +105,20 @@ def test_the_state_at_an_opening_holds_only_what_came_before():
         f["rate"][f["ts"] >= x.t0 + a * MIN] = 9
     after = sessions.state(p, x)["X"]
     assert np.array_equal(after[:t + 1], s["X"][:t + 1], equal_nan=True)
+
+
+@pytest.mark.parametrize("model", ["line", pytest.param("boost", marks=boosted)])
+def test_a_forecast_does_not_change_when_the_future_does(model):
+    p, x = minutes(edge=0.02)
+    before = sessions.forecast(p, lab.context(p) | {"intraday": x, "start": 366, "cost": {}}, model)
+    t = core.FIRST + 60  # models before and after it
+    a = x.at(int(p.day[t]), "newyork", (8, 0))
+    for bar in x.bars.values():
+        for v in bar.values():
+            v[a:] *= 1 + np.random.default_rng(1).normal(0, 0.05, len(v) - a)
+    after = sessions.forecast(p, lab.context(p) | {"intraday": x, "start": 366, "cost": {}}, model)
+    assert np.isfinite(before[t - 30:t]).any() and np.array_equal(before[:t], after[:t], equal_nan=True)
+    assert not np.array_equal(before[t:], after[t:], equal_nan=True)
 
 
 def test_a_planted_edge_is_found_traded_and_priced():
