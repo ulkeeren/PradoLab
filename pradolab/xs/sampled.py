@@ -161,7 +161,7 @@ class World:
         day, listed, inside = self.panel()
         recent = {s for s, x in zip(listed, inside[day >= day[-1] - 90 * DAY_MS].T) if x.any()}
         old = dollar.names(root, dollar.HISTORY)  # a coin that only the recorder has and nobody may hold teaches nothing yet
-        want = {s for s in old | dollar.names(root, dollar.LIVE) if s in old | recent or kinds.get(s, "COIN") != "COIN"}
+        want = {s for s in old | dollar.names(root, dollar.TRADFI) | dollar.names(root, dollar.LIVE) if s in old | recent or kinds.get(s, "COIN") != "COIN"}
         for s, x in self.chunks(sorted(want if symbols is None else want & set(symbols))):
             if len(x["close"]) >= MIN_FINE:
                 self.fine[s] = {"t_close": x["t_close"], "close": x["close"], "usd": x["usd"].astype(np.float32)}

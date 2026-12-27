@@ -29,12 +29,11 @@ from ..backtest.data import DAY_MS, HOUR_MS, LoadStats, hour_trades
 from ..control import background
 from ..record.backfill import PauseRule, recorder_signal
 from ..record.store import atomic_write
-from ..record.vision import load_manifest
 from . import ohlcv
 
 log = logging.getLogger("pradolab.dollar")
 
-HISTORY, LIVE = "binance_futures_hist", "binance_futures"
+HISTORY, TRADFI, LIVE = EXCHANGES = "binance_futures_hist", "binance_futures_hist_tradfi", "binance_futures"  # coins; the rest
 PER_DAY, DAYS, MIN_DAYS = 200, 30, 5
 TWINS = ("BTCBUSD", "BTCUSDC", "ETHBUSD", "ETHUSDC")  # BTC and ETH once more
 COLUMNS = ("agg_id", "ts", "price", "qty", "is_sell")  # agg_id orders the trades of one millisecond
@@ -101,7 +100,7 @@ def sizes(root, exchange: str, start: int, end: int, fetch=ohlcv.fetch) -> dict[
     daily, days = {}, (end - first) // DAY_MS
     stored = {s for t in range(start, end, 7 * DAY_MS) for s in
               pq.read_table(segment(root, exchange, t), columns=["symbol"], read_dictionary=["symbol"])["symbol"].unique().to_pylist()}
-    if exchange == HISTORY:  # the lab's own daily candles; row t ended at midnight t
+    if exchange != LIVE:  # the lab's own daily candles; row t ended at midnight t
         path = max(glob.glob(os.path.join(root, "xs", "ohlcv-*.npz")), key=os.path.getmtime)
         with np.load(path) as z:
             volume, at = z["volume"], (_day(os.path.basename(path)[6:16]) - DAY_MS - first) // DAY_MS + np.arange(len(z["volume"]))
@@ -124,7 +123,7 @@ def segment(root, exchange: str, ts: int) -> str:
 def span(root, exchange: str) -> tuple[int, int]:
     """The stored days; the last one of the recorder is not over yet."""
     days = sorted(d[5:] for d in os.listdir(os.path.join(root, "trades", f"exchange={exchange}")) if d.startswith("date="))
-    return _day(days[0]), _day(days[-1]) + (DAY_MS if exchange == HISTORY else 0)
+    return _day(days[0]), _day(days[-1]) + (DAY_MS if exchange != LIVE else 0)
 
 
 class Pace:
@@ -148,17 +147,17 @@ def out_path(root, exchange: str, month: str) -> str:
     return os.path.join(root, "bars", "dollar", exchange, f"{month}.parquet")
 
 
-def build_month(root, exchange: str, month: str, start: int, size: dict[str, np.ndarray], end: int, only=None) -> tuple[str, int, float]:
+def build_month(root, exchange: str, month: str, start: int, size: dict[str, np.ndarray], end: int) -> tuple[str, int, float]:
     background(), pa.set_cpu_count(1)
     t, pace, builders = time.time(), Pace(root), {}
     a = max(_day(month + "-01"), start)
     b = min(_day(np.datetime64(month, "M") + np.timedelta64(1, "M")), end)
     for h in range(a, b, HOUR_MS):
         pace()
-        for s, c in (hour_trades(root, exchange, h, only, None, None, LoadStats(), COLUMNS) or {}).items():
+        for s, c in (hour_trades(root, exchange, h, None, None, None, LoadStats(), COLUMNS) or {}).items():
             if s in size and np.isfinite(x := size[s][(h - start) // DAY_MS]):
                 builders.setdefault(s, Builder()).feed(c, x)
-    path, n = out_path(root, exchange, month + ("+" if only else "")), 0
+    path, n = out_path(root, exchange, month), 0
     os.makedirs(os.path.dirname(path), exist_ok=True)
 
     def write(f):
@@ -172,30 +171,21 @@ def build_month(root, exchange: str, month: str, start: int, size: dict[str, np.
     return month, n, time.time() - t
 
 
-def added(root, month: str, start: int, size: dict[str, np.ndarray]) -> set[str]:
-    """The instruments whose trades of that month came to the store after its bars were built. Their bars go to a file beside it, once."""
-    if os.path.exists(out_path(root, HISTORY, month + "+")):
-        return set()
-    a, b = ((_day(np.datetime64(month, "M") + np.timedelta64(k, "M")) - start) // DAY_MS for k in (0, 1))
-    here = {s for s, days in load_manifest(root).items() if any(d.startswith(month) for d in days)}
-    return {s for s in here & size.keys() if np.isfinite(size[s][max(a, 0):b]).any()} - names(root, HISTORY, month)
-
-
 def build(root, workers: int = 2, fetch=ohlcv.fetch):
-    for exchange in (HISTORY, LIVE):
+    for exchange in EXCHANGES:
         if not os.path.isdir(os.path.join(root, "trades", f"exchange={exchange}")):
             continue
         start, end = span(root, exchange)
         months = np.unique(np.arange(start, end, DAY_MS).astype("datetime64[ms]").astype("datetime64[M]"))
         todo = [m for m in map(str, months[::-1]) if not os.path.exists(out_path(root, exchange, m))
                 or exchange == LIVE and m == str(months[-1])]  # the recorder's month goes on
+        if not todo:
+            continue
         log.info("%s: %d months to build, first the usual days", exchange, len(todo))
         size = sizes(root, exchange, start, end, fetch)
         log.info("%s: %d instruments", exchange, len(size))
-        jobs = [(m, None) for m in todo] + [(m, new) for m in map(str, months) if m not in todo and exchange == HISTORY
-                                            and (new := added(root, m, start, size))]
         with ProcessPoolExecutor(workers) as pool:
-            for job in as_completed([pool.submit(build_month, root, exchange, m, start, size, end, new) for m, new in jobs]):
+            for job in as_completed([pool.submit(build_month, root, exchange, m, start, size, end) for m in todo]):
                 log.info("%s %s: %d bars in %.0f s", exchange, *job.result())
 
 
@@ -208,7 +198,7 @@ def names(root, exchange: str, month: str = "*") -> set[str]:
 def load(root, symbols=None, start: int | None = None, k: int = 1) -> dict[str, dict]:
     """{SYMBOL: bars}, `k` merged into one: Binance's history, then what the recorder saw after its end."""
     parts, want = {}, None if symbols is None else [("symbol", "in", list(symbols))]
-    for exchange in (HISTORY, LIVE):
+    for exchange in EXCHANGES:
         ended = {s: x[-1]["t_close"][-1] for s, x in parts.items()}
         for path in sorted(glob.glob(out_path(root, exchange, "*"))):
             t = pq.read_table(path, filters=want, read_dictionary=["symbol"])
@@ -236,7 +226,7 @@ def main():
             from .trainer import leash
             leash()
         return build(a.root, a.workers)
-    for exchange in (HISTORY, LIVE):
+    for exchange in EXCHANGES:
         for path in sorted(glob.glob(out_path(a.root, exchange, "*"))):
             m = pq.ParquetFile(path).metadata
             print(exchange, os.path.basename(path)[:7], m.num_rows, "bars of", m.num_row_groups, "instruments")

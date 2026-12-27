@@ -6,7 +6,6 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from pradolab.backtest.data import DAY_MS, HOUR_MS
-from pradolab.record import vision
 from pradolab.record.store import segment_path
 from pradolab.xs import dollar as D
 from pradolab.xs import ohlcv
@@ -121,24 +120,23 @@ def test_an_unsorted_hour_is_sorted(tmp_path):
         np.testing.assert_array_equal(got[s]["ts"], x[0])
 
 
-def test_an_instrument_that_comes_later_gets_its_own_bars(tmp_path):
-    x = {"AUSDT": trades(1, 40, 30_000), "BUSDT": trades(2, 40, 30_000)}
-    old, new, days = tmp_path / "old", tmp_path / "new", [str(np.datetime64(D0 + d * DAY_MS, "ms").astype("datetime64[D]")) for d in range(40)]
-    for root in (old, new):  # the lab's candles know neither: both are asked for
+def test_stocks_have_a_history_of_their_own_beside_the_coins(tmp_path):
+    x, later = {"AUSDT": trades(1, 40, 30_000), "BUSDT": trades(2, 40, 30_000)}, {"BUSDT": trades(3, 45, 30_000)}
+    apart, together = tmp_path / "apart", tmp_path / "together"
+    for root in (apart, together):  # the lab's candles know neither: both are asked for
         os.makedirs(root / "xs")
         np.savez(root / "xs" / "ohlcv-2026-01-27-2026-02-05.npz", symbols=np.array(["CUSDT"]), volume=np.ones((10, 1)))
-    store(new, D.HISTORY, x)
-    D.build(str(new), 1, candles(x))
-    store(old, D.HISTORY, {"AUSDT": x["AUSDT"]})
-    D.build(str(old), 1, candles(x))
-    before = {f: os.path.getmtime(f) for f in D.glob.glob(D.out_path(old, D.HISTORY, "*"))}
-    store(old, D.HISTORY, x)
-    vision._save_manifest(str(old), D.HISTORY, {s: days for s in x})
-    D.build(str(old), 1, candles(x))
-    D.build(str(old), 1, candles(x))  # and once is enough
-    assert all(os.path.getmtime(f) == t for f, t in before.items()) and D.names(old, D.HISTORY) == set(x)
-    a, b = D.load(old), D.load(new)
+    store(together, D.HISTORY, x)
+    store(apart, D.HISTORY, {"AUSDT": x["AUSDT"]}), store(apart, D.TRADFI, {"BUSDT": x["BUSDT"]})
+    for root in (apart, together):
+        D.build(str(root), 1, candles(x))
+    assert D.names(apart, D.HISTORY) == {"AUSDT"} and D.names(apart, D.TRADFI) == {"BUSDT"}
+    a, b = D.load(apart), D.load(together)
     for s in x:
         assert len(b[s]["close"]) > 5000
         for c in D.FIELDS:
             np.testing.assert_array_equal(a[s][c], b[s][c])
+    store(apart, D.LIVE, later)  # the recorder goes on where the published trades end
+    D.build(str(apart), 1, candles(later))
+    t, end = D.load(apart)["BUSDT"]["t_open"], b["BUSDT"]["t_close"][-1]
+    assert (np.diff(t) > 0).all() and (t <= end).sum() == len(b["BUSDT"]["t_open"]) and t[-1] > D0 + 41 * DAY_MS
