@@ -115,7 +115,7 @@ sink thread (batched) -> log | TimescaleDB
 - `pradolab/sink.py` – log / TimescaleDB sink
 - `pradolab/record/` – append-only WAL for raw trades (row-oriented, zstd frames) and hourly Parquet segments
 - `pradolab/replay/` – replays recorded trades into the same worker queues as the live feed (deterministic order)
-- `stress/` – shm capacity, CPU scaling and live ramp tests; `research/` – exchange survey and storage probe; `docs/` – decisions
+- `stress/` – shm capacity, CPU scaling and live ramp tests; `research/` – exchange survey, storage probe and what is new in twelve quant finance journals (`journals.py`); `docs/` – decisions
 - `shmfeed/` – shared-memory ring buffer prototype (not used by production): seqlock ring, benchmark vs Queue/Pipe, live demo; see [shmfeed/README.md](shmfeed/README.md)
 
 ## Run
