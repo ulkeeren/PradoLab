@@ -38,6 +38,8 @@ TOPICS = {
     "crypto": r"bitcoin|crypto|perpetual|funding rate",
     "options": r"option (return|pric|trad|market|strateg)|(index|equity|stock|bitcoin|crypto\w*) options|implied volatilit|variance risk premi|delta.hedg|straddle",
 }
+BROAD = {"Management Science", "European J. of Operational Research", "Expert Systems with Applications"}  # most of their papers are not on finance
+FINANCE = r"\b(stock (market|price|return|trad|index|select)|equit(y|ies)|financial|trading|traders?|investors?|investment|portfolio|crypto|bitcoin|futures|hedging|arbitrage|exchange rate|foreign exchange|bonds?\b|currenc|volatility|order book|return predict|transaction cost|risk.adjusted|asset (return|pric)|option (pric|market))"
 FIELDS = "DOI,title,abstract,author,published,is-referenced-by-count,license,type"
 
 
@@ -50,7 +52,10 @@ def paper(x: dict, journal: str) -> dict:
 
 
 def topics(p: dict) -> list[str]:
-    return [t for t, rx in TOPICS.items() if re.search(rx, f"{p['title']} {p['abstract']}", re.I)]
+    text = f"{p['title']} {p['abstract']}"
+    if p["journal"] in BROAD and not re.search(FINANCE, text, re.I):
+        return []
+    return [t for t, rx in TOPICS.items() if re.search(rx, text, re.I)]
 
 
 def fetch(issn: str, since: str | None = None, get=request_json, pause: float = 6.0) -> dict[str, dict]:
