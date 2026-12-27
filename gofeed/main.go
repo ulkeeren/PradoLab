@@ -21,6 +21,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "book" {
+		bookMain(os.Args[2:])
+		return
+	}
 	record := flag.String("record", "", "append raw trades to a WAL under DIR (keep it outside OneDrive)")
 	exchange := flag.String("exchange-id", "binance_futures", "exchange name used in the recording layout")
 	tag := flag.String("writer-tag", "", "WAL file tag, unique per concurrently running recorder")

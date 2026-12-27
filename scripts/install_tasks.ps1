@@ -44,6 +44,7 @@ if ($Paper) {
     Register-ScheduledTask -TaskName 'PradoLab Paper' -Action $a3 -Trigger $t1 -Settings $s3 -Principal $principal -Description "Paper books: daily trend and mean-reversion strategies ($Root)" -Force | Out-Null
 }
 if ($Book) {
+    if (-not (Test-Path (Join-Path $proj 'gofeed\tgbook.exe'))) { throw 'gofeed\tgbook.exe not found: build it first (cd gofeed; go build -o tgbook.exe .)' }
     $a4 = New-ScheduledTaskAction -Execute $pyw -Argument "-m pradolab.record.book --root $Root --log-file $Root\logs\book.log" -WorkingDirectory $proj
     Register-ScheduledTask -TaskName 'PradoLab Book' -Action $a4 -Trigger $t1 -Settings $s3 -Principal $principal -Description "Order books of 20 perps, 20 levels twice a second ($Root)" -Force | Out-Null
 }
