@@ -38,7 +38,7 @@ def make(tmp_path, monkeypatch, now, code="pass", minutes=30, every=1, memory=la
 
 
 class Child:
-    """Ends after `code` polls with 0, never ("forever"), or at once with an error ("fail")."""
+    """Ends after three polls, with 0 or `code` if that is a number, never ("forever"), or at once with an error ("fail")."""
     started = 0
 
     def __init__(self, code):
@@ -50,7 +50,7 @@ class Child:
         if self.code == "fail":
             self.returncode = 1
         elif self.code != "forever" and self.polls > 2:
-            self.returncode = 0
+            self.returncode = self.code if isinstance(self.code, int) else 0
         return self.returncode
 
     def kill(self):
@@ -117,6 +117,15 @@ def test_a_job_ends_when_memory_gets_scarce(tmp_path, monkeypatch):
     clock, t = make(tmp_path, monkeypatch, at(5), "forever", memory=lambda: next(left))
     assert t.tick()
     assert clock.now == at(5) + 10_000 and "stopped" in t.state["job"] and "tries" not in t.state["job"]
+
+
+def test_a_job_with_parts_left_goes_on_at_once(tmp_path, monkeypatch):
+    clock, t = make(tmp_path, monkeypatch, at(5), trainer.MORE)
+    assert t.tick() and t.tick()
+    assert "done" not in t.state["job"] and "tries" not in t.state["job"]
+    monkeypatch.setattr(trainer.subprocess, "Popen", lambda cmd, **kw: Child("pass"))
+    assert t.tick() and not t.tick()
+    assert t.state["job"]["minutes"] == pytest.approx((clock.now - at(5)) / MINUTE_MS, abs=0.1) and t.state["job"]["spent"] == 0
 
 
 def test_a_failing_job_is_tried_three_times_a_day(tmp_path, monkeypatch):
@@ -267,7 +276,10 @@ def test_champion_and_challenger_from_decision_to_score(tmp_path):
     for t in (650, 651, 652):
         now = t * DAY + 5 * MINUTE_MS
         deskrun.decide(root, now, world, sigs)
-        trainer.challenge(root, now, world, sigs)
+        assert trainer.challenge(root, now, world, sigs) == trainer.MORE  # one family a call
+        assert not os.path.exists(trainer.path_of(root, t * DAY_MS))
+        assert trainer.challenge(root, now, world, sigs) == 0
+        assert len(os.listdir(tmp_path / "train" / "decisions")) == t - 649  # the parts are gone
         assert os.path.exists(tmp_path / "train" / "score.npz") == (t == 652)
     live, new = len(os.listdir(tmp_path / "desk" / "models")), len(os.listdir(tmp_path / "train" / "models"))
     assert live == 2 * 2 and new == 2 * 3  # refits at the rows 547 and 638; at 589, 617 and 645

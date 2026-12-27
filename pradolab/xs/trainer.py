@@ -63,6 +63,7 @@ PACE = 28
 NIGHT = ((23 * 60 + 50) * MINUTE_MS, (25 * 60 + 20) * MINUTE_MS)  # UTC; 02:50 to 04:20 in Istanbul, which has no summer time
 AROUND = 30 * MINUTE_MS  # a US release
 RAM, COMMIT, SCARCE = 3.0, 4.0, 1.0  # GB free to start; a job is ended when less than SCARCE of commit is left
+MORE = 75  # the exit code of a job that has parts left: it is started again as soon as there is room
 LONG = 9 * 60  # minutes: a longer job starts anyway and is cut into nights
 RETRY_MS, TRIES = 30 * MINUTE_MS, 3  # after a failure, so often a day
 DAYS, T, DOUBLE = 180, 3.0, {"fee_bps": 10.0, "slippage_bps": 4.0}  # the RULE
@@ -220,11 +221,14 @@ class Trainer:
                 log.info("%s stopped: %s; it goes on later", job.name, why)
                 return self.keep(job, stopped=self.clock())
         end = self.clock()
+        spent = was.get("spent", 0) + (end - now) / MINUTE_MS
+        if child.returncode == MORE:
+            return self.keep(job, spent=spent)
         if child.returncode:
             log.error("%s failed with %d, see %s.log", job.name, child.returncode, job.name)
             return self.keep(job, tried=end, tries=tries + 1)
-        log.info("%s done in %.0f min", job.name, (end - now) / MINUTE_MS)
-        self.keep(job, done=end, minutes=round((end - now) / MINUTE_MS, 1), tries=0)
+        log.info("%s done in %.0f min", job.name, spent)
+        self.keep(job, done=end, minutes=round(spent, 1), tries=0, spent=0)
 
 
 def load(root) -> dict:
@@ -254,36 +258,58 @@ def paced(walk, pace: int = PACE):
     return lambda *a, **k: walk(*a, **{**k, "every": pace})
 
 
-def challenge(root, now: int, world=None, sigs=None):
-    """The challengers' decision of today, on the world the champions saw; then the score of both so far."""
+def challenge(root, now: int, world=None, sigs=None) -> int:
+    """The challengers' decision of today, on the world the champions saw, then the score of both so far. One family a call, so that
+    a process never holds the memory of two; returns MORE while families are left."""
     from .deskfast import Joined, swapped
     from .learned import core, hourly
     if world is None:
         from .today import world
-    day = now - now % DAY_MS
+    day, sigs = now - now % DAY_MS, sigs or challengers()
     if not os.path.exists(deskrun.path_of(root, day)):
         raise SystemExit("the champions have not decided today")
     p, ctx = world(root, now)
     if int(p.day[-1]) != day or p.hole[-1]:
         raise SystemExit("the panel does not end today")
-    folder = os.path.join(root, "train", "models")
+    folder, path = os.path.join(root, "train", "models"), path_of(root, day)
     os.makedirs(folder, exist_ok=True)
-    os.makedirs(os.path.dirname(path_of(root, day)), exist_ok=True)
-    if not os.path.exists(path_of(root, day)):
-        # what deskrun fetched this morning, read only
-        fetched = Joined(root, os.path.join(root, "desk", "daily"))
-        with swapped((core, "walk_forward", paced(core.walk_forward)), (hourly, "pq", fetched)):
-            rows, failed, took = deskrun.compute(p, {"cost": deskrun.COST, "start": 0, **ctx}, sigs or challengers(), folder)
-        if not rows:
-            raise RuntimeError(f"all {len(failed)} signals failed")
-        atomic_write(path_of(root, day), lambda f: np.savez_compressed(
-            f, day=day, pace=PACE, accounts=np.array(list(rows)), symbols=np.array(p.symbols),
-            rows=np.stack([r for r, _ in rows.values()]), standing=np.stack([s for _, s in rows.values()]),
-            failed=json.dumps(failed), seconds=json.dumps(took)))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not os.path.exists(path):
+        parts = {group: f"{path[:-4]}.{group}.part" for group in sorted({s.group for s in sigs})}
+        left = [group for group, part in parts.items() if not _saved(part, p.symbols)]
+        if left:
+            # what deskrun fetched this morning, read only
+            fetched = Joined(root, os.path.join(root, "desk", "daily"))
+            with swapped((core, "walk_forward", paced(core.walk_forward)), (hourly, "pq", fetched)):
+                rows, failed, took = deskrun.compute(p, {"cost": deskrun.COST, "start": 0, **ctx},
+                                                     [s for s in sigs if s.group == left[0]], folder)
+            if not rows:
+                raise RuntimeError(f"all {len(failed)} signals of {left[0]} failed")
+            atomic_write(parts[left[0]], lambda f: np.savez_compressed(
+                f, accounts=np.array(list(rows)), symbols=np.array(p.symbols), rows=np.stack([r for r, _ in rows.values()]),
+                standing=np.stack([s for _, s in rows.values()]), failed=json.dumps(failed), seconds=json.dumps(took)))
+            if left[1:]:
+                return MORE
+        z = [dict(np.load(part)) for part in parts.values()]
+        arrays = {k: np.concatenate([x[k] for x in z]) for k in ("accounts", "rows", "standing")}
+        texts = {k: json.dumps({a: b for x in z for a, b in json.loads(str(x[k])).items()}) for k in ("failed", "seconds")}
+        atomic_write(path, lambda f: np.savez_compressed(f, day=day, pace=PACE, symbols=z[0]["symbols"], **arrays, **texts))
         for e in os.scandir(folder):
             if e.stat().st_mtime < time.time() - deskrun.UNUSED_S:
                 os.remove(e.path)
-    score(root, p, {s.name: s.group for s in sigs or challengers()})
+    for e in os.scandir(os.path.dirname(path)):
+        if e.name.endswith(".part"):  # today's are joined, older ones will not be finished
+            os.remove(e.path)
+    score(root, p, {s.name: s.group for s in sigs})
+    return 0
+
+
+def _saved(part: str, symbols) -> bool:
+    """Whether a family's part is there and made on the same coins: one that could not be fetched is left out of the panel."""
+    if not os.path.exists(part):
+        return False
+    with np.load(part) as z:
+        return z["symbols"].tolist() == list(symbols)
 
 
 def score(root, p, family: dict[str, str]):
