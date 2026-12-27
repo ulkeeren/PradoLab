@@ -787,6 +787,19 @@ SPA measured each trial's error once, as Hansen does, and called luck an edge fa
   in September 2025. `lab.evaluate` ends an account there; an exchange would have liquidated it earlier.
 - The flat 2 bps slippage flatters every rule that traded RAVE on those days, the Turtles above all.
 
+**Is one better than the other, and how many of the many (TG-102).** `pradolab/backtest/compare.py` has the yardsticks of the finance
+journals that the lab lacked: out-of-sample R² against a forecast known at the time, pinball loss for quantiles, QLIKE for variances,
+the paired test of two series (Diebold and Mariano), the test of two Sharpe ratios (Ledoit and Wolf 2008) and the false discovery rate
+(Benjamini and Hochberg). `pradolab/activity/moves.py` measures how prices move: leverage effect, leaps (bipower variation), volatility
+spillover (Diebold and Yilmaz), what a filled limit order loses, order flow imbalance. `python -m research.concepts --root E:\tgdata`
+prints them on our data:
+- Of 5,511 trials 616 pass at 5% each alone after costs (276 would by luck) and **none** at a false discovery rate of 10%; before costs 710 do.
+- A fall raises the volatility of the next day more than a rise of the same size in US stocks (t −7.8), BTC (−3.7) and ETH (−3.0); not in gold.
+- In half-hour bars 6–11% of a coin's variance comes in leaps, in dollar bars of the same trades none: a leap becomes many small bars.
+- 80% of the error in forecasting a coin's volatility comes from the other seven; between stocks, bonds, gold, the euro and BTC 17%.
+- On 26 December 2026 a filled limit order in BTC stood 0.57 bps under water ten seconds later, before the fee; order flow explained 41% of
+  the same ten seconds and 0.3% of the next. One Saturday, and snapshots twice a second.
+
 **Against the authors' own texts (TG-71).** The rules above were compared with what the authors or their publishers put
 online for free ([Kaufman](https://media.wiley.com/product_data/excerpt/50/11196053/1119605350-40.pdf),
 [Carver](https://github.com/robcarver17/pysystemtrade),

@@ -66,6 +66,7 @@ KINDS = ("dollar", "time", "cusum")
 PER_DAY, HORIZON, MICRO, STEPS = 25, 25, 50, 6  # dollar bars a day; bars a label looks ahead
 PER_SIDE, CAP = 7e-4, 0.10
 MIN_DAYS = 15  # of fine bars of an instrument
+HOLE = 20 * HOUR_MS  # 63 coins miss 491 days between them, most in autumn 2022
 FIRST, EVERY = int(np.datetime64("2021-01-01", "ms").astype(np.int64)), 91 * DAY_MS
 PUBLISHED_MS = 5 * 60_000  # pooled.DELAY_MS: a positioning row is out within 5 minutes
 CROWD = ("top_accounts", "top_positions", "all_accounts")
@@ -286,6 +287,7 @@ class Families:
                 self.fine[f"family {name}"] = x
                 self.members.append(js)
         self.names = list(self.fine)
+        self.coin = [world.coin[js].all() for js in self.members]
 
     def chunks(self, names):
         return ((s, self.fine[s]) for s in names)
@@ -338,6 +340,9 @@ class Rows:
             usual = mean_of(np.abs(back(logc, horizon)), 30 * PER_DAY * finer)
             fill = np.minimum(np.searchsorted(fine["t_close"], at, "right"), len(at) and len(fine["close"]) - 1)
             ok = (t1 >= 0) & np.isfinite(sigma)
+            if world.coin[j]:  # coins trade day and night: this long without a bar is a day that the store does not have; what happened in it is unknown
+                holes = np.cumsum(np.diff(b["t_close"], prepend=b["t_close"][0]) > HOLE)
+                ok &= holes[t1] == holes
             if kind == "cusum":
                 ok &= np.isin(np.arange(len(at)), events.cusum(b["close"], 2 * rolling_std(r, 50)))
             row, w = np.flatnonzero(ok), np.zeros(len(at))

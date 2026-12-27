@@ -132,6 +132,22 @@ def test_the_daily_returns_are_those_of_the_bets_one_by_one(tmp_path, monkeypatc
     np.testing.assert_allclose(got["before_costs"].sum() - got["funding"].sum(), gain, atol=5e-3)
 
 
+def test_no_label_reaches_over_a_day_that_the_store_does_not_have(tmp_path, monkeypatch):
+    w, x = world(tmp_path, monkeypatch)
+    for s in ("C01USDT", "XAUUSDT"):  # gold may stand still for a weekend
+        t = x[s]["t_close"]
+        keep = (t < D0 + 220 * DAY_MS) | (t >= D0 + 222 * DAY_MS)
+        x[s] = {k: v[keep] for k, v in x[s].items()}
+    monkeypatch.setattr(w, "chunks", lambda names: ((s, x[s]) for s in names))
+    for kind in ("dollar", "time"):
+        rows, gap = B.Rows(w, kind), D0 + 221 * DAY_MS
+        for s, over in (("C01USDT", False), ("C02USDT", True), ("XAUUSDT", True)):
+            k = rows.of[w.names.index(s)]
+            crosses = (rows.at[k] < gap) & (rows.end[k] > gap) & (rows.t1[k] >= 0)
+            assert crosses.any() and rows.ok[k][crosses].any() == over
+            assert rows.ok[k][rows.at[k] > gap + DAY_MS].any()
+
+
 def test_who_is_held(tmp_path, monkeypatch):
     w, _ = world(tmp_path, monkeypatch)
     d = lambda k: int(np.searchsorted(w.day, D0 + k * DAY_MS))  # noqa: E731
