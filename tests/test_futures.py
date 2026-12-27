@@ -1,3 +1,4 @@
+import io
 import math
 import re
 
@@ -177,3 +178,19 @@ def test_brackets_snapshot_and_markets(tmp_path):
     assert m["X"].funding_known and m["X"].funding_ts.tolist() == [8 * hours, 16 * hours]
     assert m["X"].brackets[0]["mmr"] == 0.02 and m["Y"].brackets == [] and not len(m["X"].mark_ts)
     assert not load_markets(tmp_path, "binance_futures", ["X"], 2 * hours, 60 * hours)["X"].funding_known
+
+
+def test_a_cut_connection_is_tried_again_soon_and_given_up_after_a_quarter_minute(monkeypatch):
+    waits, cuts = [], iter([True] * 6 + [False] + [True] * 7)
+
+    def urlopen(request, timeout):
+        if next(cuts):
+            raise ConnectionResetError(10054, "cut")
+        answer = io.BytesIO(b"[1]")
+        answer.headers = {}
+        return answer
+    monkeypatch.setattr(futures.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(futures.time, "sleep", waits.append)
+    assert futures.request_json("https://x") == [1] and waits[0] == 0.25 and sum(waits) < 16
+    with pytest.raises(ConnectionResetError):
+        futures.request_json("https://x")
