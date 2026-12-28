@@ -1316,6 +1316,26 @@ of about 25 a day: 302 instruments, 94 of them coins, the same costs and fills.
 - Other markets, 342 days: nothing beyond luck.
 - Two papers have range and CUSUM bars win. With slippage, funding and a fill after the signal they come last here.
 
+**Smaller bars see more and earn less (TG-90).** The same model on dollar bars of 25, 100, 200 and 500 a day, for the 30 coins and 10
+other instruments with the most traded dollars. `python -m research.bars E:\tgdata\xs\runs\bars-tg90-sizes per_day=25 horizon=25`. Coins:
+
+| Bars a day | Label over | Sharpe before costs | after 7 bps a side | Costs a year | AUC |
+|---|---|---|---|---|---|
+| 25 | 1 day | 1.87 | **1.31** | 30% | 0.537 |
+| 100 | 6 hours | 2.42 | -0.05 | 115% | 0.538 |
+| 200 | 3 hours | 3.20 | -0.76 | 168% | 0.539 |
+| 500 | 1.2 hours | 3.48 | -1.21 | 164% | 0.539 |
+| 100 | 1 day | 1.46 | 0.86 | 33% | 0.542 |
+| 200 | 1 day | 1.61 | 1.00 | 34% | 0.545 |
+| 500 | 1 day | 1.51 | 0.90 | 34% | 0.545 |
+
+- Shorter bets: the forecast is worth more before costs, and the costs take all of it. They break even at 5 to 7 bps a side; a market order
+  costs 7. Part of the gain before costs may be the bounce between bid and ask, which nobody can earn; not measured.
+- The same bet of a day from more rows: a little more AUC, not more money. Neighbouring rows share most of their label.
+- 25 a day is the best of the seven in every split (PBO 0.00), but its deflated Sharpe is 0.46 here and 0.99 among the twelve kinds: the
+  same model, judged by how far apart the trials beside it lie. Neither number is a licence to trade.
+- Other markets, 342 days: nothing beyond luck.
+
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
 Three of these strategies trade around the clock on paper, each on its own account of 10,000 USDT:
