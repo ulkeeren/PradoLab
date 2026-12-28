@@ -1264,6 +1264,36 @@ after an hour or five minutes): read the source, fetch the order book after the 
 to the book takes about 0.5 seconds from this PC. The model is not on paper: its 5 seconds are not reachable with these
 sources. The Fed's decisions are not traded either: no free source that may be stored says what was expected.
 
+### Bars instead of the clock (`pradolab/xs/sampled.py`, `barkinds.py`, `research/bars.py`, TG-85)
+
+The same models once on dollar bars (about 25 a day for each instrument) and once on hourly bars of the very same trades: 404
+instruments, 251 of them stocks, metals, energy and FX; 46 trials fixed before the first run; 2021 to December 2026, a refit every
+91 days, 7 bps a side, funding, filled at the next fine bar. `python -m research.bars E:\tgdata\xs\runs\bars-tg85 bars=time`.
+
+**Dollar bars are the better-behaved data, and they earn no more.** Coins, 21 pairs of twins:
+
+| | Dollar bars | Hourly bars |
+|---|---|---|
+| Kurtosis of a bar's return (median of 125 instruments; normal: 3) | 19 | 31 |
+| Autocorrelation of the returns | -0.005 | -0.024 |
+| AUC of the direction, XGBoost for all | 0.536 | 0.527 |
+| Sharpe after costs, XGBoost for all, all inputs | 1.21 | 1.04 |
+| Sharpe after costs, XGBoost for all, without the positioning data | 1.06 | 1.53 |
+| Better than its twin | 10 of 21 | 11 of 21 |
+
+- Mean difference of the Sharpe ratios: -0.05 after costs, 0.00 before. One difference survives a false discovery rate of 10%, and it
+  speaks against dollar bars: the plain moving-average rule, -0.64 against 0.43.
+- The AUC is higher in all 11 pairs, but the two are not the same exam: dollar bars put more rows into wild days, and their label
+  spans another time.
+- Other markets have a year of trades: 14 pairs, 5 better, nothing beyond luck; most of these models lose after costs.
+- CUSUM-picked rows are no better than hourly ones either (4 pairs).
+
+**None of the 46 is ready for an account.** The best, XGBoost sizing the bets of a mean-reversion rule on dollar bars, shows a Sharpe of
+1.78, but a deflated one of 0.80 (0.95 is the bar), 1% of the capital invested, and 19% of its profit from one day, the crash of
+10 October 2025, at an assumed 2 bps of slippage that is not realistic there. The XGBoost of all coins falls from 1.21 to 0.56 at
+15 bps a side and to 0.16 at 20. The instruments were chosen by their size over their whole life, so every level here is flattered;
+the difference between twins is not.
+
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
 Three of these strategies trade around the clock on paper, each on its own account of 10,000 USDT:
