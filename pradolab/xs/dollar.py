@@ -266,13 +266,18 @@ def names(root, exchange: str, month: str = "*", folder: str = "dollar") -> set[
 def load(root, symbols=None, start: int | None = None, k: int = 1, folder: str = "dollar") -> dict[str, dict]:
     """{SYMBOL: bars}, `k` merged into one: Binance's history, then what the recorder saw after its end. Files older than TG-90 have no
     n_buy; it is there when all have it."""
-    parts, want = {}, None if symbols is None else [("symbol", "in", list(symbols))]
+    parts, want = {}, None if symbols is None else set(symbols)
     for exchange in EXCHANGES:
         ended = {s: x[-1]["t_close"][-1] for s, x in parts.items()}
         for path in sorted(glob.glob(out_path(root, exchange, "*", folder))):
-            t = pq.read_table(path, filters=want, read_dictionary=["symbol"])
-            if not len(t):
+            f = pq.ParquetFile(path, read_dictionary=["symbol"])  # each row group is one symbol; read_table's filter reads the whole file
+            groups = [f.metadata.row_group(i) for i in range(f.metadata.num_row_groups)]
+            groups = [i for i, g in enumerate(groups) if g.num_rows and (want is None or g.column(0).statistics.min in want)]
+            if not groups:
+                f.close()
                 continue
+            with f:
+                t = f.read_row_groups(groups)
             s = t["symbol"].combine_chunks()
             code, names, x = s.indices.to_numpy(), s.dictionary.to_pylist(), {c: t[c].to_numpy() for c in FIELDS if c in t.column_names}
             cuts = np.flatnonzero(np.r_[True, code[1:] != code[:-1], True])
