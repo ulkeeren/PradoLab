@@ -480,13 +480,18 @@ def turns(rows, side, may):
             yield j, s.start + a, s.start + b, side[s][a], on
 
 
-def bets(rows, side, size=None) -> dict:
-    """The bets of each instrument's own rows, filled at the next fine bar's close. `side` [rows], 0: no bet."""
+def weights(rows, side, size=None) -> np.ndarray:
+    """[rows] the share of the capital that a bet from there gets; 0: no bet."""
     share, day = rows.world.share, rows.world.day
     held = np.searchsorted(day, rows.at, "right") - 1
     may = (rows.at >= FIRST) & (held >= 0) & (share[np.maximum(held, 0), rows.j] > 0) & rows.ok & (side != 0)
-    weight = np.where(may, share[np.maximum(held, 0), rows.j] * (1.0 if size is None else size), 0.0)
-    out = list(turns(rows, side, may & (weight > 0)))
+    return np.where(may, share[np.maximum(held, 0), rows.j] * (1.0 if size is None else size), 0.0)
+
+
+def bets(rows, side, size=None) -> dict:
+    """The bets of each instrument's own rows, filled at the next fine bar's close. `side` [rows], 0: no bet."""
+    weight = weights(rows, side, size)
+    out = list(turns(rows, side, weight > 0))
     j, a, b, sd, on = (np.array(c) for c in zip(*out)) if out else (np.zeros(0, int),) * 5
     w = weight[a]
     ends = on.astype(bool) if len(on) else np.zeros(0, bool)
