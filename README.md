@@ -1264,7 +1264,7 @@ after an hour or five minutes): read the source, fetch the order book after the 
 to the book takes about 0.5 seconds from this PC. The model is not on paper: its 5 seconds are not reachable with these
 sources. The Fed's decisions are not traded either: no free source that may be stored says what was expected.
 
-### Bars instead of the clock (`pradolab/xs/sampled.py`, `barkinds.py`, `research/bars.py`, TG-85)
+### Bars instead of the clock (`pradolab/xs/sampled.py`, `barkinds.py`, `research/bars.py`, TG-85, TG-90)
 
 The same models once on dollar bars (about 25 a day for each instrument) and once on hourly bars of the very same trades: 404
 instruments, 251 of them stocks, metals, energy and FX; 46 trials fixed before the first run; 2021 to December 2026, a refit every
@@ -1293,6 +1293,28 @@ instruments, 251 of them stocks, metals, energy and FX; 46 trials fixed before t
 10 October 2025, at an assumed 2 bps of slippage that is not realistic there. The XGBoost of all coins falls from 1.21 to 0.56 at
 15 bps a side and to 0.16 at 20. The instruments were chosen by their size over their whole life, so every level here is flattered;
 the difference between twins is not.
+
+**The other ways to cut the same trades do not help either (TG-90).** One model, XGBoost for all with all inputs, on twelve kinds of bars
+of about 25 a day: 302 instruments, 94 of them coins, the same costs and fills.
+`python -m research.bars E:\tgdata\xs\runs\bars-tg90-kinds bars=dollar`. Coins, Sharpe after costs:
+
+| Bars | Sharpe | p against dollar | | Bars | Sharpe | p against dollar |
+|---|---|---|---|---|---|---|
+| hourly | 1.33 | 0.83 | | volume imbalance | 1.09 | 0.31 |
+| dollar | 1.27 | | | volume | 1.05 | 0.20 |
+| tick imbalance | 1.25 | 0.92 | | range | 0.88 | 0.10 |
+| tick | 1.24 | 0.85 | | tick run | 0.84 | 0.020 |
+| dollar imbalance | 1.20 | 0.71 | | dollar run | 0.83 | 0.008 |
+| volume run | 1.19 | 0.63 | | CUSUM | 0.66 | 0.006 |
+
+- Only hourly bars are above dollar bars, within luck. Tick runs, dollar runs and CUSUM are worse, also after a false discovery rate of 10%.
+- That is not all the kind's doing: the kinds that came out with more bars did worse (rank correlation -0.80, 4.0 to 5.4 million bars), and
+  25 of more bars are a shorter bet.
+- Which kind was best so far says nothing about which is best next (PBO 0.53). The deflated Sharpe of 0.99 counts these 12 trials alone,
+  not the thousands before them; 2022 and 2023 earned almost nothing, and ten days made 38% to 54% of the profit of the best eight.
+- At 15 bps a side the hourly model keeps 0.72 and the dollar one 0.63; at 23 to 24 bps nothing is left.
+- Other markets, 342 days: nothing beyond luck.
+- Two papers have range and CUSUM bars win. With slippage, funding and a fill after the signal they come last here.
 
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
