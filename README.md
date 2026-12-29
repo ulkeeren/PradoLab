@@ -1175,6 +1175,25 @@ that the minimum-variance portfolio then had, before costs; lower is better:
 - Bitcoin alone had 57.7%. A long-only minimum-variance book of coins puts some 60% into one coin and is no calmer than that.
 - When the true covariance is known (simulated), QIS wins with more days than instruments and not with fewer.
 
+**One coin can empty an account; a limit on its share costs nothing (TG-113).** The rules open equal positions and let them drift until they trade
+again, so a short that doubles keeps growing. On 26-29 December 2026 MAGMA rose 7.6-fold: 35 of the 101 paper accounts beyond 10% either way owed it most
+of their result, and it cost `contrarian` 74 of the 100% it lost. `python -m research.coin_cap --root E:\tgdata --out E:\tgdata\xs\runs\cap-tg113` runs the
+220 daily rules on coins since 2021 (before MAGMA) with 8 limits, looked at once a day; limits and pass rule were fixed before the run:
+
+| | none | both sides 5% | 10% | 20% | shorts only 5% | 10% | 20% | closed after a loss of 2% | 5% |
+|---|---|---|---|---|---|---|---|---|---|
+| accounts emptied, of 220 | **10** | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| rules with a day below -20% | 62 | 17 | 46 | 51 | 41 | 58 | 61 | 38 | 42 |
+| mean change of Sharpe | | +0.02 | +0.01 | +0.01 | +0.04 | +0.02 | +0.01 | +0.05 | +0.03 |
+| the same for the 210 that lived | | 0.00 | 0.00 | 0.00 | +0.02 | +0.01 | 0.00 | +0.02 | +0.01 |
+
+- **It is insurance, not profit.** No change of Sharpe is beyond luck (smallest p 0.25). The pass rule asked for a Sharpe that is no lower and a smaller
+  drawdown in both halves; only `loss 5%` met it, by a hair, the others missed by as little.
+- The ten were emptied by two coins: MYX in September 2025 and RAVE in April 2026. So the 0 against 10 rests on two events, now three with MAGMA.
+- Seen once a day a limit does not stop a jump within the day, and an exchange liquidates before -100%, which the lab does not show.
+- The 25 other markets do not have the problem: positions are resized every day, and the worst week of one market cost 2.8% (1940), 1.2% in the last 36 years.
+- The live accounts still run without a limit.
+
 ### Positions, currencies and mood: free official data (`fundamentals.py`, `cot.py`, `value.py`, TG-78)
 
 `fundamentals.py` downloads 47 files (101 MB) from the CFTC, BIS, World Bank, Bank of Canada, Federal Reserve and Philadelphia Fed and two uncertainty
