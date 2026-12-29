@@ -1264,7 +1264,7 @@ after an hour or five minutes): read the source, fetch the order book after the 
 to the book takes about 0.5 seconds from this PC. The model is not on paper: its 5 seconds are not reachable with these
 sources. The Fed's decisions are not traded either: no free source that may be stored says what was expected.
 
-### Bars instead of the clock (`pradolab/xs/sampled.py`, `barkinds.py`, `research/bars.py`, TG-85, TG-90)
+### Bars instead of the clock (`pradolab/xs/sampled.py`, `barkinds.py`, `limits.py`, `research/bars.py`, TG-85, TG-90, TG-108)
 
 The same models once on dollar bars (about 25 a day for each instrument) and once on hourly bars of the very same trades: 404
 instruments, 251 of them stocks, metals, energy and FX; 46 trials fixed before the first run; 2021 to December 2026, a refit every
@@ -1335,6 +1335,42 @@ other instruments with the most traded dollars. `python -m research.bars E:\tgda
 - 25 a day is the best of the seven in every split (PBO 0.00), but its deflated Sharpe is 0.46 here and 0.99 among the twelve kinds: the
   same model, judged by how far apart the trials beside it lie. Neither number is a licence to trade.
 - Other markets, 342 days: nothing beyond luck.
+
+**Whether limit orders help depends on the fill rule, and smaller bars earn no more either way (TG-108).** The same forecasts and signals, market order (7 bps)
+against a resting one (maker, 2 bps). The order rests at the close of the fine bar after the signal and counts as filled only once the price
+trades at least 1 bp beyond it. An entry that waited in vain is dropped, an exit goes to the market. Twelve trials fixed before the run.
+`python -m pradolab.xs.limits --root E:\tgdata --out E:\tgdata\xs\runs\limits-tg108`, then `python -m research.bars <out> order=market wait=0`
+(its columns at 10, 15 and 20 bps hold for market orders only). Coins, orders that wait one bar:
+
+| Bars a day | Market | Limit | Limit, before costs | Limit since 2025 | Gone if a side costs more by | Entries filled | Filled made | Missed would have made |
+|---|---|---|---|---|---|---|---|---|
+| 25 | 1.27 | **1.51** | 1.68 | 1.80 | 18.8 bps | 98% | 20 bps | 116 bps |
+| 100 | 0.02 | 1.08 | 1.82 | 0.09 | 3.0 bps | 97% | 5 bps | 72 bps |
+| 200 | -1.08 | 0.73 | 2.02 | -1.31 | 1.2 bps | 96% | 4 bps | 52 bps |
+| 500 (40 largest) | -1.21 | 0.85 | 2.28 | 0.45 | 1.2 bps | 94% | 4 bps | 38 bps |
+
+- Under this rule better than the market order in all 16 pairs, 14 of them beyond luck at 5%. Of the 5 bps the order saves, 2 go to the bets that ran away
+  and to fills just before the price went on against them. A backtest that fills every order at the maker's fee would not show that.
+- The random-side control says the same: before costs it earns nothing with market orders and loses with resting ones (-0.3 at 25 a day,
+  -2.1 at 100, -3.8 at 200). The simulation gives resting orders nothing for free.
+- 25 a day stays. The others live on 1 to 3 bps, which one tick of a small coin can take, and at 100 and 200 nothing was left since 2025.
+- Waiting five bars instead of one changes nothing (p 0.86 at 25 a day).
+- Not proven: the deflated Sharpe of the best is 0.49 with these twelve alone. Ten days made 39% of its profit; without 3 February and
+  10 October 2025 its Sharpe is 1.40.
+- Too kind: the last trade may have been at the ask, where a buy order fills at once and pays the taker's fee. Our own order book record
+  can check this (TG-111).
+- **The rule decides.** The same forecasts, filled only once the price trades 5 or 10 bps beyond (`python -m research.limits_fill`, coins):
+
+  | Filled at | 25 a day: Sharpe | entries filled | 100 a day: Sharpe | entries filled |
+  |---|---|---|---|---|
+  | market order | 1.27 | all | 0.02 | all |
+  | 1 bp beyond | 1.51 | 98% | 1.08 | 97% |
+  | 5 bps beyond | 1.22 | 95% | -0.30 | 90% |
+  | 10 bps beyond | 0.87 | 90% | -1.85 | 82% |
+
+  At about 4 bps the gain is gone. Few more orders are missed, but each of them would have made about 100 bps. Which rule is right cannot
+  be read from trades alone, so no live account changes its orders before TG-111.
+- Other markets, 342 days: better than with market orders, nothing beyond luck.
 
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 

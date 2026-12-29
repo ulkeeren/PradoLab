@@ -92,9 +92,10 @@ def main():
         done = json.load(f)
     with np.load(os.path.join(folder, "nets.npz")) as z:
         last = "before" if "0|coins|before" in z else "before_costs"
-        series = {(int(k.split("|")[0]), k.split("|")[1]): (z[k], z[k[:-3] + last]) for k in z if k.endswith("|net")}
+        series = {(int(k.split("|")[0]), k.split("|")[1]): (z[k], z[k[:-3] + last]) for k in z
+                  if k.endswith("|net") and k[0] != "c"}  # c0, c1, ...: the control of limits.py
         day = z["day"]
-    shapes(done["shape"])
+    shapes(done.get("shape"))
     side_by_side(done["trials"], series, base)
     best(done["trials"], series, day)
 
