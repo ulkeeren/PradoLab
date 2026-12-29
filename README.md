@@ -331,6 +331,18 @@ Bid, ask, mark price, implied volatility, Greeks, index price and the day's trad
 what is not recorded is gone. One Parquet file per snapshot under `<root>/options/`, 90 KB each, 9 GB a year; the log says how
 many of the day's 288 snapshots are there. Fill at bid and ask, never at the mark price: outside BTC and ETH the spread is up to a quarter of the price.
 
+### Daily copy to the other disk (`scripts/backup.py`, TG-110)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_backup.ps1       # the task 'PradoLab Backup', every day at 06:30; no admin needed
+python scripts\backup.py E:\tgdata $env:USERPROFILE\tgdata-yedek --check   # reads both sides again and compares them
+```
+
+Copies what cannot be downloaded again: order books, options, news, the live accounts, dated exchange data. Not trades, bars and funding. Only what is
+new or changed, nothing is deleted from the copy, and a log or database that has shrunk keeps its old copy beside the new one. It stops before the
+other disk has less than 20 GB left; with the order books' 0.3 GB a day that takes some eight months. One line a run in `backup.log` there. The first
+copy, 29 December 2026: 2,783 files, 1.5 GB, 61 s, read again and equal. Same computer: it helps against a broken disk, not against theft or fire.
+
 ### Open interest and long/short ratios (`pradolab/record/metrics.py`, TG-62)
 
 ```powershell
