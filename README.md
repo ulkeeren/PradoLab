@@ -1264,7 +1264,7 @@ after an hour or five minutes): read the source, fetch the order book after the 
 to the book takes about 0.5 seconds from this PC. The model is not on paper: its 5 seconds are not reachable with these
 sources. The Fed's decisions are not traded either: no free source that may be stored says what was expected.
 
-### Bars instead of the clock (`pradolab/xs/sampled.py`, `barkinds.py`, `limits.py`, `research/bars.py`, TG-85, TG-90, TG-108)
+### Bars instead of the clock (`pradolab/xs/sampled.py`, `barkinds.py`, `limits.py`, `research/bars.py`, `research/queue_fill.py`, TG-85, TG-90, TG-108, TG-111)
 
 The same models once on dollar bars (about 25 a day for each instrument) and once on hourly bars of the very same trades: 404
 instruments, 251 of them stocks, metals, energy and FX; 46 trials fixed before the first run; 2021 to December 2026, a refit every
@@ -1357,8 +1357,6 @@ trades at least 1 bp beyond it. An entry that waited in vain is dropped, an exit
 - Waiting five bars instead of one changes nothing (p 0.86 at 25 a day).
 - Not proven: the deflated Sharpe of the best is 0.49 with these twelve alone. Ten days made 39% of its profit; without 3 February and
   10 October 2025 its Sharpe is 1.40.
-- Too kind: the last trade may have been at the ask, where a buy order fills at once and pays the taker's fee. Our own order book record
-  can check this (TG-111).
 - **The rule decides.** The same forecasts, filled only once the price trades 5 or 10 bps beyond (`python -m research.limits_fill`, coins):
 
   | Filled at | 25 a day: Sharpe | entries filled | 100 a day: Sharpe | entries filled |
@@ -1368,9 +1366,33 @@ trades at least 1 bp beyond it. An entry that waited in vain is dropped, an exit
   | 5 bps beyond | 1.22 | 95% | -0.30 | 90% |
   | 10 bps beyond | 0.87 | 90% | -1.85 | 82% |
 
-  At about 4 bps the gain is gone. Few more orders are missed, but each of them would have made about 100 bps. Which rule is right cannot
-  be read from trades alone, so no live account changes its orders before TG-111.
+  At about 4 bps the gain is gone. Few more orders are missed, but each of them would have made about 100 bps. Trades alone cannot say
+  which rule is right; the order book can, see below.
 - Other markets, 342 days: better than with market orders, nothing beyond luck.
+
+**The right rule is about 2 bps, not 5 (TG-111).** 54,926 orders placed on paper into our own order book record, 20 instruments, 26 to 28
+December 2026: a buy and a sell at the last price, 500 times a day. An order gets its turn once those who stood before it at that price
+have traded or left. `python -m research.queue_fill E:\tgdata 2026-12-26,2026-12-27,2026-12-28 E:\tgdata\xs\runs\queue-tg111`
+
+| Entry and exit together, bps | waits 1/25 of a day | 1/100 | 1/500 | filled (1/25) |
+|---|---|---|---|---|
+| market order, as in the backtests | 14 | 14 | 14 | all |
+| market order, with the slippage seen here | 11.0 | 11.0 | 11.0 | all |
+| **limit order, by its place in the queue** | **7.9** | **8.2** | **8.3** | 98% |
+| limit, rule of 1 bp beyond | 6.8 | 7.2 | 7.1 | 95% |
+| limit, rule of 2 bps beyond | 8.4 | 8.8 | 8.5 | 93% |
+| limit, rule of 5 bps beyond | 13.2 | 12.9 | 11.1 | 84% |
+
+- The rule of 1 bp was too kind by about 0.55 bps a side. With that added, the coins' Sharpe ratios above become 1.47 at 25 bars a day, 0.90
+  at 100, 0.39 at 200 and 0.45 at 500. The order of the four stays, and so does 25 a day.
+- Half of the orders pay the taker's fee: at the last price one side of the two always stands on the other's quote. An order that joins its
+  own side's best price would not. Not tried.
+- The market order was judged too harshly here as well: its slippage was 0.5 bps, the backtests take 2. So on these 20 the limit order is
+  about 1.5 bps a side better, not 3.
+- By day the queue costs 7.6 to 8.2 bps, by instrument mostly 7.4 to 9. An event-by-event walk written apart gives the same fill for 1,000
+  of 1,000 orders.
+- Only the 20 most traded instruments, three days between holidays, random sides instead of the model's (its forecasts end before the
+  record begins), a small order, 0 to 0.5 s on the way. Small coins have coarser prices and thinner books: not known.
 
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
