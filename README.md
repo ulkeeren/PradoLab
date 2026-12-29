@@ -1444,6 +1444,32 @@ have traded or left. `python -m research.queue_fill E:\tgdata 2026-12-26,2026-12
 - Only the 20 most traded instruments, three days between holidays, random sides instead of the model's (its forecasts end before the
   record begins), a small order, 0 to 0.5 s on the way. Small coins have coarser prices and thinner books: not known.
 
+### What happens on the chain (`pradolab/xs/chain.py`, `research/chain_models.py`, TG-87)
+
+```powershell
+python -m pradolab.xs.chain --root E:\tgdata                          # blocks of Bitcoin, Ethereum, BNB Chain since 2020: 2.75 GB, fetches what is missing
+python -m research.chain_models --root E:\tgdata --out E:\tgdata\xs\runs\chain-tg87 --device cuda     # 24 trials, half an hour
+```
+
+`chain.days` adds the blocks up by UTC day (371 thousand, 17.5 million and 142 million blocks to 26 December 2026) and refuses if a day or a block is
+missing; none is. Twelve numbers go to the dollar bar models of TG-85: transactions, gas or weight used, how full the blocks are, fees, coins moved,
+mining, and the price against the use, each known 1 h (Bitcoin) or 5 h (the others) after its day ended. The same models with and without them, fixed before
+the run, 2021 to 13 December 2026, after 7 bps a side and funding, Sharpe:
+
+| | about a day ahead: XGBoost | linear | about a week ahead: XGBoost | linear |
+|---|---|---|---|---|
+| one model for BTC, ETH, BNB | 0.48 → 0.62 | 0.99 → 0.79 | 0.85 → 0.81 | 0.84 → 1.17 |
+| a model for each of the three | 0.58 → 0.56 | 0.61 → -0.12 | 0.61 → 0.61 | 0.67 → 0.57 |
+| one model for the 41 coins on the three chains | 0.95 → 0.86 | 0.61 → 0.62 | 0.98 → 1.02 | 0.93 → 1.03 |
+
+- **No help.** Mean change -0.05 (95%: -0.27 to +0.20). No pair counts on its own; the smallest p, 0.29 after Holm, belongs to a loss.
+- The forecasts got worse, not better: the AUC fell in 11 of 12 pairs, by 0.001 to 0.031. In the twelfth (own, a week, XGBoost) the trees never split.
+- Chain data moved to wrong dates does the same harm (a check afterwards, 6 shifts of the first row's linear models): AUC -0.002 to -0.006 a day ahead against
+  -0.004 with the right dates, 0.000 to -0.019 a week ahead against -0.013. To these models it is noise. The +0.33 a week ahead is above its six
+  shifts, but it was picked out of twelve and its own p is 0.24.
+- Not tried: active addresses, flows to exchanges, token transfers. Our tables do not have them. The card had fixed that the other 20 to 50 GB are not
+  downloaded if the first step adds nothing, so they are not.
+
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
 Three of these strategies trade around the clock on paper, each on its own account of 10,000 USDT:

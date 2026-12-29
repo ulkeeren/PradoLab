@@ -14,6 +14,7 @@ It runs at idle priority with small windows, and pauses while the recorder strug
 """
 import argparse
 import datetime as dt
+import glob
 import http.client
 import io
 import itertools
@@ -28,6 +29,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
@@ -240,6 +242,62 @@ def btc_fees(root, gate, workers: int = 2):
         for i, a in enumerate(pool.map(one, todo), 1):
             if i % 25 == 0 or i == len(todo):
                 log.info("btc_fees: %d of %d files, back to block %d", i, len(todo), a)
+
+
+# --- a row per day -----------------------------------------------------------------------------------------------------
+
+SUMS = {"txs": "transaction_count", "used": "gas_used", "room": "gas_limit", "bytes": "size", "work": "difficulty", "used_weight": "weight"}
+
+
+def _month(path: str) -> list[dict]:
+    """The sums of each UTC day of a file of blocks; "burned": base fee x gas, in 1e18ths of a coin (float)."""
+    f, out = pq.ParquetFile(path), []
+    fees = os.path.basename(os.path.dirname(path)) == "btc_fees"
+    for g in range(f.num_row_groups):
+        t = f.read_row_group(g)
+        number = t["height" if fees else "number"].to_numpy()
+        day = t["time"].to_numpy() // 86_400 if fees else t["timestamp"].to_numpy() // 86_400_000
+        for d in np.unique(day):
+            k = day == d
+            row = {"day": int(d), "blocks": int(k.sum()), "first": int(number[k].min()), "last": int(number[k].max())}
+            for name, c in {"fees": "totalfee", "subsidy": "subsidy", "moved": "total_out"}.items() if fees else SUMS.items():
+                if c in t.column_names:
+                    row[name] = float(np.nansum(t[c].to_numpy()[k].astype(float)))
+            if "base_fee_per_gas" in t.column_names:
+                row["burned"] = float(np.nansum(t["base_fee_per_gas"].to_numpy()[k].astype(float) * t["gas_used"].to_numpy()[k]))
+            out.append(row)
+    return out
+
+
+def days(root, name: str, workers: int = 3) -> dict[str, np.ndarray]:
+    """{column: a value per UTC day} of the blocks of `name`, kept in ROOT/chain/daily/<name>.json while the files are the same. A day or a
+    block that is missing raises: a sum of half a day would look like a quiet day. The last day of btc_fees is cut (blocks come by the thousand)."""
+    files = sorted(glob.glob(os.path.join(root, "chain", name, "*.parquet")))
+    seen = [[os.path.basename(f), os.path.getsize(f)] for f in files]
+    kept = os.path.join(root, "chain", "daily", f"{name}.json")
+    if os.path.exists(kept):
+        with open(kept, encoding="utf-8") as f:
+            old = json.load(f)
+        if old["files"] == seen:
+            return {k: np.array(v) for k, v in old["days"].items()}
+    with ThreadPoolExecutor(workers) as pool:
+        parts = [r for rows in pool.map(_month, files) for r in rows]
+    whole = {}
+    for r in parts:  # a day can lie in two files
+        x = whole.setdefault(r["day"], dict(r, blocks=0, **{k: 0.0 for k in r if k not in ("day", "blocks", "first", "last")}))
+        x["first"], x["last"] = min(x["first"], r["first"]), max(x["last"], r["last"])
+        for k in r:
+            if k not in ("day", "first", "last"):
+                x[k] += r[k]
+    rows = [whole[d] for d in sorted(whole)]
+    out = {k: np.array([r[k] for r in rows]) for k in rows[0]}
+    if (np.diff(out["day"]) != 1).any() or out["blocks"].sum() != out["last"].max() - out["first"].min() + 1:
+        raise ValueError(f"{name}: a day or a block is missing or there twice")
+    if name == "btc_fees":
+        out = {k: v[1:-1] for k, v in out.items()}
+    os.makedirs(os.path.dirname(kept), exist_ok=True)
+    atomic_write(kept, lambda f: f.write(json.dumps({"files": seen, "days": {k: v.tolist() for k, v in out.items()}}).encode()))
+    return out
 
 
 def main():

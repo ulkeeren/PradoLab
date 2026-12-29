@@ -106,3 +106,20 @@ def test_a_month_grows_by_the_days_it_lacks(tmp_path, monkeypatch):
     assert len(asked) == 3 and t.num_row_groups == 3 and C.stored(path) == {f"2026-01-0{d}": f"written 0{d}" for d in (1, 2, 3)}
     assert t.read()["number"].to_pylist() == [100 * d + k for d in (1, 2, 3) for k in range(5)]
     assert t.read_row_group(1)["timestamp"].to_pylist()[0] == 1_767_225_600_000 + 86_400_000
+
+
+def test_days_add_up_and_a_missing_block_is_told(tmp_path):
+    def month(name, numbers, day):
+        t = pa.table({"number": numbers, "timestamp": np.asarray(day) * 86_400_000 + 5, "transaction_count": np.full(len(numbers), 3),
+                      "gas_used": np.full(len(numbers), 10), "gas_limit": np.full(len(numbers), 40), "base_fee_per_gas": pa.array([None] + [2] * (len(numbers) - 1), pa.int64())})
+        (tmp_path / "chain" / "eth").mkdir(parents=True, exist_ok=True)
+        pq.write_table(t, tmp_path / "chain" / "eth" / f"{name}.parquet", row_group_size=2)
+    month("2020-01", np.arange(5), [1, 1, 2, 2, 2])
+    month("2020-02", np.arange(5, 8), [2, 3, 3])  # a day in two files
+    x = C.days(tmp_path, "eth")
+    assert x["day"].tolist() == [1, 2, 3] and x["blocks"].tolist() == [2, 4, 2] and x["txs"].tolist() == [6, 12, 6]
+    assert x["used"].tolist() == [20, 40, 20] and x["burned"].tolist() == [20, 60, 40]
+    assert {k: v.tolist() for k, v in C.days(tmp_path, "eth").items()} == {k: v.tolist() for k, v in x.items()}  # as kept
+    month("2020-02", np.array([5, 7]), [2, 3])
+    with pytest.raises(ValueError, match="missing"):
+        C.days(tmp_path, "eth")
