@@ -1144,6 +1144,25 @@ python -m pradolab.xs.portfolio --root E:\tgdata --coins E:\tgdata\xs\panel-2020
 - `carry.py` (TG-78) rebuilds the Treasury carry of Koijen et al.: 1.08 in their years, but nearly all of it is the half-year bond.
   Without it 0.28, and below zero since 2012.
 
+**A finer covariance does not beat our simple one on coins (TG-112).** `minvar` moves all correlations halfway to their mean (`half`). Ledoit and
+Wolf's nonlinear shrinkage QIS (`pradolab/backtest/shrink.py`, equal to the authors' code to rounding) corrects every eigenvalue by itself. 32 trials
+and the pass rule were on the card before the run: `python -m research.covariances E:\tgdata E:\tgdata\xs\runs\shrink-tg112`. Yearly volatility
+that the minimum-variance portfolio then had, before costs; lower is better:
+
+| | long only: half | linear (2004) | QIS | long and short: half | linear | QIS |
+|---|---|---|---|---|---|---|
+| 25 markets since 1973, 252 days | 1.84% | 1.84% | 1.84% | 1.54% | 1.30% | **1.25%** |
+| 100 coins since 2021, 252 days | **57.3%** | 57.6% | 58.2% | **51.4%** | 53.5% | 51.6% |
+| 100 coins, 120 days | **58.5%** | 59.9% | 60.5% | **56.9%** | 66.0% | 58.2% |
+| 100 coins, 60 days | **58.7%** | 62.0% | 62.1% | **59.9%** | 65.7% | 60.7% |
+
+- **Not passed.** QIS had to be calmer than both others in three of four cases. Long and short it is in one, the markets; long only in none. `half` stays.
+- With shorts QIS beats linear shrinkage everywhere (three of four beyond luck), as its authors say. It does not beat `half`, whose guess that all
+  coins move together about equally is nearly true. On 25 markets that guess is wrong, and there QIS is 19% calmer.
+- No Sharpe ratio after costs is reliably better: of eight differences to `half` one has p .02, about what luck gives.
+- Bitcoin alone had 57.7%. A long-only minimum-variance book of coins puts some 60% into one coin and is no calmer than that.
+- When the true covariance is known (simulated), QIS wins with more days than instruments and not with fewer.
+
 ### Positions, currencies and mood: free official data (`fundamentals.py`, `cot.py`, `value.py`, TG-78)
 
 `fundamentals.py` downloads 47 files (101 MB) from the CFTC, BIS, World Bank, Bank of Canada, Federal Reserve and Philadelphia Fed and two uncertainty
