@@ -1485,6 +1485,23 @@ the run, 2021 to 13 December 2026, after 7 bps a side and funding, Sharpe:
 - Not tried: active addresses, flows to exchanges, token transfers. Our tables do not have them. The card had fixed that the other 20 to 50 GB are not
   downloaded if the first step adds nothing, so they are not.
 
+### What our returns are pay for (`research/coin_factors.py`, TG-106)
+
+```powershell
+python -m research.coin_factors --root E:\tgdata --panel E:\tgdata\xs\panel-2020-01-01-2026-12-15-top50-map1.npz --runs E:\tgdata\xs\runs\joint5511-tg73-2021-01-01-2026-12-15 --out E:\tgdata\xs\runs\alpha-tg106 --luck 500
+```
+
+The three coin factors of Liu, Tsyvinski and Wu (market, small minus big, three-week winners minus losers), built every week from the 50 coins that could be
+traded at the time, by dollars traded since we have no market values. 2021-2026, Sharpe after costs: market 0.24, size 0.51, momentum 0.02. The paper's 3-4% a week
+comes from 1,707 mostly tiny coins, before any cost.
+
+- Of the 622 trials that look good alone, the factors explain 14% of the movement (median) and none of the earnings: alpha is 115% of the return, because most
+  lean slightly against a market that rose. The exception is trend (Turtle, beta 0.44 to the market, 0.34 to size): alpha 109% of its 130% a year.
+- That does not make the alpha real. At a false discovery rate of 10%, 147 trials pass, but they are worth 2 independent ones, and with errors over 30 days
+  instead of 10 a single one is left. The SPA test over the alphas of all 5,511 gives p = 0.34.
+- IPCA (Kelly, Pruitt and Su), betas and alphas out of 11 traits, refit every 13 weeks, six trials: the best makes 1.03 after costs with 49 turnovers a year and
+  -55% at worst, p = 0.12. Without an alpha of the traits' own it makes -0.04 to 0.70. Not passed.
+
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
 Three of these strategies trade around the clock on paper, each on its own account of 10,000 USDT:
