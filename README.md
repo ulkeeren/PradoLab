@@ -1475,6 +1475,14 @@ have traded or left. `python -m research.queue_fill E:\tgdata 2026-12-26,2026-12
 - Only the 20 most traded instruments, three days between holidays, random sides instead of the model's (its forecasts end before the
   record begins), a small order, 0 to 0.5 s on the way. Small coins have coarser prices and thinner books: not known.
 
+#### A strict entry and a loose exit (`research/hold_spread.py`, TG-93)
+
+Novy-Marx and Velikov (2016) save 42% of the costs of 23 stock sorts by entering on a strong signal and leaving only on a much weaker one. On our dollar bar models
+(25 and 175 bars ahead, XGBoost and the line, their three widths, 12 pairs fixed in advance) it fails: mean Sharpe -0.15 (95%: -0.42 to +0.12, p 0.28), -0.54 at
+double costs. Against one plain threshold the idea works as in the paper (a third to 60% fewer trades), but today's rule holds to a barrier and trades less than
+that already. The best pair, in at the strongest 10% and out when the forecast changes sides, makes 1.30 against 1.01 (p 0.15 alone); going in on strong
+forecasts with today's exit gains as much, so what helps, if anything, is the choice of forecasts. That is a new test, not a result.
+
 ### What happens on the chain (`pradolab/xs/chain.py`, `research/chain_models.py`, TG-87)
 
 ```powershell
