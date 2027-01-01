@@ -291,7 +291,8 @@ def list_runs(root, experiment: str | None = None) -> list[dict]:
             and (experiment is None or r["experiment"] == experiment)]
 
 
-def _dsr(m: dict, n: int, srs: list) -> float | None:
+def _dsr(m: dict, n: int, srs: list = ()) -> float | None:
+    """Without `srs` against the best of n tries that differ by luck alone (see overfit.deflate_all)."""
     if m["sr"] is None or not m["t"] or m["t"] < 2 or not math.isfinite(m["sr"]):
         return None
     var = float(np.var(srs, ddof=1)) if len(srs) > 1 else 0.0
@@ -324,6 +325,7 @@ def deflate(rows: list[dict]):
             r["dsr_trials"], r["holdout_looks"] = len(tried), looks
             r["dev_dsr"] = _dsr(r["moments"]["dev"], len(tried), dev_srs)
             r["holdout_dsr"] = _dsr(r["moments"]["holdout"], looks, hold_srs)
+            r["dev_dsr_noise"], r["holdout_dsr_noise"] = _dsr(r["moments"]["dev"], len(tried)), _dsr(r["moments"]["holdout"], looks)
 
 
 def load(root, run_id: str) -> dict:

@@ -55,13 +55,15 @@ def deflated_sharpe(r, n_trials: float = 1, sr_var: float | None = None) -> floa
     return psr(sr, t, skew, kurt, expected_max_sharpe(n_trials, sr_var))
 
 
-def deflate_all(returns, n_trials: float | None = None) -> np.ndarray:
+def deflate_all(returns, n_trials: float | None = None, noise: bool = False) -> np.ndarray:
     """DSR of every column of a T x N matrix of trial returns: N trials (or `n_trials`) with the variance of their
-    Sharpe ratios."""
+    Sharpe ratios. That variance holds real differences too: one rule that works, or some that surely lose, raise the hurdle for
+    all. With `noise` it is what luck alone gives, 1/(T-1): on made-up data that found 50 to 85 of 100 real edges where the other
+    found 24 to 55, with 0 to 1 false alarms in 100 (TG-93)."""
     cols = np.asarray(returns, dtype=float).T
     srs = np.array([moments(c)[0] for c in cols])
     srs = srs[np.isfinite(srs)]
-    var = float(np.var(srs, ddof=1)) if len(srs) > 1 else None
+    var = float(np.var(srs, ddof=1)) if len(srs) > 1 and not noise else None
     return np.array([deflated_sharpe(c, n_trials or len(cols), var) for c in cols])
 
 

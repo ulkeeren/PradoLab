@@ -86,3 +86,12 @@ def test_purged_kfold_rejects_unsorted_or_reversed_windows():
         purged_kfold([0, 1, 2], [1, 0, 3], k=2)
     with pytest.raises(ValueError):
         purged_kfold([0, 1, 2], [1, 2, 3], k=4)
+
+
+def test_rules_that_surely_lose_do_not_raise_the_hurdle_of_luck_alone():
+    rng = np.random.default_rng(3)
+    r = rng.normal(0, 0.01, (1500, 12))
+    r[:, 0] += 0.0011  # one that works
+    before = deflate_all(r, noise=True)[0]
+    r[:, 6:] -= 0.004  # six that only pay costs
+    assert before > 0.95 and deflate_all(r, noise=True)[0] == before and deflate_all(r)[0] < 0.5

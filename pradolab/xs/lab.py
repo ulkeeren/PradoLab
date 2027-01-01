@@ -252,11 +252,11 @@ def run_trials(p, specs, *, start: int, ctx: dict | None = None, **cost) -> dict
 
 def checks(trials: list[dict], net, before, day, cpcv_groups: int = 6, cpcv_test: int = 2, embargo: int = 7) -> dict:
     """The report over `trials`, whose daily returns are the columns of `net` and `before` (costs): DSR over all trials
-    (after costs and before), PBO, per family and overall the CPCV of picking the best Sharpe on training rows
+    (after costs and before; `dsr_noise`: against luck alone), PBO, per family and overall the CPCV of picking the best Sharpe on training rows
     (`embargo` rows dropped after each test group: holdings overlap a few days), and after costs the Reality Check, the
     SPA and each trial's adjusted p-value `p_adj`, against a benchmark of zero."""
-    for m, d, db in zip(trials, deflate_all(net), deflate_all(before)):
-        m["dsr"], m["dsr_before_costs"] = float(d), float(db)
+    for m, d, db, dn in zip(trials, deflate_all(net), deflate_all(before), deflate_all(net, noise=True)):
+        m["dsr"], m["dsr_before_costs"], m["dsr_noise"] = float(d), float(db), float(dn)
     real = reality_check(net)
     for m, p_adj in zip(trials, real.pop("p_adj")):
         m["p_adj"] = float(p_adj)
