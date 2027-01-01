@@ -1485,6 +1485,26 @@ the run, 2021 to 13 December 2026, after 7 bps a side and funding, Sharpe:
 - Not tried: active addresses, flows to exchanges, token transfers. Our tables do not have them. The card had fixed that the other 20 to 50 GB are not
   downloaded if the first step adds nothing, so they are not.
 
+### The worst 5% of the next day (`research/worst_day.py`, TG-105)
+
+```powershell
+python -m research.worst_day --root E:\tgdata --out E:\tgdata\xs\runs\worst-tg105 --device cuda     # 25 minutes, 404 instruments, 5.7 million bars
+```
+
+XGBoost with the quantile loss against a line at a multiple of the last 100 bars' volatility, 25 dollar bars ahead, out of sample from 2021 on. Gain in pinball
+loss over the line whose multiple is learned from the past, days in pairs, p after Holm over the 8 comparisons:
+
+| | days | beyond the forecast | volatility inputs alone | all inputs |
+|---|---|---|---|---|
+| coins, worst 5% | 2,186 | 5.1% | +0.8% (p < 0.001) | +1.3% (p < 0.001) |
+| coins, best 5% | 2,186 | 4.8% | +1.2% (p < 0.001) | +1.4% (p < 0.001) |
+| others, worst 5% | 370 | 4.4% | +0.9% (p < 0.001) | +0.7% (p = 0.005) |
+| others, best 5% | 370 | 5.0% | +1.2% (p = 0.005) | +1.0% (p < 0.001) |
+
+All pass the rule set before the run, and the gain is small: 63.1 bps of loss become 62.1. Most of it is a better volatility, not price, flow or
+positioning. The plain 1.645 volatilities are already right at this tail (5.1% of the days fall below). So this can size positions and stops, and it
+will not change a result by itself; no live account uses it.
+
 ### What our returns are pay for (`research/coin_factors.py`, TG-106)
 
 ```powershell

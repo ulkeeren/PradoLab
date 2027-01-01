@@ -396,7 +396,7 @@ class Part:
             yield slice(a, a + BATCH), self.X[self.rows[a:a + BATCH]][:, self.columns]
 
 
-def booster(device: str, objective: str = "binary:logistic"):
+def booster(device: str, objective: str = "binary:logistic", **more):
     def fit(X, y, w):
         import xgboost as xgb
 
@@ -415,7 +415,7 @@ def booster(device: str, objective: str = "binary:logistic"):
                 return 1
 
         d = xgb.QuantileDMatrix(Feed(), nthread=core.XGB["nthread"])
-        b = xgb.train({**core.XGB, "objective": objective, "device": device}, d, core.ROUNDS)
+        b = xgb.train({**core.XGB, "objective": objective, "device": device, **more}, d, core.ROUNDS)
         return lambda Q: np.concatenate([b.predict(xgb.DMatrix(q, nthread=core.XGB["nthread"])) for _, q in Q.batches()])
     return fit
 
