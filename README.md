@@ -343,6 +343,20 @@ new or changed, nothing is deleted from the copy, and a log or database that has
 other disk has less than 20 GB left; with the order books' 0.3 GB a day that takes some eight months. One line a run in `backup.log` there. The first
 copy, 29 December 2026: 2,783 files, 1.5 GB, 61 s, read again and equal. Same computer: it helps against a broken disk, not against theft or fire.
 
+### The same copy outside the house (`scripts/offsite.py`, TG-114)
+
+```powershell
+python scripts\offsite.py $env:USERPROFILE\tgdata-yedek $env:USERPROFILE\tgdata-b2.json             # sends what is new or changed
+python scripts\offsite.py $env:USERPROFILE\tgdata-yedek $env:USERPROFILE\tgdata-b2.json --check     # compares, and reads 20 files back
+python scripts\offsite.py D:\empty $env:USERPROFILE\tgdata-b2.json --restore                        # brings everything back
+```
+
+To a private Backblaze B2 bucket, after the daily copy and in the same task once the key file is there (run `install_backup.ps1` again). The key file is
+`{"keyID": "...", "applicationKey": "..."}`, written by its owner; the key must be made for that one bucket (with "Allow List All Bucket Names"), and a
+public bucket is refused. What is there is asked of the bucket, by size, time and SHA-1. Nothing is deleted; the bucket's lifecycle should keep older
+versions for 7 days. 1 MB a second at most, for the recorder's sake. Why B2: $6.95 per TB and month against $18.50 at Cloudflare R2 (1 January 2027),
+the first 10 GB free, and no extra charge for many small files.
+
 ### Open interest and long/short ratios (`pradolab/record/metrics.py`, TG-62)
 
 ```powershell
