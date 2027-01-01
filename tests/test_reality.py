@@ -182,3 +182,9 @@ def test_the_lab_reports_it(tmp_path, capsys):
     save(rep, {}, {}, str(tmp_path), SimpleNamespace(since="x"))
     doc = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
     assert doc["reality"] == rep["reality"] and doc["trials"][2]["sharpe_se"] is None
+
+
+def test_one_slow_trial_does_not_set_the_block_for_a_crowd():
+    rng = np.random.default_rng(0)
+    r = np.column_stack([np.cumsum(rng.normal(size=600)) * 0.1, rng.normal(size=(600, 59))])
+    assert reality_check(r, n_boot=100)["block"] < 5 < 20 < reality_check(r[:, :20], n_boot=100)["block"]

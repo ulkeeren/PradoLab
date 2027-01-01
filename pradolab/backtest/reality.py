@@ -120,15 +120,16 @@ def redrawn(d, days, block: float) -> tuple[np.ndarray, np.ndarray]:
 def reality_check(returns, benchmark=0.0, *, n_boot: int = 2000, block: float | None = None, seed: int = 0) -> dict:
     """The tests of the module doc on the [T x N] returns of every trial, against `benchmark` (a number or [T] returns).
     Pass every trial that was run, losers too: the p-values are only as honest as that list. `block` is the mean run
-    length in periods; by default the longest that any trial needs (`block_length`), because too long only makes a real
-    edge harder to see while too short hides dependence and makes luck look rare. All p-values are
-    (k + 1) / (n_boot + 1)."""
+    length in periods; by default what 95% of the trials need (`block_length`), and up to 20 trials what all do: too long
+    only makes a real edge harder to see, too short makes luck look rare. Until 2027 it was the longest of all: one of 5,511
+    asked for 140 days, half for 2. With 4 of 150 trials that depend on their own past, the worst case, luck passes 6.8% of
+    the time at a level of 5% (the longest: 5.3%; 570 made-up worlds). All p-values are (k + 1) / (n_boot + 1)."""
     d = np.asarray(returns, dtype=float) - np.asarray(benchmark, dtype=float).reshape(-1, 1)
     if not np.isfinite(d).all():
         raise ValueError("returns and benchmark must be finite")
     t, n = d.shape
     if block is None:
-        block = max(block_length(c) for c in d.T)
+        block = np.quantile([block_length(c) for c in d.T], 0.95, method="higher")
     mean = d.mean(axis=0)
     se = mean_se(d.T, block)
     boot, boot_se = redrawn(d, drawn_days(t, block, n_boot, np.random.default_rng(seed)), block)
