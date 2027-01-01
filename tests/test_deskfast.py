@@ -286,6 +286,22 @@ def test_a_position_whose_stop_was_refused_is_closed(runner):
     assert kinds[0] == "in" and kinds[-1] == "out" and runner.desk.sent[-2 if len(runner.desk.sent) > 3 else -1]["account"]
 
 
+def test_a_corrected_wall_clock_moves_no_decision(tmp_path, monkeypatch):
+    """Windows puts the clock forward by 3.7 s at once every morning (TG-107)."""
+    began, step = D.time.monotonic(), [0.0]
+    wall = lambda: 1.8e9 + D.time.monotonic() - began + step[0]  # noqa: E731
+    monkeypatch.setattr(D.time, "time", wall)
+    monkeypatch.setattr(D, "STARTED", (wall() - D.time.monotonic()) * 1000)
+    r = D.Runner(tmp_path, Desk(), SIGS, get=lambda url: {"serverTime": (wall() + 3.7 - step[0]) * 1000}, spawn=None, pause=0)
+    r.measure()
+    right = lambda: (wall() - step[0] + 3.7) * 1000  # noqa: E731
+    assert abs(r.now() - right()) < 200
+    step[0] = 3.7
+    assert abs(r.now() - right()) < 200  # before it is measured again
+    r.measure()
+    assert abs(r.now() - right()) < 200
+
+
 def test_a_time_slept_through_is_skipped(runner, caplog):
     clock, before = runner.clock, runner.now()
     runner.ready, runner.children, called = True, lambda: None, []

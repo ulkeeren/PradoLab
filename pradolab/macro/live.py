@@ -239,16 +239,16 @@ def sources(kinds, ts: int) -> list:
     return out + ([Desks()] if set(kinds) - {"FOMC"} else [])
 
 
-def offset_ms(get=None, tries: int = 5) -> float:
-    """The exchange's clock minus ours, from the quickest of a few answers."""
+def offset_ms(get=None, tries: int = 5, clock=lambda: time.time() * 1000) -> float:
+    """The exchange's clock minus ours (`clock`, ms), from the quickest of a few answers."""
     if get is None:
         from pradolab.record.futures import REST, request_json as get
         get = (lambda g: lambda: g(REST + "/fapi/v1/time"))(get)
     best = None
     for _ in range(tries):
-        a = time.time() * 1000
+        a = clock()
         server = float(get()["serverTime"])
-        b = time.time() * 1000
+        b = clock()
         best = min(best or (1e9, 0.0), (b - a, server - (a + b) / 2))
     return best[1]
 

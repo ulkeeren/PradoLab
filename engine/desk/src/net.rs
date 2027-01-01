@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
@@ -89,8 +89,12 @@ impl Shared {
     }
 }
 
+/// Epoch ms of this PC, without the steps Windows corrects its clock with: 3.7 s at once every day, and until the next
+/// measurement the exchange's clock would be off by that much (TG-107).
 pub fn local_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+    static START: LazyLock<(i64, Instant)> =
+        LazyLock::new(|| (SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64), Instant::now()));
+    START.0 + START.1.elapsed().as_millis() as i64
 }
 
 // --- REST ----------------------------------------------------------------------------------------------------------------------

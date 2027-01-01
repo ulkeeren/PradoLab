@@ -42,7 +42,6 @@ What an account holds:
   the last daily close says so, and leaves at the rule's own time. Models are always on.
 """
 import argparse
-import bisect
 import contextlib
 import dataclasses
 import functools
@@ -447,11 +446,20 @@ def spawn(root, folder, cmd: str):
                                 stdin=subprocess.DEVNULL, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
+STARTED = time.time() * 1000 - time.monotonic() * 1000
+
+
+def steady() -> float:
+    """This PC's time in ms, without the steps Windows corrects the wall clock with: it loses 3.7 s a day and gets them back at once,
+    and until the next measurement of the offset a decision came that much too early (TG-107)."""
+    return time.monotonic() * 1000 + STARTED
+
+
 class Runner:
     """`get`, `clock`, `sleep`, `spawn` and `listen` are replaced in the tests. `clock` is this PC's; `self.now` the exchange's."""
 
-    def __init__(self, root, desk, sigs=None, folder=None, get=futures.request_json, clock=lambda: time.time() * 1000,
-                 sleep=time.sleep, spawn=spawn, listen=Listener, pause: float = PAUSE_S):
+    def __init__(self, root, desk, sigs=None, folder=None, get=futures.request_json, clock=steady, sleep=time.sleep,
+                 spawn=spawn, listen=Listener, pause: float = PAUSE_S):
         self.root, self.desk, self.sigs = str(root), desk, sigs or catalogue()
         self.dir = str(folder or os.path.join(root, "desk", "fast"))
         self.clock, self.sleep, self.spawn, self.listen, self.offset = clock, sleep, spawn, listen, 0.0
@@ -470,6 +478,10 @@ class Runner:
 
     def now(self) -> int:
         return int(self.clock() + self.offset)
+
+    def measure(self):
+        with contextlib.suppress(Exception):
+            self.offset = live.offset_ms(lambda: self.tail.get(REST + "/fapi/v1/time"), 3, self.clock)
 
     def save(self):
         atomic_write(self.path, lambda f: f.write(json.dumps(self.s).encode()))
@@ -716,8 +728,7 @@ class Runner:
 
     def hourly(self, h: int, wait: bool = True):
         """Decide at the full hour `h` and send at h + 5 minutes."""
-        with contextlib.suppress(Exception):
-            self.offset = live.offset_ms(lambda: self.tail.get(REST + "/fapi/v1/time"), 3)
+        self.measure()
         self.tail.marks(intraday.SYMBOLS, self.now() // MINUTE_MS * MINUTE_MS)
         self.tail.funding(self.now())
         while self.tail.metrics(intraday.SYMBOLS, self.now()) < h:
@@ -857,6 +868,7 @@ class Runner:
 
     def begin(self):
         """Accounts, and what a restart finds: orders that ran out while nobody looked, positions without a stop."""
+        self.measure()
         deskrun.register(self.desk, self.sigs)
         self.leave(self.now())
         for account, rows in self.s["held"].items():
