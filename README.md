@@ -1105,6 +1105,22 @@ python -m pradolab.xs.turning --root E:\tgdata --coins E:\tgdata\xs\panel-2020-0
   `forward` 0.32 and 0.28, `highrate` 0.165 and 0.144 (monthly). Not matched: `shu_ml` on stocks (0.79 and 0.63), `jump_cv` changes sides
   more often than published, `explosive` finds bitcoin's 2020 start three days late.
 
+#### Is the 12-month trend there at all? (`research/trend_there.py`, TG-95)
+
+After Huang, Li, Wang and Zhou (2020), of which only the abstract and the appendix could be opened. Same 36 markets, five trials fixed in advance, none beats the yardstick:
+
+| net Sharpe | 1926-2026 | 1985-2015 | 2016-2026 |
+|---|---|---|---|
+| sign of the last 12 months (the yardstick) | 0.71 | 0.82 | 0.30 |
+| sign of the mean of all the past | 0.65 | 0.94 | 0.69 |
+| always long | 0.59 | | 0.55 |
+
+- Made-up histories with the same means and volatilities but no trend give the yardstick 0.32 on average and never 0.71 (300 draws, p 0.003). Over the century the
+  trend is there, and a bit under half of the 0.71 is only that markets rise. Since 1985 it is not shown at 5% (p 0.06).
+- The 12-month rule is not proven better than the mean of all the past (Ledoit-Wolf p 0.59) or than being long (p 0.33).
+- Separate thresholds for entering and leaving make 0.71 to 0.74: costs take only 0.02 of this rule's Sharpe, there is nothing to save.
+- The number is flattered: 1 to 2 bps a side for stock indices of the 1920s that nobody could trade.
+
 ### A model per coin, per sector, per market; and how much for each sector (`learned/combos/scope.py`, `sizing.py`, `world.py`, TG-81)
 
 464 trials and 340 controls, all listed before the first run (settings and pass rules at the top of each module).
