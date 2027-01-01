@@ -355,7 +355,8 @@ To a private Backblaze B2 bucket, after the daily copy and in the same task once
 `{"keyID": "...", "applicationKey": "..."}`, written by its owner; the key must be made for that one bucket (with "Allow List All Bucket Names"), and a
 public bucket is refused. What is there is asked of the bucket, by size, time and SHA-1. Nothing is deleted; the bucket's lifecycle should keep older
 versions for 7 days. 1 MB a second at most, for the recorder's sake. Why B2: $6.95 per TB and month against $18.50 at Cloudflare R2 (1 January 2027),
-the first 10 GB free, and no extra charge for many small files.
+the first 10 GB free, and no extra charge for many small files. The first copy, 1 January 2027: 4,479 files, 2.5 GB, 76 minutes, the recorder's delay
+unchanged (median p99 147 ms against 139); all equal afterwards. Downloads go through B2's S3 address, because the other one cannot be reached from here.
 
 ### Open interest and long/short ratios (`pradolab/record/metrics.py`, TG-62)
 

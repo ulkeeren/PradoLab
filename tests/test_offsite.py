@@ -34,13 +34,23 @@ class B2(BaseHTTPRequestHandler):
             if self.headers["Authorization"] != "Basic " + base64.b64encode(b"id:secret").decode():
                 return self.answer({"code": "bad_auth_token", "message": "no"}, 401)
             return self.answer({"accountId": "a", "authorizationToken": "T", "apiInfo": {"storageApi": {
-                "apiUrl": me, "downloadUrl": me, "allowed": {"buckets": s.buckets}}}})
+                "apiUrl": me, "s3ApiUrl": me, "allowed": {"buckets": s.buckets}}}})
+        if "b2api" not in url.path:  # the S3 address
+            host = self.headers["Host"]
+            assert self.headers["Authorization"].startswith(f"AWS4-HMAC-SHA256 Credential=id/{self.headers['x-amz-date'][:8]}/{host.split('.')[1]}/s3/")
+            if s.drop:  # the line goes, with nothing sent or in the middle of it
+                if s.drop.pop() == "middle":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "1000000")
+                    self.end_headers()
+                    self.wfile.write(b"half")
+                self.close_connection = True
+                return None
+            return self.answer(s.files[urllib.parse.unquote(url.path).removeprefix("/n/")][0])
         assert self.headers["Authorization"] == "T"
         if call == "b2_get_upload_url":
             s.addresses += 1
             return self.answer({"uploadUrl": f"{me}/up/{s.addresses}", "authorizationToken": f"U{s.addresses}"})
-        if call == "b2_download_file_by_id":
-            return self.answer(s.files[q["fileId"]][0])
         names = [n for n in sorted(s.files) if n >= q.get("startFileName", "")]  # two a page
         self.answer({"files": [{"fileName": n, "fileId": n, "contentLength": len(s.files[n][0]), "contentSha1": hashlib.sha1(s.files[n][0]).hexdigest(),
                                 "fileInfo": {"src_last_modified_millis": s.files[n][1]}} for n in names[:2]], "nextFileName": names[2] if names[2:] else None})
@@ -61,7 +71,7 @@ class B2(BaseHTTPRequestHandler):
 @pytest.fixture
 def world(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), B2)
-    server.files, server.trouble, server.addresses, server.kind = {}, [], 0, "allPrivate"
+    server.files, server.trouble, server.drop, server.addresses, server.kind = {}, [], [], 0, "allPrivate"
     server.buckets, server.rules = [{"id": "b", "name": "n"}], [{"fileNamePrefix": "", "daysFromHidingToDeleting": 7}]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     copy, key = tmp_path / "copy", tmp_path / "key.json"
@@ -91,7 +101,8 @@ def test_sends_once_then_what_changed_and_brings_it_back(world, tmp_path):
     assert offsite.run(copy, bucket())[1].startswith("2 files sent")
     assert offsite.check(copy, bucket())[0] == 0
     (tmp_path / "new").mkdir()
-    assert offsite.restore(tmp_path / "new", bucket()) == (0, "3 files restored")
+    server.drop = ["start", "middle"]
+    assert offsite.restore(tmp_path / "new", bucket()) == (0, "3 files restored") and not server.drop
     for name, path in offsite.local(copy).items():
         back = tmp_path / "new" / name
         assert back.read_bytes() == open(path, "rb").read() and abs(os.path.getmtime(back) - os.path.getmtime(path)) < 0.01

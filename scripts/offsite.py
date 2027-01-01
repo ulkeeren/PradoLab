@@ -12,6 +12,8 @@ It sends RATE bytes a second at most, evenly, so that the recorder on the same l
 import argparse
 import base64
 import hashlib
+import hmac
+import http.client
 import json
 import os
 import random
@@ -50,14 +52,14 @@ class Bucket:
             key = json.load(f)
         if not key.get("keyID") or not key.get("applicationKey"):
             raise Refused(f"{key_file} is not filled in yet")
-        login = base64.b64encode(f"{key['keyID'].strip()}:{key['applicationKey'].strip()}".encode()).decode()
-        a = self.call(api + "/b2api/v4/b2_authorize_account", "Basic " + login)
+        self.key = key["keyID"].strip(), key["applicationKey"].strip()
+        a = self.call(api + "/b2api/v4/b2_authorize_account", "Basic " + base64.b64encode(":".join(self.key).encode()).decode())
         storage = a["apiInfo"]["storageApi"]
         buckets = storage["allowed"].get("buckets") or []
         if len(buckets) != 1:
             raise Refused("the key must be made for one bucket only")
         self.token, self.api, self.id = a["authorizationToken"], storage["apiUrl"] + "/b2api/v4/", buckets[0]["id"]
-        self.download = storage["downloadUrl"] + "/b2api/v4/b2_download_file_by_id?"
+        self.s3, self.name = storage["s3ApiUrl"], buckets[0]["name"]
         asked = json.dumps({"accountId": a["accountId"], "bucketId": self.id}).encode()
         bucket = self.call(self.api + "b2_list_buckets", self.token, asked)["buckets"][0]
         if bucket["bucketType"] != "allPrivate":
@@ -83,7 +85,7 @@ class Bucket:
                 if e.code == 403 or not (fresh and e.code == 401 or e.code in (408, 429) or e.code >= 500):
                     raise Refused(why) from None
                 wait = max(wait, min(int(after), 300)) if wait is not None and after.isdigit() else wait
-            except OSError as e:
+            except (OSError, http.client.HTTPException) as e:
                 why = str(e)
             self.to = None
             if wait is None:
@@ -91,14 +93,14 @@ class Bucket:
             time.sleep(wait)
 
     def files(self) -> dict:
-        """{name: (id, size, sha1, the source's time in ms)} of the newest version of every file."""
+        """{name: (size, sha1, the source's time in ms)} of the newest version of every file."""
         out, start = {}, ""
         while start is not None:
             q = urllib.parse.urlencode({"bucketId": self.id, "maxFileCount": 10000, **({"startFileName": start} if start else {})})
             page = self.call(self.api + "b2_list_file_names?" + q, self.token)
             for f in page["files"]:
                 when = int((f.get("fileInfo") or {}).get("src_last_modified_millis", 0))
-                out[f["fileName"]] = f["fileId"], f["contentLength"], f["contentSha1"], when
+                out[f["fileName"]] = f["contentLength"], f["contentSha1"], when
             start = page["nextFileName"]
         return out
 
@@ -113,13 +115,33 @@ class Bucket:
             self.call("", "", headers={"X-Bz-File-Name": urllib.parse.quote(name), "Content-Type": "application/octet-stream", "Content-Length": str(size),
                                        "X-Bz-Content-Sha1": sha1, "X-Bz-Info-src_last_modified_millis": str(when)}, fresh=fresh)
 
-    def fetch(self, file_id: str, sha1: str) -> bytes:
-        request = urllib.request.Request(self.download + urllib.parse.urlencode({"fileId": file_id}), headers={"Authorization": self.token})
-        with urllib.request.urlopen(request, timeout=120) as r:
-            data = r.read()
-        if hashlib.sha1(data).hexdigest() != sha1:
-            raise OSError("it came back different")
-        return data
+    def signed(self, name: str) -> urllib.request.Request:
+        """A download through B2's S3 address (AWS signature 4): its own download address, f003, cannot be reached from the
+        home line (1 January 2027: the connection is reset), this one can."""
+        host, path = self.s3.split("//")[1], urllib.parse.quote(f"/{self.name}/{name}")
+        now, empty = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), hashlib.sha256(b"").hexdigest()
+        scope, fields = f"{now[:8]}/{host.split('.')[1]}/s3/aws4_request", "host;x-amz-content-sha256;x-amz-date"
+        asked = f"GET\n{path}\n\nhost:{host}\nx-amz-content-sha256:{empty}\nx-amz-date:{now}\n\n{fields}\n{empty}"
+        mark = ("AWS4" + self.key[1]).encode()
+        for part in (*scope.split("/"), f"AWS4-HMAC-SHA256\n{now}\n{scope}\n{hashlib.sha256(asked.encode()).hexdigest()}"):
+            mark = hmac.digest(mark, part.encode(), "sha256")
+        return urllib.request.Request(self.s3 + path, headers={"x-amz-date": now, "x-amz-content-sha256": empty, "Authorization":
+                                      f"AWS4-HMAC-SHA256 Credential={self.key[0]}/{scope}, SignedHeaders={fields}, Signature={mark.hex()}"})
+
+    def fetch(self, name: str, sha1: str) -> bytes:
+        for wait in (*self.waits, None):
+            try:
+                request = self.signed(name)
+                with urllib.request.urlopen(request, timeout=120) as r:
+                    data = r.read()
+                if hashlib.sha1(data).hexdigest() == sha1:
+                    return data
+                why = "it came back different"
+            except (OSError, http.client.HTTPException) as e:
+                why = e
+            if wait is None:
+                raise OSError(why)
+            time.sleep(wait)
 
 
 def sha1_of(path: str) -> str:
@@ -137,7 +159,7 @@ def run(folder, bucket) -> tuple[int, str]:
     there, sent, size, same, failed, stop = bucket.files(), 0, 0, 0, [], ""
     for name, path in sorted(local(folder).items()):
         try:
-            _, n, sha1, when = there.get(name, (None, -1, "", 0))
+            n, sha1, when = there.get(name, (-1, "", 0))
             # a database can change without its time changing
             if n == os.path.getsize(path) and abs(when - os.path.getmtime(path) * 1000) < 2 and not path.endswith(".db"):
                 same += 1
@@ -165,25 +187,25 @@ def run(folder, bucket) -> tuple[int, str]:
 def check(folder, bucket, n: int = 20) -> tuple[int, str]:
     there, here = bucket.files(), local(folder)
     missing = [name for name in here if name not in there]
-    wrong = [name for name, path in here.items() if name in there and sha1_of(path) != there[name][2]]
+    wrong = [name for name, path in here.items() if name in there and sha1_of(path) != there[name][1]]
     back = random.sample(sorted(there), min(n, len(there)))
     for name in back:
-        bucket.fetch(there[name][0], there[name][2])
+        bucket.fetch(name, there[name][1])
     text = f"checked: {len(here) - len(missing) - len(wrong)} equal, {len(missing)} not there {missing[:3]}, {len(wrong)} different {wrong[:3]}"
-    return int(bool(missing or wrong)), f"{text}; {len(there)} files with {sum(f[1] for f in there.values()) / 1e9:.1f} GB in the bucket, {len(back)} read back"
+    return int(bool(missing or wrong)), f"{text}; {len(there)} files with {sum(f[0] for f in there.values()) / 1e9:.1f} GB in the bucket, {len(back)} read back"
 
 
 def restore(folder, bucket) -> tuple[int, str]:
     if os.listdir(folder):
         raise Refused(f"{folder} is not empty")
     there, root = bucket.files(), os.path.realpath(folder)
-    for name, (file_id, _, sha1, when) in there.items():
+    for name, (_, sha1, when) in there.items():
         path = os.path.realpath(os.path.join(root, name))
         if os.path.commonpath((root, path)) != root:
             raise Refused(f"{name} would be written outside {folder}")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
-            f.write(bucket.fetch(file_id, sha1))
+            f.write(bucket.fetch(name, sha1))
         os.utime(path, (when / 1000, when / 1000))
     return 0, f"{len(there)} files restored"
 
