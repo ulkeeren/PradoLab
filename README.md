@@ -1257,6 +1257,13 @@ does the work of shrinking the covariances. Four more rules (`markowitz` and `mi
 same rule without the charge the Sharpe ratio moves by -0.012 to +0.020. There is little to save: at 1 to 2 bps all costs together take 0.003 to 0.040. At the
 50 bps of the paper our code shows its effect too (trend `markowitz` -0.56 without, +0.30 with), and there plain 1/N beats them all.
 
+**Learned mixes and learned shrinkage (`research/currency_mix.py`, `research/learned_shrinkage.py`, TG-96).** Barroso and Santa-Clara (2015) learn how much carry, momentum and
+value to hold in currencies. On our five currency books since 1998 learned weights make 0.46, the equal mix 0.69 (difference p 0.01): before 1998 the past favoured
+momentum, afterwards carry. De Nard and Kostovic (2026) learn how far to shrink the covariances from the state of the market; only the abstract could be read, so
+this tests the idea. No gain for the portfolios of the bench (0.55 to 0.56 held against 0.59, 0.81 to 0.84 with the trend against 0.78, p over 0.9 among 28 rules), and the state of the market adds
+nothing: the share that was best so far does as well. Worth knowing: on 25 markets with shorts allowed our `half` shrinks far too much (volatility 1.54% a year
+against 1.24% without any); long only, as we use it, it makes no difference.
+
 ### Positions, currencies and mood: free official data (`fundamentals.py`, `cot.py`, `value.py`, TG-78)
 
 `fundamentals.py` downloads 47 files (101 MB) from the CFTC, BIS, World Bank, Bank of Canada, Federal Reserve and Philadelphia Fed and two uncertainty
@@ -1606,6 +1613,30 @@ loss over the line whose multiple is learned from the past, days in pairs, p aft
 All pass the rule set before the run, and the gain is small: 63.1 bps of loss become 62.1. Most of it is a better volatility, not price, flow or
 positioning. The plain 1.645 volatilities are already right at this tail (5.1% of the days fall below). So this can size positions and stops, and it
 will not change a result by itself; no live account uses it.
+
+### One volatility for every market (`research/risk_everywhere.py`, TG-96)
+
+```powershell
+python -m research.risk_everywhere --root E:\tgdata --out E:\tgdata\xs\runs\riskeverywhere-tg96     # 7 minutes
+```
+
+Bollerslev, Hood, Huss and Pedersen (2018): measured in multiples of its own long-run mean, volatility behaves alike everywhere, so one regression on four averages
+of the daily realised variance (1, 5, 25 and 125 days) serves all markets. Realised variance here is the sum of the squared moves of about 200 dollar bars a day.
+Two of six trials fixed in advance **pass: coins, one week ahead**, with and without the average of all markets (Holm p 0.005 and below against both rivals):
+
+| the next week's volatility of the lab's coins, 2021-2026 | typical miss | QLIKE | correlation |
+|---|---|---|---|
+| `forecast(rv, 7)` | 29.5% | 0.286 | 0.75 |
+| mean of the last 21 days | 32.5% | 0.349 | 0.71 |
+| daily squared returns, decay 0.94 | 33.6% | 0.340 | 0.72 |
+| last 100 bars, which our models use | 37.0% | 0.389 | 0.68 |
+
+- It is a better forecast of risk, not more money: no Sharpe ratio moves beyond luck. The paper's own gain is a utility that takes the Sharpe ratio as given.
+- One day ahead it beats the last 100 bars but not the daily average in utility. Stocks, metals and oil have eight months: no verdict. On the 36 markets with daily prices only it is no better.
+- The small bars, the model and the pooling each help; the smooth averages are no better than plain steps of 1, 5 and 20 days (`steps=True`).
+- The first run gave the rivals a wrong level in a market's first days and made them look bad. It was repaired in their favour and run again; the same two passed.
+
+`forecast(rv, ahead)` takes daily variances [days x markets] and gives the expected variance a day; a market needs 125 days. No live account uses it.
 
 ### What our returns are pay for (`research/coin_factors.py`, TG-106)
 
