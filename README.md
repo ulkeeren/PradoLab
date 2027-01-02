@@ -1638,6 +1638,37 @@ Two of six trials fixed in advance **pass: coins, one week ahead**, with and wit
 
 `forecast(rv, ahead)` takes daily variances [days x markets] and gives the expected variance a day; a market needs 125 days. No live account uses it.
 
+### Microstructure, the last half hour, and when to send an order (`research/micro_measures.py`, `last_half_hour.py`, `deep_flow.py`, TG-97)
+
+```powershell
+python -m research.micro_measures --root E:\tgdata --out E:\tgdata\xs\runs\micro-tg97          # about 2 hours
+python -m research.last_half_hour --root E:\tgdata --out E:\tgdata\xs\runs\lasthour-tg97 --coins E:\tgdata\xs\runs\micro-tg97\instruments.json
+python -m research.deep_flow --root E:\tgdata --out E:\tgdata\xs\runs\deepflow-tg97 --cache FOLDER   # needs the order book record
+```
+
+Three papers, trials fixed before the first run. None of them makes money here.
+
+- **Roll, Kyle, Amihud, VPIN** (Easley, López de Prado, O'Hara, Zhang 2021). The paper forecasts with 45 to 61% accuracy whether volatility, skewness and the like will be higher
+  a week later. On 30 coins and 20 stocks, metals and oil the measures reach 51 to 54%, and the rule "above its usual level, so it will fall", which the paper does not
+  show, 72%. They add nothing to it in 24 of 24 cases. As extra inputs they lower the error of the next day's variance in two of four trials (coins with XGBoost, QLIKE
+  1.0396 to 1.0375; the others with the line, 1.1605 to 1.1550): a thirteenth of what several past volatilities bring over one, and for the others two more volatility windows
+  bring most of it. The direction of the trade gains nothing (+0.02 Sharpe, p 0.81).
+- **The last half hour goes the way of the day** (Baltussen, Da, Lammers, Martens 2021). Sharpe 0.87 to 1.73 in the paper, before costs; that is 0.3 to 2.7 bps a trade
+  against our 14 for a round trip. Here all six trials fail:
+
+| bps a day | days | with the day, before / after costs | against it for two days, before / after costs |
+|---|---|---|---|
+| 8 metals and energy | 248 | -0.9 / -14.9 | +3.3 / -0.1 |
+| 174 stocks and ETFs | 223 | -2.2 / -16.2 | +4.8 / +1.2 (p 0.90) |
+| 30 coins since 2021 | 1,485 | +0.6 / -13.4 | +2.2 / -1.4 |
+
+  One year of stocks and metals is too short to refute the paper (it takes 3 to 5), but no sample changes the costs.
+- **Order flow at ten levels of the book** (Kolm, Turiel, Westray 2023). No legal copy could be opened, so this tests the idea from its abstract. BTC, ETH, SOL, gold, Brent and QQQ,
+  three test days (29 to 31 December 2026): the forecast explains 4 to 8% of the next half second, 1 to 5% of ten seconds and nothing from 30 seconds on. Its strongest 1% is worth 0.2 to 1.4 bps:
+  no trade. It can choose **when to send** an order that must go out within a minute anyway: 0.11 to 0.16 bps saved, all four trials pass. But no model is needed: waiting
+  while the larger queue at the best price stands against the order saves as much (0.15 to 0.16, counted twice with separate code), half of it if the order arrives two
+  seconds late. That is 2% of our 7 bps a side; a limit order saves about ten times as much (TG-111). Not built into the engine.
+
 ### What our returns are pay for (`research/coin_factors.py`, TG-106)
 
 ```powershell
