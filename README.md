@@ -1121,6 +1121,33 @@ After Huang, Li, Wang and Zhou (2020), of which only the abstract and the append
 - Separate thresholds for entering and leaving make 0.71 to 0.74: costs take only 0.02 of this rule's Sharpe, there is nothing to save.
 - The number is flattered: 1 to 2 bps a side for stock indices of the 1920s that nobody could trade.
 
+#### Stops, four states and one trend number for coins (`research/stop_loss.py`, `four_states.py`, `coin_trend.py`, TG-95)
+
+Three papers, their trials and pass rules written down before the first run, everything after costs and filled at the next price.
+
+**When does a stop-loss pay?** Lo and Remorov (2017): only where returns follow themselves by more than 1.25 x (mean + cost) / volatility. On the 12-month trend
+of the 36 markets (Sharpe 0.71):
+
+| Out of a position after a loss of | Sharpe | gain | p (Holm, 6) | gain since 1990 |
+|---|---|---|---|---|
+| 0.75 volatilities in a day | 0.47 | -0.23 | 0.003 | -0.45 |
+| 1.67 volatilities in ten days | 0.80 | +0.09 | 0.046 | -0.01 |
+| 2.4 volatilities in ten days | 0.76 | +0.06 | 0.023 | +0.01 |
+
+- The two slow stops pass alone; the three together do not (-0.03, p 0.32), and nothing is left of the gain since 1990. No live rule gets one.
+- Filled at the close that sets it off, which nobody gets, the daily stop gains 0.58 instead of losing 0.23. A backtest that fills there shows the opposite of the truth.
+- The formula works: what it predicts for the 36 markets correlates 0.91 with what happened. Only 3 of 126 coins have dollar bars that follow themselves enough.
+- The losing barrier of our dollar bar models stays where it is: half as wide -0.11 Sharpe, twice as wide -0.05, none -0.10 (coins, means of 4 models, none beyond luck).
+
+**Bear, rally, correction, bull.** The four-state model of Maheu, McCurdy and Song (2012), fitted on the past only and read by the filter, makes 0.52 as a
+regime, 0.60 as a forecast and 0.71 mixed with the trend: none of the three passes among now 33 methods. The states see volatility, not direction: US stocks earned
+more in the week after a bear week than after a bull one. For risk they are no better than the plain average of past volatility.
+
+**One trend number per coin.** Fieberg and others (2025) join 28 price and volume indicators by an elastic net. On our 47 coins a week from 2021: Sharpe 0.47
+(equal weights) and 0.87 (by dollars) against -0.09 and 0.04 for plain 21-day momentum, mean gain +0.67 over four pairs, p 0.22: not passed. One alpha over
+market, size and momentum passes the rule (t 2.59), and we do not trust it: t is 0.47 before 2026, and -1.67 to 2.77 on the other six days of the week. The paper
+leaves out funding and cuts off the 1% most extreme returns with hindsight; on our coins that cut alone turns momentum from -1.15% to +1.66% a week.
+
 ### A model per coin, per sector, per market; and how much for each sector (`learned/combos/scope.py`, `sizing.py`, `world.py`, TG-81)
 
 464 trials and 340 controls, all listed before the first run (settings and pass rules at the top of each module).
