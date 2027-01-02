@@ -1534,6 +1534,33 @@ The control says more than the trials: a model that knows nothing of costs gains
 **size** of the move instead of its direction; over a day it gains by trading half as much, over a week by better bets. That was seen after the fact
 (p 0.04 alone, two horizons, no correction), on data that is used up. It is a candidate for a forward test, not a result.
 
+#### Where the gains come from, and what flatters them (`research/illiquid.py`, TG-94)
+
+**The coins with years of dollar bars were picked with hindsight.** They were chosen by their size over their whole life: 87 of the 401 coins that were ever among the
+50 largest since 2021, 62% of the coin-days, 32% of those of 2026. The same plain rules on the daily panel, after costs, 2021-2026, show what that is worth:
+
+| Sharpe | all coins of the time | only those with bars | difference |
+|---|---|---|---|
+| long everything | 0.21 | 0.38 | +0.17 (p 0.004) |
+| trend of 5 / 10 / 30 / 90 days | -0.22 / 0.18 / 0.68 / 0.18 | 0.06 / 0.35 / 0.81 / 0.31 | mean +0.18 (95%: +0.07 to +0.30, p 0.002) |
+
+So every level on the dollar bars of coins (TG-85, TG-90, TG-93, TG-94, TG-105, TG-108) is too high, for these plain rules by about 0.2 Sharpe; for the models it can be
+more, because they earn most on young coins, where the choice was worst (bars for 40% of the coin-days). Differences between twins on the same coins stand. The daily
+lab uses the coins of the time and does not have the problem.
+
+**Avramov, Cheng and Metzker (2023): do the gains of machine learning sit in what is hard to trade?** Yes, on average: XGBoost makes 0.59 Sharpe less on the third
+of the coins that is easiest to trade than on the hardest (p 0.004). Keeping to the easy third does not pay (-0.40 against all, p 0.001). Our flat 7 bps a side are
+about right for an account of 100,000 dollars (6.7 measured: 5.6 easy, 8.3 hard); with each coin's own costs the 1.21 of 25 bars becomes 1.23 at 100,000, 1.05 at a million and
+0.46 at ten million dollars. For stocks, metals and oil 7 bps are too kind (8.7, in the hardest third 11.7).
+
+**Labels at lows and highs only (`research/minmax_labels.py`).** Han, Kim and Enke (2023) teach XGBoost the local lows and highs alone. Here it does harm: mean Sharpe
+-1.76 over six pairs (p 0.002). The model tells its own lows from its own highs almost perfectly (AUC 0.98 to 1.00), because the bars before a low already show the fall;
+it learns to buy what fell, and orders the future worse than a coin toss (AUC 0.46).
+
+**Ranking coins by past returns alone (`research/rank_arb.py`).** The set-up of Krauss, Do and Huck (2017), boosted trees and random forests, long the best fifth, short the
+worst, a day's holding: right in 52% of the cases, -3 to +3 bps a day before costs against 6 to 7 of costs, mean Sharpe -0.45. What was there in 2021 (+25 bps a day) is
+gone. Single US stocks are not in the store, so the paper's own claim is untested.
+
 ### What happens on the chain (`pradolab/xs/chain.py`, `research/chain_models.py`, TG-87)
 
 ```powershell
