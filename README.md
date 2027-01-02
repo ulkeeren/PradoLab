@@ -1225,6 +1225,11 @@ of their result, and it cost `contrarian` 74 of the 100% it lost. `python -m res
 - The 25 other markets do not have the problem: positions are resized every day, and the worst week of one market cost 2.8% (1940), 1.2% in the last 36 years.
 - The live accounts still run without a limit.
 
+**Costs inside the optimisation (`research/cost_aware.py`, TG-96).** Hautsch and Voigt (2019) put the trading cost into the portfolio problem and find that it
+does the work of shrinking the covariances. Four more rules (`markowitz` and `minvar`, quadratic and proportional charge), 26 in all: none passes. Against the
+same rule without the charge the Sharpe ratio moves by -0.012 to +0.020. There is little to save: at 1 to 2 bps all costs together take 0.003 to 0.040. At the
+50 bps of the paper our code shows its effect too (trend `markowitz` -0.56 without, +0.30 with), and there plain 1/N beats them all.
+
 ### Positions, currencies and mood: free official data (`fundamentals.py`, `cot.py`, `value.py`, TG-78)
 
 `fundamentals.py` downloads 47 files (101 MB) from the CFTC, BIS, World Bank, Bank of Canada, Federal Reserve and Philadelphia Fed and two uncertainty
@@ -1483,6 +1488,25 @@ double costs. Against one plain threshold the idea works as in the paper (a thir
 that already. The best pair, in at the strongest 10% and out when the forecast changes sides, makes 1.30 against 1.01 (p 0.15 alone); going in on strong
 forecasts with today's exit gains as much, so what helps, if anything, is the choice of forecasts. That is a new test, not a result.
 
+#### Costs known while learning (`research/cost_taught.py`, TG-94)
+
+Jensen, Kelly, Malamud and Pedersen (RFS 2026) let the model put out the position and fit it to return minus cost minus risk, instead of subtracting the cost
+from a finished forecast: Sharpe 1.33 against 0.81 after costs, 1981-2020, with price impact as the only cost. On our dollar bar models (XGBoost, 25 and 175
+bars ahead, three ways, 6 pairs fixed in advance, coins from 2021) **it fails**: mean gain +0.15 Sharpe (95%: -0.10 to +0.39, p 0.21).
+
+| coins, after costs (before) | 25 bars | 175 bars |
+|---|---|---|
+| today: learns the direction, the cost is subtracted after | 1.21 (1.77) | 0.54 (0.61) |
+| each bet: learns the net result of every bet | 1.56 (1.82) | 0.80 (0.85) |
+| changes: pays only when the position changes, as in the paper | 1.52 (1.80) | 0.77 (0.82) |
+| weighted: today's model, rows weighted by what is left after the cost | 0.92 (1.47) | 0.52 (0.60) |
+| control, blind: learns the size of the move without costs, the cost is subtracted after | 1.61 (1.87) | 0.75 (0.80) |
+| control, sized: today's forecast, larger bets on stronger ones | 1.05 (1.39) | 0.56 (0.61) |
+
+The control says more than the trials: a model that knows nothing of costs gains just as much as the two that do. What helps, if anything, is to learn the
+**size** of the move instead of its direction; over a day it gains by trading half as much, over a week by better bets. That was seen after the fact
+(p 0.04 alone, two horizons, no correction), on data that is used up. It is a candidate for a forward test, not a result.
+
 ### What happens on the chain (`pradolab/xs/chain.py`, `research/chain_models.py`, TG-87)
 
 ```powershell
@@ -1545,6 +1569,12 @@ comes from 1,707 mostly tiny coins, before any cost.
   instead of 10 a single one is left. The SPA test over the alphas of all 5,511 gives p = 0.34.
 - IPCA (Kelly, Pruitt and Su), betas and alphas out of 11 traits, refit every 13 weeks, six trials: the best makes 1.03 after costs with 49 turnovers a year and
   -55% at worst, p = 0.12. Without an alpha of the traits' own it makes -0.04 to 0.70. Not passed.
+
+**How much our luck tests miss (`research/missed.py`, TG-93).** Good methods of the size we see were planted in our own histories. At 5% the SPA rule turns down
+68 to 77% of them among 30 methods, 53 to 73% among 22 rules and 95 to 98% among 4,290 trials; it finds four in five only from a gain of 0.24 to 0.33 in
+Sharpe. So a "no" here is weak evidence against an idea and a "yes" is strong, and fewer, better argued trials help more than a softer test. Choosing trials
+month by month with FDR+ (Bajgrowicz and Scaillet 2012) makes -0.48 after costs: it holds nothing in 92% of the months. The default block length of
+`reality_check` is now what 95% of the trials need, not the longest of all; no decision changed.
 
 ### Paper books (`pradolab/xs/books.py`, TG-58)
 
